@@ -130,8 +130,8 @@ A candidate whose source bytes are gone keeps `remaining` above 0 (it is retried
 depends on it waits), so watch `failed` rather than loop blindly.
 
 The cron refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
-then polls and observes each universe with a small limit, which covers steady state, and drains
-the capture queue. A failed step is logged and does not stop the next; a failed poll still
+then polls and observes each universe (at most 25 publications each per tick, enough for steady
+state and a release roll's rebuild wave), and drains the capture queue. A failed step is logged and does not stop the next; a failed poll still
 observes what the last one archived.
 
 Seeding from bioconductor.org was removed (#233). The publications it made (`origin:
