@@ -138,10 +138,12 @@ admin.get("/status", async (c) => c.json(await status(c.get("sql"))));
 
 export default admin;
 
-// ponytail: no Workflows. A 15-minute cron observing a bounded
-// batch per tick covers steady state (0 to 50 changed packages per observation); the first
-// backfill is driven by calling POST /admin/observe in a loop.
-export async function cron(base: Env, limit = 5): Promise<void> {
+// ponytail: no Workflows. A 15-minute cron observing a bounded batch per tick covers steady
+// state (0 to 50 changed packages per observation) and a release roll's rebuild wave (~1,000
+// candidates in a day). 25 per universe is ~3 minutes of wall time at the measured 3.5 to 6.5 s a
+// package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
+// POST /admin/observe in a loop.
+export async function cron(base: Env, limit = 25): Promise<void> {
   const sql = connect(base);
   // Counted, so the drain is given what poll and observe left of the subrequest limit.
   const m = metered(base.BUCKET, globalThis.fetch);
