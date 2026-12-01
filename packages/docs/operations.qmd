@@ -7,7 +7,8 @@ This page is for whoever has to keep `bioconductor.org` running on the new stack
 request is answered and how content is published is on
 [how bioconductor.org works](how-it-works.qmd); this page covers who operates each part,
 what to do when something breaks, what is waiting on a decision, and the biggest risks.
-Facts here were checked on 2026-09-30.
+Facts here were checked on 2026-09-30; the units, runbook paths and site-build fallback were
+rechecked on 2026-12-01.
 
 ## Who operates what {#who-operates-what}
 
@@ -33,13 +34,14 @@ GitHub Actions checks still run. Every scheduled job and its badge is listed in
 [CI & scheduled jobs](ci.qmd).
 
 Credentials for the sync and purge scripts come from Secret Manager into a gitignored `.env`
-in the bioc-edge checkout (`./make-env.sh`). Splitting the production units away from dev
-checkouts, and automating detection and routine fixes, is planned in
+in `packages/edge` (`./make-env.sh`), in the ops clone for the units and in your own checkout
+for the runbooks below. Automating detection and routine fixes is planned in
 [bioc-infrastructure#43](https://github.com/seandavi/bioc-infrastructure/issues/43).
 
 ## Runbooks {#runbooks}
 
-All commands run from the bioc-edge checkout on onclappc02 unless stated. For commands that
+All commands run from `packages/edge` in a checkout of `main` on onclappc02 unless stated:
+a worktree of your own, not the ops clone the units run from. For commands that
 call the Cloudflare API, load the credentials first:
 
 ```sh
@@ -64,7 +66,7 @@ Deploys are manual; there is no deploy from CI yet (an open M0 item).
    shows `server: cloudflare`, and a package index still answers:
    `curl -sI https://bioconductor.org/packages/release/bioc/src/contrib/PACKAGES`.
 4. Run the probe now rather than waiting for tomorrow's:
-   `gh workflow run health.yml -R seandavi/bioc-edge`.
+   `gh workflow run edge-health.yml -R seandavi/bioc-infrastructure`.
 
 ### Roll back the Worker {#rollback-worker}
 
@@ -96,10 +98,11 @@ repository's `PUBLISH_LATEST` variable is `true`.
 To hand production back to bioc-website rather than pin one build, set
 `PUBLISH_LATEST` to `false` on seandavi/bioconductor.org and `true` on seandavi/bioc-website,
 then write a bioc-website build id to `site/latest`
-([Building the site](astro-site-build.qmd#how-a-build-reaches-production)). Not with a
-bioc-website build made from a snapshot holding the next devel (any since 2026-11-24, when
-3.25 was added): its renderer still labels the newest version devel, so it would serve 3.25 as
-devel and 3.24 as release.
+([Building the site](astro-site-build.qmd#how-a-build-reaches-production)). bioc-website's
+renderer labels the newest version in the snapshot devel and the one before it release. Since
+release day (2026-11-26) that is `config.yaml`'s pair, 3.25 and 3.24, so its builds are a
+correct fallback again. They stop being one when the next devel (3.26) is added to the
+snapshot ahead of the next release.
 
 An empty `prefixes` list, or no `_routes.json`, makes the mirror serve everything: the
 legacy pages copied from master. That is the fallback if no build is good.
@@ -107,7 +110,7 @@ legacy pages copied from master. That is the fallback if no build is good.
 ### A failed sync {#failed-sync}
 
 A failed `bioc-sync` opens (or comments on) the issue `bioc-sync.service is failing` in
-bioc-edge, with the run's journal and log files.
+bioc-infrastructure, with the run's journal and log files.
 
 1. Read the issue, or `journalctl --user -u bioc-sync.service -n 100`.
 2. If rsync failed (the log says "aborting before touching R2"), nothing in R2 changed.
@@ -207,7 +210,7 @@ page names nobody who decides.
 2. **A personal Cloudflare account** holds the zone, the Worker and the R2 bucket. The
    [account migration](cloudflare-account-migration.qmd) is deferred, and nobody is named to
    own the new account.
-3. **One host runs the sync, from dev checkouts.** If onclappc02 is down, package updates
+3. **One host runs the sync.** It runs from an ops clone of `main`, not a dev checkout. If onclappc02 is down, package updates
    stop reaching `bioconductor.org` and no failure issue is filed. The site keeps serving
    what is in R2.
 4. **master is still in the path.** It is the source of every package update. (`/packages/stats/`
