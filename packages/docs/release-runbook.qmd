@@ -141,6 +141,8 @@ On `devel`, in one commit: `release_version: "<devel>"`, `devel_version: "<next>
 `release_dates` gains `"<devel>": "<mm/dd/yyyy>"`, and the R versions, `devel_repos` and
 `single_package_builder` as the file's own `CHANGE THIS` comments say. The astro build checks
 the pair is consistent (`devel_version` must be the version after `release_version`).
+Nothing checks `release_dates`, but the nightly package refresh stops when the live release has
+no date there, so add it if the release commit didn't (3.24's was added five days late).
 
 ### 5. Get it onto the site {#dispatch-sync}
 
@@ -194,6 +196,11 @@ next hourly sync; `/packages/release/` follows the build's own copies straight a
 - **Retire the old release from the snapshot** once nothing links to it as live: drop its
   `data/<old>` from `_ci/site-data.tar.zst` (not scripted yet). It is then archival and served
   from the mirror ([ADR 0006](https://seandavi.github.io/bioc-infrastructure/adr/0006-old-releases-and-their-checkresults-are-archival.html)).
+- **Expect the new devel's repositories to shrink** for a few days while BBS rebuilds them,
+  and the nightly refresh to refuse the drop. Once master's `PACKAGES` confirms the smaller
+  count is real, run one refresh that accepts it:
+  `systemctl --user set-environment ALLOW_DROP=<next>/<repo>`, `systemctl --user start
+  bioc-site-packages.service`, then `systemctl --user unset-environment ALLOW_DROP`.
 - **Update this page**, and add the cycle to the log.
 
 ## Log {#log}
@@ -248,3 +255,13 @@ next hourly sync; `/packages/release/` follows the build's own copies straight a
   ([seandavi/bioconductor.org#25](https://github.com/seandavi/bioconductor.org/pull/25)); build
   `f5c780a2-a382b3b3` published, then the Worker deployed with #208. BiocManager on R 4.6 reports
   3.24 release, 3.25 devel (R 4.7). `/packages/json/3.25/` still 404 (master's).
+- **2026-11-26 to 2026-12-01.** The release was announced 2026-11-26, but `config.yaml` had no
+  `release_dates` entry for 3.24, so `bioc-site-packages` failed every night and package
+  pages kept 2026-11-25 data
+  ([#231](https://github.com/seandavi/bioc-infrastructure/issues/231)). Fixed by adding the
+  date ([Bioconductor/bioconductor.org#453](https://github.com/Bioconductor/bioconductor.org/pull/453)).
+  The next run then refused 3.25 `workflows` going from 26 to 9 packages, which matched
+  master's `PACKAGES`; it went through with `ALLOW_DROP=3.25/workflows`
+  ([seandavi/bioc-website#91](https://github.com/seandavi/bioc-website/pull/91)). Build
+  `c009b3f9-78cab455` published at 16:52 UTC. Its upload took 26 minutes, not the minute
+  measured on 2026-11-24.
