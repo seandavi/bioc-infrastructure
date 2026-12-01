@@ -3,8 +3,8 @@ title: "How bioconductor.org Works"
 description: "How a request to bioconductor.org is answered, how packages and site changes get there, and the terms the rest of this site uses"
 ---
 
-Reference page, checked 2026-09-30; [the site](#the-site) section updated 2026-11-24. It
-describes the running system; if something here is wrong, that is a bug in this page. Sources:
+Reference page, checked 2026-09-30; [the site](#the-site) section updated 2026-11-24; hosts,
+request order and the sync rechecked 2026-12-01. It describes the running system; if something here is wrong, that is a bug in this page. Sources:
 the Worker in
 [bioc-edge](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/edge) (`worker/src/index.ts`, `keys.ts`,
 `sync.sh`), `astro.yml` and `sync.yml` on the `astro` branch of seandavi/bioconductor.org,
@@ -40,14 +40,14 @@ Other pages use these words with these meanings.
 ### Hosts
 
 All four hostnames go to the same Worker and read the same bucket, so they serve the same
-content (checked 2026-09-30: all four return build `360bb871` at `/`).
+content (checked 2026-12-01: all four return build `24b633aa…-78472b7d` at `/`).
 
 | Host | Zone | Use |
 |---|---|---|
 | `bioconductor.org` | bioconductor.org (Cloudflare nameservers since 2026-09-28 17:30 UTC) | Production |
 | `www.bioconductor.org` | bioconductor.org | Production |
 | `next.bioconductor.org` | bioconductor.org | Same content as production |
-| `bioc-dev.cancerdatasci.org` | cancerdatasci.org (Worker custom domain) | PR previews at `/_pr/<n>/`. `/_pr/` also answers on production hosts today ([bioc-edge#48](https://github.com/seandavi/bioc-edge/issues/48)). |
+| `bioc-dev.cancerdatasci.org` | cancerdatasci.org (Worker custom domain) | PR previews at `/_pr/<n>/` and the latest build at `/_latest/`. Only this host serves them; on the others both prefixes are a `404`. |
 
 The Route53 zone is kept as the rollback target, with a record freeze until 2026-10-12
 ([DNS runbook](dns-cutover.qmd)).
@@ -70,14 +70,15 @@ minute. Pinning `build` to an older sha is the rollback.
 
 ### Request order
 
-The Worker handles a request in this order (bioc-edge `worker/src/index.ts`, Worker
-version 3d1ad785, deployed 2026-09-29):
+The Worker handles a request in this order (`packages/edge/worker/src/index.ts` on `main`,
+checked 2026-12-01):
 
 1. Anything other than `GET` or `HEAD` gets `405`.
 2. `/packages/stats/...`: the `.tab` files, the HTML pages and `static/barchart.js` are read
    from R2, where [bioc-traffic](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/traffic) uploads them daily.
    A key missing from R2 is a 404 ([download stats](download-stats.qmd)).
-3. `/_pr/<n>/...` serves that PR's preview, and `/_latest/...` serves the latest build.
+3. On `bioc-dev.cancerdatasci.org` only, `/_pr/<n>/...` serves that PR's preview and
+   `/_latest/...` serves the latest build; other hosts answer both with a `404`.
    Paths the preview lacks fall back to production. Neither is cached, and links in the HTML
    are rewritten to stay under the prefix.
 4. The redirect table (`redirects.json`, generated from master's `.htaccess` of 2026-07-30)
@@ -144,7 +145,8 @@ flowchart LR
 | Annotation, experiment-data and workflow packages | the legacy side; no replacement is running ([bioc-build](https://github.com/seandavi/bioc-build) is a proof of concept) | master, then the sync |
 
 The sync (`bioc-sync`, bioc-edge) runs hourly with up to 10 minutes of random delay, on
-onclappc02 from a development checkout of bioc-edge. Each run:
+onclappc02 from the operations clone of `main`
+(`/data/davsean/bioc-ops/bioc-infrastructure/packages/edge`). Each run:
 
 1. rsyncs master's docroot into `/data/davsean/bioc-cloudflare/mirror`; <!-- docs-check: ok -->
 2. uploads the changed files to R2 and publishes the symlink map;
@@ -155,9 +157,7 @@ A weekly job, `bioc-reconcile` (Sunday 04:00), checks R2 against the local copy 
 Both open a GitHub issue on failure ([CI & scheduled jobs](ci.qmd#scheduled-jobs-outside-github-actions)).
 
 So a package update reaches `bioconductor.org` at the next sync after it lands on master:
-up to about 70 minutes, plus however long that run takes. Separating these jobs from the development
-checkouts is planned in
-[bioc-infrastructure#43](https://github.com/seandavi/bioc-infrastructure/issues/43).
+up to about 70 minutes, plus however long that run takes.
 
 The registry publishes a gated r-universe repository at its own host. No request to
 `bioconductor.org` reads from it; its data reaches the site only through the build, which

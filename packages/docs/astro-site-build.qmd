@@ -1,7 +1,7 @@
 ---
 title: "Building the site from primary sources"
 date: 2026-08-04
-date-modified: 2026-11-24
+date-modified: 2026-12-01
 ---
 
 bioconductor.org's pages are built from the `astro` branch of
@@ -84,9 +84,10 @@ and are served from the mirror.
 `site/latest` only while bioc-website's `PUBLISH_LATEST` is `true`. Today that's `true` on
 seandavi/bioconductor.org and `false` on bioc-website. Both keep building, so either one can
 take production back, with one caveat: bioc-website's renderer still takes devel and release
-to be the two newest `data/<n>` directories, not `config.yaml`'s pair. With 3.25 in the
-snapshot (since 2026-11-24) its builds label 3.25 devel and 3.24 release, so they are not a
-correct fallback until that renderer gets the same change as #22.
+to be the two newest `data/<n>` directories, not `config.yaml`'s pair. Since release day
+(2026-11-26) those are the same, 3.25 and 3.24, so its builds are a correct fallback again.
+They stop being one when the next devel (3.26) enters the snapshot ahead of the next release,
+unless that renderer gets the same change as #22 first.
 
 **Rollback.** Pick a build: an earlier `astro` one, or bioc-website's last (`gh run list -R
 seandavi/bioc-website -w site.yml`). Write its id to `site/latest`, or set `"build"` in
@@ -125,7 +126,11 @@ Two things follow from the snapshot:
   refresh and a build.
 - Package landing pages for the versions in the snapshot show the version and download links from the
   repository's own `PACKAGES` indexes as they were when the snapshot was made
-  ([bioc-website#31](https://github.com/seandavi/bioc-website/pull/31)), so at most a day old.
+  ([bioc-website#31](https://github.com/seandavi/bioc-website/pull/31)), so at most a day old
+while the nightly refresh succeeds. A failed refresh leaves the last snapshot in place and
+opens an issue. From 2026-11-26 it failed every night until 3.24's release date was added to
+`config.yaml`
+([#231](https://github.com/seandavi/bioc-infrastructure/issues/231)).
   The hourly `bioc-sync` updates the package files themselves; it does not update the landing
   pages.
 
