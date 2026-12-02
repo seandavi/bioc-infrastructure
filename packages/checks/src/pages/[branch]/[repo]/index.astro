@@ -2,7 +2,9 @@
 import Base from "../../../layouts/Base.astro";
 import { targets } from "../../../data.ts";
 import type { Target } from "../../../data.ts";
-import { REPO_TITLE, cls, mark, note, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
+import Info from "../../../components/Info.astro";
+import Key from "../../../components/Key.astro";
+import { HELP, REPO_TITLE, cls, mark, note, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
 
 export async function getStaticPaths() {
   return (await targets()).map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t } }));
@@ -27,12 +29,12 @@ const platforms = configs.map((config) => {
 const all = pkgs.map((p) => ({ p, s: standing(p), t: tags(p) }));
 const tally = (tag: string) => all.filter((x) => x.t.includes(tag)).length;
 const kpis = [
-  ["Packages", pkgs.length, "all"],
-  ["Published", pkgs.filter((p) => p.published).length, null],
-  ["Stuck on an older version", tally("blocked"), "blocked"],
-  ["Never published here", tally("never"), "never"],
-  ["Source build fails", tally("srcfail"), "srcfail"],
-  ["Newer commit failed", tally("newer"), "newer"],
+  ["Packages", pkgs.length, "all", "Every package r-universe built for this repository, published or not. Click a total to filter the table below."],
+  ["Published", pkgs.filter((p) => p.published).length, null, HELP.published],
+  ["Stuck on an older version", tally("blocked"), "blocked", HELP.blocked],
+  ["Never published here", tally("never"), "never", HELP.never],
+  ["Source build fails", tally("srcfail"), "srcfail", HELP.srcfail],
+  ["Newer commit failed", tally("newer"), "newer", HELP.newer],
 ] as const;
 const chips = [["all", "All"], ["blocked", "Stuck on an older version"], ["gatefail", "Gating job fails"],
   ["never", "Never published"], ["srcfail", "Source build fails"], ["newer", "Newer commit failed"]];
@@ -41,17 +43,20 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 <Base title={`${t.branch} ${REPO_TITLE[t.repo]}`} branch={t.branch}>
   <div class="crumb"><a href="/">checks</a> / {t.branch}</div>
   <h1>{REPO_TITLE[t.repo]} · {t.branch}</h1>
-  <p class="muted">Bioconductor {t.version} · gating R {t.checks.gating_r} · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a></p>
+  <p class="muted">Bioconductor {t.version} · gating R {t.checks.gating_r}<Info text={HELP.gatingR} /> · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a></p>
 
   <div class="kpis">
-    {kpis.map(([label, n, f]) => (
-      f ? <button class="kpi" data-pick={f}><b>{fmt(n)}</b><span>{label}</span></button>
-        : <div class="kpi"><b>{fmt(n)}</b><span>{label}</span></div>))}
+    {kpis.map(([label, n, f, help], i) => (
+      <div class="kpi">
+        {f ? <button data-pick={f}><b>{fmt(n)}</b><span>{label}</span></button> : <div><b>{fmt(n)}</b><span>{label}</span></div>}
+        <Info text={help} right={i >= kpis.length - 2} />
+      </div>))}
   </div>
 
-  <h2>By platform</h2>
+  <h2>By platform<Info text="How every package ended on each build configuration (operating system, R line, architecture)." /></h2>
+  <Key />
   <div class="scroll"><table class="plat">
-    <thead><tr><th>Config</th><th>Role</th><th class="bar">Share of packages built</th>{LEVELS.map((l) => <th class="num">{l === "WARNING" ? "WARN" : l}</th>)}</tr></thead>
+    <thead><tr><th>Config</th><th>Role<Info text={HELP.gate} /></th><th class="bar">Share of packages built<Info text={HELP.share} /></th>{LEVELS.map((l) => <th class="num">{l === "WARNING" ? "WARN" : l}</th>)}</tr></thead>
     <tbody>
       {platforms.map((x) => (
         <tr>
@@ -62,16 +67,17 @@ const fmt = (n: number) => n.toLocaleString("en-US");
         </tr>))}
     </tbody>
   </table></div>
-  <p class="muted small">A config gates when its jobs run on the gating R line and it decides a gate family (source and Linux x86_64, Windows x86_64, macOS arm64). Each bar is scaled to the packages built on that config.</p>
+  <p class="muted small">Gating R here is {t.checks.gating_r}. A config marked gate has jobs on that R line for a platform the gate judges; the others are advisory.</p>
 
-  <h2>Packages</h2>
+  <h2>Packages<Info text={HELP.cells} /></h2>
+  <Key letters gate />
   <div class="filters">
     <input id="q" type="search" placeholder="Filter packages" aria-label="Filter packages" />
     {chips.map(([id, label]) => <button class="chip" data-pick={id} aria-pressed={id === "all" ? "true" : "false"}>{label}</button>)}
     <span id="shown" class="muted"></span>
   </div>
   <div class="scroll"><table class="grid" id="grid">
-    <thead><tr><th class="name">Package</th><th>Users get → upstream</th>{configs.map((c) => <th class="h" title={c}>{shortConfig(c)}</th>)}</tr></thead>
+    <thead><tr><th class="name">Package</th><th>Users get → upstream<Info text={`${HELP.usersGet} ${HELP.upstream}`} /></th>{configs.map((c) => <th class="h" title={c}>{shortConfig(c)}</th>)}</tr></thead>
     <tbody>
       {all.map(({ p, s, t: tg }) => {
         const byConfig = new Map(p.jobs.map((j) => [j.config, j]));
@@ -87,7 +93,7 @@ const fmt = (n: number) => n.toLocaleString("en-US");
       })}
     </tbody>
   </table></div>
-  <p class="muted small">Outlined cells are gating jobs. Each cell opens its job: the check output, the build environment and the log.</p>
+  <p class="muted small">Each cell opens its job: the check output, the build environment and the log.</p>
 </Base>
 <script>
   // ponytail: one table of every package, ~2 MB for devel software before compression; page it if that bites.
@@ -111,16 +117,19 @@ const fmt = (n: number) => n.toLocaleString("en-US");
       pick = b.dataset.pick!;
       history.replaceState(null, "", pick === "all" ? location.pathname : `?f=${pick}`);
       apply();
-      if (b.classList.contains("kpi")) document.getElementById("grid")!.scrollIntoView({ behavior: "smooth" });
+      if (b.closest(".kpi")) document.getElementById("grid")!.scrollIntoView({ behavior: "smooth" });
     });
   q.addEventListener("input", apply);
   apply();
 </script>
 <style is:global>
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 20px 0 8px; }
-  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; text-align: left; font: inherit; color: inherit; display: flex; flex-direction: column; }
-  button.kpi { cursor: pointer; } button.kpi:hover { border-color: var(--fg); }
-  .kpi b { font-size: 24px; font-variant-numeric: tabular-nums; } .kpi span { font-size: 12.5px; color: var(--muted); }
+  .kpi { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 8px; }
+  .kpi > button, .kpi > div { all: unset; box-sizing: border-box; display: flex; flex-direction: column; width: 100%; padding: 12px 30px 12px 14px; }
+  .kpi > button { cursor: pointer; } .kpi > button:focus-visible { outline: 2px solid var(--fg); border-radius: 8px; }
+  .kpi > .info { position: absolute; top: 10px; right: 10px; margin: 0; }
+  .kpi:has(> button):hover { border-color: var(--fg); }
+  .kpi b { font-size: 24px; font-variant-numeric: tabular-nums; } .kpi > * > span { font-size: 12.5px; color: var(--muted); }
   .plat { width: 100%; min-width: 760px; background: var(--card); border: 1px solid var(--line); }
   .plat th, .plat td { padding: 6px 10px; border-bottom: 1px solid var(--line); text-align: left; font-size: 13px; }
   .plat thead th { color: var(--muted); font-weight: 500; font-size: 12px; }

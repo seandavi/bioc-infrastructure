@@ -1,0 +1,7 @@
+---
+// A small (i) that explains its neighbor on hover or keyboard focus. right: open leftward, for
+// one near the right edge.
+interface Props { text: string; right?: boolean }
+const { text, right } = Astro.props;
+---
+<span class={right ? "info r" : "info"} tabindex="0" role="note" aria-label={text}>i<span class="tip" aria-hidden="true">{text}</span></span>

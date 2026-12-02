@@ -1,7 +1,9 @@
 ---
 import Base from "../../../layouts/Base.astro";
 import { targets } from "../../../data.ts";
-import { REPO_TITLE, ago, cls, note, parseConfig, sev, slug, standing, upstream } from "../../../lib.ts";
+import Info from "../../../components/Info.astro";
+import Key from "../../../components/Key.astro";
+import { HELP, RULE_HELP, REPO_TITLE, ago, cls, note, parseConfig, sev, slug, standing, upstream } from "../../../lib.ts";
 import type { Job, Pkg } from "../../../lib.ts";
 
 // Package names are unique across a version's repositories, so the path needs no repository.
@@ -45,7 +47,7 @@ const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-uni
 <Base title={`${p.package} · ${branch}`} branch={branch}>
   <div class="crumb"><a href="/">checks</a> / <a href={`/${branch}/${slug(repo)}/`}>{branch} {REPO_TITLE[repo]}</a> / package</div>
   <h1>{p.package}</h1>
-  <p class="muted">Bioconductor {version} · gating R {gating_r} · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${repo}/${p.package}`}>registry record</a></p>
+  <p class="muted">Bioconductor {version} · gating R {gating_r}<Info text={HELP.gatingR} /> · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${repo}/${p.package}`}>registry record</a></p>
 
   <section class={`status ${s}`}>
     <h2>{headline}</h2>
@@ -56,13 +58,14 @@ const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-uni
   </section>
 
   <section class="versions">
-    <div class="card"><span class="muted">Users get</span><b class="mono">{p.published?.version ?? "—"}</b><small>{p.published ? `published ${p.published.published_at.slice(0, 10)}` : "never published here"}</small></div>
-    <div class="card"><span class="muted">Upstream (r-universe)</span><b class="mono">{up ?? "—"}</b><small class="mono">{p.jobs.find((j) => j.commit)?.commit?.slice(0, 7) ?? ""}</small></div>
-    <div class="card"><span class="muted">Gate</span><b>{p.gate ? (p.gate.propagate ? "pass" : "fail") : "—"}</b><small>{p.gate ? `${p.gate.version}, ${p.gate.decided_at.slice(0, 10)}${p.gate.archs.length ? `, ${p.gate.archs.join(", ")}` : ""}` : "no decision recorded"}</small></div>
+    <div class="card"><span class="muted">Users get<Info text={HELP.usersGet} /></span><b class="mono">{p.published?.version ?? "—"}</b><small>{p.published ? `published ${p.published.published_at.slice(0, 10)}` : "never published here"}</small></div>
+    <div class="card"><span class="muted">Upstream (r-universe)<Info text={HELP.upstream} /></span><b class="mono">{up ?? "—"}</b><small class="mono">{p.jobs.find((j) => j.commit)?.commit?.slice(0, 7) ?? ""}</small></div>
+    <div class="card"><span class="muted">Gate<Info text="The propagation gate's latest decision on this package in this Bioconductor version: whether the upstream version may replace what users get." right /></span><b>{p.gate ? (p.gate.propagate ? "pass" : "fail") : "—"}</b><small>{p.gate ? `${p.gate.version}, ${p.gate.decided_at.slice(0, 10)}${p.gate.archs.length ? `, ${p.gate.archs.join(", ")}` : ""}` : "no decision recorded"}</small></div>
   </section>
 
   {p.jobs.length > 0 && <>
-    <h2>R CMD check · {up}</h2>
+    <h2>R CMD check · {up}<Info text={HELP.gate} /></h2>
+    <Key gate />
     <div class="scroll"><table class="matrix">
       <thead>
         <tr><th></th>{LINES.map((l) => <th colspan="2">{l} · R {rLine(l)}</th>)}</tr>
@@ -82,13 +85,13 @@ const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-uni
         <a class={`cell row ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`/job/?id=${j.job}`}>
           <span>{j.config} · R {j.r}{j.gating ? " · gate" : parseConfig(j.config).kind === "bioccheck" || parseConfig(j.config).kind === "wasm" ? " · advisory" : ""}</span><b>{j.check} · {j.time_s}s</b></a>))}
     </div>
-    <p class="muted small">Outlined: gating jobs, on R {gating_r}. A package propagates when every gating job of at least one family (source and Linux x86_64, Windows x86_64, macOS arm64) passes.</p>
+    <p class="muted small">Outlined: gating jobs, on R {gating_r}. A package propagates when every gating job of at least one family (source and Linux x86_64, Windows x86_64, macOS arm64) passes. BiocCheck<Info text={HELP.bioccheck} /> and wasm<Info text={HELP.wasm} /> never block.</p>
     {first && <p><a class="go" href={`/job/?id=${first.job}`}>Open the {first.config} job ({first.check}) →</a></p>}
   </>}
 
   {p.gate && <>
-    <h2>Gate decision · {p.gate.version}</h2>
-    <ul class="reasons">{p.gate.reasons.map((r) => <li class={r.ok ? "ok" : "bad"}><span>{r.ok ? "✓" : "✕"}</span><b>{r.rule}</b>{r.detail && <span class="muted"> {r.detail}</span>}</li>)}</ul>
+    <h2>Gate decision · {p.gate.version}<Info text="Every rule the gate applied. The version propagates only when all of them pass." /></h2>
+    <ul class="reasons">{p.gate.reasons.map((r) => <li class={r.ok ? "ok" : "bad"}><span>{r.ok ? "✓" : "✕"}</span><b>{r.rule}</b>{RULE_HELP[r.rule] && <Info text={RULE_HELP[r.rule]} />}{r.detail && <span class="muted"> {r.detail}</span>}</li>)}</ul>
   </>}
   <p class="muted small">{note(p)}</p>
 </Base>

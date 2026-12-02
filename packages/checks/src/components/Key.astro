@@ -1,0 +1,13 @@
+---
+// The verdict colors, with what each means on hover. letters: as the package grid marks them.
+import Info from "./Info.astro";
+import { VERDICT_HELP, mark } from "../lib.ts";
+interface Props { letters?: boolean; gate?: boolean }
+const { letters, gate } = Astro.props;
+const LEVELS = ["OK", "NOTE", "WARNING", "ERROR", "FAIL"];
+---
+<div class="key" aria-label="Color key">
+  {LEVELS.map((l) => <span><i class={l}>{letters ? mark(l) : ""}</i>{l}<Info text={VERDICT_HELP[l]} /></span>)}
+  {letters && <span><i class="none">·</i>not built</span>}
+  {gate && <span><i class="OK gate">{letters ? "OK" : ""}</i>gating job</span>}
+</div>

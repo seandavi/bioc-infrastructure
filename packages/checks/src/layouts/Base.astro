@@ -57,4 +57,18 @@ const { title, branch } = Astro.props;
   .gate { box-shadow: inset 0 0 0 2px var(--fg); }
   table { border-collapse: collapse; }
   .scroll { overflow-x: auto; }
+  /* (i) hovers: shown on hover and on keyboard focus */
+  .info { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 15px; height: 15px;
+    margin-left: 5px; border: 1px solid var(--muted); border-radius: 50%; color: var(--muted); font: italic 600 10px/1 Georgia, serif;
+    cursor: help; vertical-align: 2px; text-transform: none; letter-spacing: 0; white-space: normal; }
+  .info:hover, .info:focus { color: var(--fg); border-color: var(--fg); outline: none; }
+  .info .tip { display: none; position: absolute; z-index: 20; top: 20px; left: -8px; width: max-content; max-width: 300px;
+    padding: 8px 10px; border-radius: 6px; background: var(--fg); color: var(--bg); text-align: left;
+    font: 400 12.5px/1.4 system-ui, sans-serif; box-shadow: 0 4px 16px rgb(0 0 0 / .18); }
+  .info:hover .tip, .info:focus .tip { display: block; }
+  .info.r .tip { left: auto; right: -8px; }
+  /* verdict key */
+  .key { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; margin: 0 0 10px; font-size: 12.5px; }
+  .key > span { display: inline-flex; align-items: center; gap: 6px; }
+  .key i { display: inline-block; min-width: 26px; height: 16px; padding: 0 4px; border-radius: 3px; font: 600 10px/16px var(--mono); text-align: center; font-style: normal; }
 </style>

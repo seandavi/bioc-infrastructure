@@ -157,3 +157,47 @@ export const ago = (iso: string, now = Date.now()) => {
   const d = Math.round((now - Date.parse(iso)) / 86400000);
   return d <= 0 ? "today" : d === 1 ? "1 day ago" : `${d} days ago`;
 };
+
+// ---------- explanations, for the (i) hovers ----------
+
+export const VERDICT_HELP: Record<string, string> = {
+  OK: "R CMD check passed with nothing to report.",
+  NOTE: "Passed, with remarks a maintainer may want to look at. Does not block propagation.",
+  WARNING: "Passed, with problems that should be fixed. Does not block propagation.",
+  ERROR: "R CMD check failed. Blocks propagation when the job gates.",
+  FAIL: "The build or check did not finish (FAIL or FAILURE). Blocks propagation when the job gates.",
+};
+
+// The propagation gate's rules, as packages/registry-next's gate names them.
+export const RULE_HELP: Record<string, string> = {
+  "build-status": "r-universe built the package: the source tarball exists.",
+  families: "At least one platform family passed every gating job: Linux (source and Linux x86_64), Windows x86_64 or macOS arm64, on the gating R line. Only passing families get binaries.",
+  bioccheck: "BiocCheck's verdict. Advisory: shown, never blocking.",
+  "version-parse": "The version is a valid R package version.",
+  "version-gate": "The version is newer than the one users get now. A package never goes backwards.",
+  deps: "Every dependency is published in this version (or on CRAN), so the package can be installed.",
+  manifest: "The package is in the Bioconductor manifest.",
+  "manifest-state": "The manifest lists the package as active.",
+  "manifest-git-url": "The build came from the git repository the manifest names.",
+  "manifest-stream": "The build came from a branch the manifest allows.",
+  "manifest-component": "The package's component matches its profile in the manifest.",
+};
+
+export const HELP = {
+  gate: "Gating jobs decide whether a new version reaches users. A config gates when it decides a platform family (source and Linux x86_64, Windows x86_64, macOS arm64) and runs on this version's gating R line. Other configs are advisory.",
+  gatingR: "The R version this Bioconductor version's gate judges. Jobs on other R versions are shown but don't count.",
+  published: "Packages users can install from this repository now.",
+  blocked: "Upstream has a newer version, the gate turned it down, so users keep an older one.",
+  never: "Built by r-universe, but no version has ever passed the gate in this Bioconductor version.",
+  srcfail: "The source build failed, so there is no tarball to check or install.",
+  newer: "The maintainer's latest commit failed before producing a build; the results shown are for the last build that worked.",
+  usersGet: "The version installed by BiocManager::install() from this repository.",
+  upstream: "The version r-universe last built from the package's git branch.",
+  share: "Each bar is one config: how the packages it built ended, as a share of all it built.",
+  cells: "One cell per package and config, linked to that job. Outlined cells gate. OK passed; N note; W warning; E error; F failed; · not built.",
+  bioccheck: "BiocCheck: Bioconductor's package guidelines. Advisory.",
+  wasm: "WebAssembly build for webR. Advisory.",
+  checkOutput: "The ERROR, WARNING and NOTE sections of 00check.log, worst first, from the check artifact copied before GitHub expires it.",
+  buildEnv: "The container image and every dependency version installed for this job, read from its log. Changed versions since the last passing job of the same config are highlighted: a likely cause when a package starts failing without a commit.",
+  siblings: "The same package version on every other config. The outlined one is this job.",
+} as const;
