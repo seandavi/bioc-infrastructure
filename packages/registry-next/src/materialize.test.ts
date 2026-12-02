@@ -47,7 +47,7 @@ test("materialize writes every index, only what changed, and empties a binary di
   const keys = await materialize(bucket, sql, "3.24", "bioc");
   const dirs = ["src/contrib", "bin/windows/contrib/4.6", "bin/macosx/sonoma-arm64/contrib/4.6", "bin/macosx/big-sur-x86_64/contrib/4.6"];
   assert.deepEqual(keys, [...dirs.flatMap((d) => ["PACKAGES", "PACKAGES.gz", "PACKAGES.rds"].map((f) => `${P}${d}/${f}`)),
-    `${P}VIEWS`, `${P}index.json`].sort());
+    `${P}VIEWS`, `${P}checks.json`, `${P}index.json`].sort());
 
   const src = await text(bucket, `${P}src/contrib/PACKAGES`);
   assert.match(src, new RegExp(`Package: limma\\nVersion: 3.60.0\\n[^]*MD5sum: ${hex(v1, 32)}\\n`));
