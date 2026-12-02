@@ -1,0 +1,29 @@
+name: checks / test
+# The pure helpers of the check pages (packages/checks). The build itself fetches live registry
+# data, so it is run by hand before a deploy, not here.
+on:
+  push:
+    paths: ['packages/checks/**', '.github/workflows/checks-*.yml']
+    branches: [main]
+  pull_request:
+    paths: ['packages/checks/**', '.github/workflows/checks-*.yml']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: packages/checks
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/checks/package-lock.json
+      - run: npm ci
+      - run: npm test
