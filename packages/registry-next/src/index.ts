@@ -10,7 +10,7 @@ import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES } from "./observe.ts";
 import repo from "./repo.ts";
-import { REPOS, biocVersion, casDoc, knownExternal, packageDoc, published } from "./store.ts";
+import { REPOS, biocVersion, casDoc, jobDoc, knownExternal, packageDoc, published } from "./store.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
@@ -70,8 +70,8 @@ app.doc("/openapi.json", {
   info: { title: "bioc-registry-next", version: "0", description: "The shadow Bioconductor registry (#213)." },
 });
 
-const VERSION = z.string().regex(/^(\d+\.\d+|release|devel)$/)
-  .openapi({ description: "A Bioconductor version, or release or devel", example: "3.24" });
+const VERSION = z.string().regex(/^(\d+\.\d+|release|devel|RELEASE_\d+_\d+)$/)
+  .openapi({ description: "A Bioconductor version, release or devel, or a branch (RELEASE_3_24)", example: "3.24" });
 const Err = z.object({ error: z.string() });
 const json = <T extends z.ZodType>(schema: T, description: string) =>
   ({ content: { "application/json": { schema } }, description });
@@ -79,6 +79,8 @@ const json = <T extends z.ZodType>(schema: T, description: string) =>
 // A numbered version as given, or the one a role currently names; undefined for a role that
 // no version holds.
 async function resolve(sql: Sql, v: string) {
+  const m = /^RELEASE_(\d+)_(\d+)$/.exec(v);
+  if (m) v = `${m[1]}.${m[2]}`;
   const row = await biocVersion(sql, v);
   return { bioc_version: row?.bioc_version ?? (/^\d/.test(v) ? v : undefined), r_minor: row?.r_minor };
 }
@@ -190,29 +192,45 @@ app.openapi(createRoute({
 
 // ---------- captured build output ----------
 
-// What capture.ts copied from GitHub, from BUCKET only, at the current registry's paths. A
-// capture is written once and never changes.
+// What capture.ts copied from GitHub, from BUCKET only. A job id is unique across GitHub, so
+// the path names the job alone; the bucket keeps captures under the universe that saw the job,
+// and each is tried. A capture is written once and never changes.
 const CAPTURES = [
   { path: "logs", ext: "txt", type: "text/plain; charset=utf-8", what: "The GitHub Actions log of one build job" },
   { path: "checks", ext: "json", type: "application/json", what: "One job's check output, keyed by file name" },
   { path: "builds", ext: "json", type: "application/json", what: "One job's build environment: {image, repos, deps}" },
 ] as const;
+const JOB = z.string().regex(/^\d{1,15}$/).openapi({ description: "A GitHub Actions job id", example: "142412622371" });
 for (const k of CAPTURES)
   app.openapi(createRoute({
-    method: "get", path: `/${k.path}/{universe}/{job}`, summary: k.what,
-    request: { params: z.object({ universe: z.enum(UNIVERSES), job: z.string().regex(/^\d+$/) }) },
+    method: "get", path: `/${k.path}/{job}`, summary: k.what,
+    request: { params: z.object({ job: JOB }) },
     responses: {
       200: { content: { [k.type]: { schema: k.ext === "txt" ? z.string() : Doc } }, description: k.what },
       404: json(Err, "Not captured"),
     },
   }), async (c) => {
-    const { universe, job } = c.req.valid("param");
-    const obj = await c.env.BUCKET.get(`${k.path}/${universe}/${job}.${k.ext}`);
-    if (!obj) return c.json({ error: "not found" }, 404);
-    return c.body(obj.body, 200, {
-      "content-type": k.type, etag: obj.httpEtag, "cache-control": "public, max-age=31536000, immutable",
-    });
+    const { job } = c.req.valid("param");
+    for (const u of UNIVERSES) {
+      const obj = await c.env.BUCKET.get(`${k.path}/${u}/${job}.${k.ext}`);
+      if (obj) return c.body(obj.body, 200, {
+        "content-type": k.type, etag: obj.httpEtag, "cache-control": "public, max-age=31536000, immutable",
+      });
+    }
+    return c.json({ error: "not found" }, 404);
   });
+
+app.openapi(createRoute({
+  method: "get", path: "/api/v1/jobs/{job}",
+  summary: "One build job: its verdict, its branch, the other configs of the same version, the last passing job of its config, and what is captured",
+  request: { params: z.object({ job: JOB }) },
+  responses: { 200: json(Doc, "The job"), 404: json(Err, "Never seen") },
+}), async (c) => {
+  const doc = await jobDoc(c.get("sql"), Number(c.req.valid("param").job));
+  if (!doc) return c.json({ error: "not found" }, 404);
+  // Recent jobs still gain captures and siblings; five minutes is fresh enough for a page.
+  return c.json(doc, 200, { "cache-control": "public, max-age=300" });
+});
 
 // The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe and capture.
 export default Object.assign(app, {

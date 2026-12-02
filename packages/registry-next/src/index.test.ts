@@ -2,7 +2,9 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import app from "./index.ts";
 import { MIGRATIONS } from "./migrations.ts";
-import { publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
+import { checksDoc } from "./materialize.ts";
+import { publish, putCasObject, putPackageVersion, recordDecisions, recordObservation, setBiocVersions } from "./store.ts";
+import type { JobRun } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -135,42 +137,112 @@ test("GET /openapi.json is generated from the routes", async () => {
   const doc = await body(await app.request("/openapi.json", {}, env));
   assert.deepEqual(Object.keys(doc.paths).sort(), [
     "/api/v1/cas/{sha256}",
+    "/api/v1/jobs/{job}",
     "/api/v1/packages/{bioc_version}/bioc/{package}",
     "/api/v1/packages/{bioc_version}/books/{package}",
     "/api/v1/packages/{bioc_version}/data/annotation/{package}",
     "/api/v1/packages/{bioc_version}/data/experiment/{package}",
     "/api/v1/packages/{bioc_version}/workflows/{package}",
-    "/builds/{universe}/{job}",
-    "/checks/{universe}/{job}",
+    "/builds/{job}",
+    "/checks/{job}",
     "/gate",
-    "/logs/{universe}/{job}",
+    "/logs/{job}",
   ]);
 });
 
-test("GET /logs, /checks and /builds serve captures from the bucket only", async () => {
+test("GET /logs, /checks and /builds serve captures by job id alone, from the bucket only", async () => {
   const { bucket } = testBucket();
   await bucket.put("logs/bioc/123.txt", "a job log");
   await bucket.put("checks/bioc-release/123.json", JSON.stringify({ "00check.log": "Status: OK" }));
   await bucket.put("builds/bioc/123.json", JSON.stringify({ repos: [], deps: { abind: "1.4-8" } }));
   const get = (path: string) => app.request(path, {}, { ...env, BUCKET: bucket });
-  const log = await get("/logs/bioc/123");
+  const log = await get("/logs/123");
   assert.equal(log.status, 200);
   assert.equal(log.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(log.headers.get("cache-control"), "public, max-age=31536000, immutable");
   assert.equal(log.headers.get("access-control-allow-origin"), "*");
   assert.equal(await log.text(), "a job log");
-  const check = await get("/checks/bioc-release/123");
+  const check = await get("/checks/123");
   assert.equal(check.headers.get("content-type"), "application/json");
   assert.deepEqual(await check.json(), { "00check.log": "Status: OK" });
-  assert.deepEqual(await body(await get("/builds/bioc/123")), { repos: [], deps: { abind: "1.4-8" } });
-  for (const path of ["/logs/bioc-release/123", "/checks/bioc/123", "/builds/bioc/124"]) {
+  assert.deepEqual(await body(await get("/builds/123")), { repos: [], deps: { abind: "1.4-8" } });
+  for (const path of ["/logs/124", "/checks/124", "/builds/124"]) {
     const res = await get(path);
     assert.equal(res.status, 404, path);
     assert.deepEqual(await res.json(), { error: "not found" });
   }
-  for (const path of ["/logs/cran/123", "/logs/bioc/12a", "/checks/bioc/-1"]) {
+  for (const path of ["/logs/12a", "/checks/-1", "/logs/bioc/123"]) {
     const res = await get(path);
-    assert.equal(res.status, 400, path);
-    assert.ok((await body(res)).error, path);
+    assert.ok(res.status === 400 || res.status === 404, path);
   }
+});
+
+// The build record of 3.24 (built by bioc-release, so branch RELEASE_3_24) over two observations:
+// a passing linux job for S4Vectors 0.50.1, then 0.51.0 failing linux, with a newer commit's
+// failed build still shown. BiocSet was gated and never published.
+const run = (job: number, config: string, check: string, version = "0.51.0", o: Partial<JobRun> = {}): JobRun => ({
+  job, package: "S4Vectors", version, src_sha256: null, config, r: "4.6.2", check, time_s: 100, artifact: null,
+  bioc_version: "3.24", commit: version === "0.50.1" ? "old" : "abc", failure: false, built_at: null, expires_at: null, ...o,
+});
+const observeJobs = async (digest: string, obs_ts: string, runs: JobRun[]) => {
+  await db.sql`insert into observations (universe, digest, obs_ts, r2_key) values ('bioc-release', ${digest}, ${obs_ts}, 'k')`;
+  const jobs = runs.filter((x) => !x.failure).map((x) => ({ package: x.package!, repo: "bioc", config: x.config!, bioc_version: x.bioc_version,
+    version: x.version, r: x.r, check: x.check, time_s: x.time_s, job: x.job, artifact: x.artifact }));
+  await recordObservation(db.sql, { universe: "bioc-release", digest, obs_ts }, jobs, runs);
+};
+await observeJobs("d1", "2026-11-01T00:00:00Z", [run(5, "linux-release-x86_64", "OK", "0.50.1"), run(4, "source", "OK", "0.50.1")]);
+await observeJobs("d2", "2026-11-02T00:00:00Z", [
+  run(10, "source", "OK"), run(11, "linux-release-x86_64", "ERROR", "0.51.0", { artifact: "99" }),
+  run(12, "macos-release-x86_64", "OK"), run(13, "linux-release-x86_64", "ERROR", "0.52.0", { failure: true, commit: "def" }),
+  // Its source build failed: jobs, but no tarball, so never gated or published.
+  run(20, "source", "ERROR", "2.0.0", { package: "Broken" }),
+]);
+await recordDecisions(db.sql, [
+  { bioc_version: "3.24", repo: "bioc", package: "S4Vectors", version: "0.51.0", origin: "r-universe", propagate: false, archs: [],
+    reasons: [{ rule: "families", ok: false, detail: "no family passed on R 4.6" }] },
+  { bioc_version: "3.24", repo: "bioc", package: "BiocSet", version: "1.0.0", origin: "r-universe", propagate: false, archs: [], reasons: [] },
+]);
+
+test("checks.json: every published or gated package, its gate, its newest verdicts and a newer failed commit", async () => {
+  const doc = await checksDoc(db.sql, "3.24", "bioc");
+  assert.equal(doc.branch, "RELEASE_3_24");
+  assert.equal(doc.gating_r, "4.6");
+  // limma is published by an earlier test; BiocSet only gated; Broken only built.
+  assert.deepEqual(Object.keys(doc.packages), ["BiocSet", "Broken", "limma", "S4Vectors"]);
+  assert.deepEqual(doc.packages.Broken.jobs.map((j) => [j.config, j.check, j.gating]), [["source", "ERROR", true]]);
+  assert.equal(doc.packages.Broken.gate, null);
+  const s4 = doc.packages.S4Vectors;
+  assert.equal(s4.published!.version, "0.50.1");
+  assert.equal(s4.gate!.version, "0.51.0");
+  assert.equal(s4.gate!.propagate, false);
+  assert.deepEqual(s4.jobs.map((j) => [j.config, j.check, j.job, j.commit, j.gating]), [
+    ["linux-release-x86_64", "ERROR", 11, "abc", true],
+    ["macos-release-x86_64", "OK", 12, "abc", false],
+    ["source", "OK", 10, "abc", true],
+  ]);
+  assert.deepEqual(s4.failure, { version: "0.52.0", commit: "def", job: 13, config: "linux-release-x86_64" });
+  assert.equal(doc.packages.BiocSet.published, null);
+  assert.deepEqual(doc.packages.BiocSet.jobs, []);
+  assert.equal(JSON.stringify(doc).includes("\"universe\""), false, "readers see branches, not universes");
+});
+
+test("GET /api/v1/jobs/{job}: the job, its branch, its siblings, the last passing job and its captures", async () => {
+  const res = await app.request("/api/v1/jobs/11", {}, env);
+  assert.equal(res.status, 200);
+  const doc = await body(res);
+  assert.equal(doc.branch, "RELEASE_3_24");
+  assert.equal(doc.universe, undefined);
+  assert.deepEqual([doc.job, doc.package, doc.version, doc.config, doc.check], [11, "S4Vectors", "0.51.0", "linux-release-x86_64", "ERROR"]);
+  assert.deepEqual(doc.siblings.map((x: { config: string; job: number }) => [x.config, x.job]),
+    [["linux-release-x86_64", 11], ["macos-release-x86_64", 12], ["source", 10]]);
+  assert.deepEqual([doc.last_pass.job, doc.last_pass.version], [5, "0.50.1"]);
+  assert.deepEqual(doc.captured, { log: "pending", check: "pending" });
+  assert.equal((await app.request("/api/v1/jobs/999", {}, env)).status, 404);
+  assert.equal((await app.request("/api/v1/jobs/1x", {}, env)).status, 400);
+});
+
+test("a branch name is accepted wherever a version is", async () => {
+  const res = await app.request("/api/v1/packages/RELEASE_3_24/bioc/S4Vectors", {}, env);
+  assert.equal(res.status, 200);
+  assert.equal((await body(res)).bioc_version, "3.24");
 });

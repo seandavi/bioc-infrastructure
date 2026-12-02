@@ -47,17 +47,19 @@ What differs from the current registry:
 ## API
 
 The OpenAPI document at `/openapi.json` is generated from the route definitions. Public routes
-send `access-control-allow-origin: *`. `{bioc_version}` is a number (`3.24`) or `release` /
-`devel`, resolved through the `bioc_versions` table.
+send `access-control-allow-origin: *`. `{bioc_version}` is a number (`3.24`), `release` /
+`devel`, or a branch (`RELEASE_3_24`), resolved through the `bioc_versions` table. Readers see
+branches, never r-universe universes: those stay inside the poller and the bucket's capture keys.
 
 | Route | What |
 |---|---|
 | `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{repo}/{package}` | One package in `bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`: its current publication, history and latest gate decisions. 404 if never published there. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
-| `GET /logs/{universe}/{job}` | One build job's GitHub Actions log, `text/plain`, at the current registry's path. `universe` is `bioc` or `bioc-release`, `job` a job id from `job_runs` (r-universe's `_jobs[].job` or `_failure.job.job`). 404 `{error}` until captured; 400 for another universe or a `job` that is not digits. |
-| `GET /checks/{universe}/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
-| `GET /builds/{universe}/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
+| `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
+| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
+| `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
+| `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
@@ -71,7 +73,7 @@ send `access-control-allow-origin: *`. `{bioc_version}` is a number (`3.24`) or 
 
 `materialize(bucket, sql, bioc_version, repo)` writes, under `packages/{bioc_version}/{repo}/`:
 `src/contrib/` and every `bin/windows/contrib/{r}/` and `bin/macosx/{dir}/contrib/{r}/` that has a
-binary (`PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`), `VIEWS` and `index.json`.
+binary (`PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`), `VIEWS`, `index.json` and `checks.json`.
 `materializeVersions` writes `packages/versions.json`:
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
 md5 differs from the stored etag, so unchanged files keep their etag. `index.json` is written
@@ -83,6 +85,19 @@ by hand and never read back to decide anything.
 `published_at`, `description`, `files`, `meta`, `git_url`, `git_branch`, `git_commit`,
 `git_commit_at`, `source` and `binaries` (each with `os`, `r_minor`, `arch`, `distro`,
 `filename`, `sha256`, `md5`, `size_bytes`). Fields may be added; none will be renamed.
+
+`checks.json` is the repository's build and check view, for the check pages
+([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)):
+`{bioc_version, repo, branch, gating_r, packages}`. `packages` is keyed by name and holds every
+package the repository publishes, has gated or has jobs for (one whose source build failed, so it
+has no tarball and is never gated, included):
+`published` (`{version, origin, published_at}` or null), `gate` (the latest decision,
+`{version, propagate, archs, reasons, decided_at}`, or null), `jobs` (the newest observation's
+verdict per config for this version: `config`, `version`, `r`, `check`, `time_s`, `job`, `commit`,
+and `gating`, true when the config verdicts a gate family on `gating_r`) and `failure` (a newer
+commit's failed build while r-universe still shows it, `{version, commit, job, config}`, or
+null). It is written with the other files, so it follows each processed observation. Fields may
+be added; none will be renamed.
 
 `GET`/`HEAD /packages/{version}/{repo}/…` serves them, `version` being a number or
 `release`/`devel`. Index files come from R2 as stored (`etag`, 304 on `if-none-match`, five

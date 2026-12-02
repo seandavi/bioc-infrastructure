@@ -387,10 +387,87 @@ export async function casDoc(sql: Db, sha256: string) {
   return { ...object.o, publications };
 }
 
+// ---------- the build record, read ----------
+
+// The git branch a universe's builds of a version come from: r-universe's bioc universe builds
+// devel, bioc-release a RELEASE_x_y branch. Readers see branches, never universes.
+export const branchOf = (universe: string, bioc_version: string | null) =>
+  universe === "bioc" ? "devel" : bioc_version ? `RELEASE_${bioc_version.replace(".", "_")}` : null;
+
+export type CheckJob = {
+  config: string; version: string | null; r: string | null; check: string | null;
+  time_s: number | null; job: number | null; commit: string | null;
+};
+export type CheckRow = {
+  package: string;
+  published: { version: string; origin: Origin; published_at: string } | null;
+  gate: { version: string; propagate: boolean; archs: string[]; reasons: DecisionRow["reasons"]; decided_at: string } | null;
+  jobs: CheckJob[];
+  failure: { version: string | null; commit: string | null; job: number; config: string | null } | null;
+};
+
+// Every package a repository publishes, has gated or has jobs for (one whose source build failed
+// has no tarball, so it is never gated), with what users get, the latest gate
+// decision, the newest observation's job verdicts for this version and a newer commit's failed
+// build while r-universe still shows it. One query per repository.
+export async function checkRows(sql: Db, bioc_version: string, repo: string): Promise<CheckRow[]> {
+  const rows = await sql`with pkgs as (
+      select package from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null
+      union select package from gate_decisions where bioc_version = ${bioc_version} and repo = ${repo}
+      union select package from jobs where bioc_version = ${bioc_version} and repo = ${repo}),
+    seen as (select max(o.obs_ts) as ts from observations o join bioc_versions b on b.universe = o.universe
+      where b.bioc_version = ${bioc_version} and o.recorded_at is not null)
+    select jsonb_build_object('package', k.package,
+      'published', (select jsonb_build_object('version', p.version, 'origin', p.origin, 'published_at', p.published_at)
+        from publications p where p.bioc_version = ${bioc_version} and p.repo = ${repo} and p.package = k.package
+          and p.superseded_at is null),
+      'gate', (select jsonb_build_object('version', d.version, 'propagate', d.propagate, 'archs', to_jsonb(d.archs),
+          'reasons', d.reasons, 'decided_at', d.decided_at)
+        from gate_decisions d where d.bioc_version = ${bioc_version} and d.repo = ${repo} and d.package = k.package
+        order by d.decided_at desc, d.id desc limit 1),
+      'jobs', (select coalesce(jsonb_agg(jsonb_build_object('config', j.config, 'version', j.version, 'r', j.r,
+          'check', j."check", 'time_s', j.time_s, 'job', j.job, 'commit', r.commit) order by j.config), '[]')
+        from jobs j left join job_runs r on r.builder = 'r-universe' and r.universe = j.universe and r.job = j.job
+        where j.bioc_version = ${bioc_version} and j.package = k.package),
+      'failure', (select jsonb_build_object('version', f.version, 'commit', f.commit, 'job', f.job, 'config', f.config)
+        from job_runs f, seen where f.failure and f.bioc_version = ${bioc_version} and f.package = k.package
+          and f.last_obs_ts = seen.ts
+        order by f.first_obs_ts desc, f.job desc limit 1)) as r
+    from pkgs k order by k.package`;
+  return rows.map((x) => x.r as CheckRow);
+}
+
+// One build job: its row, the other configs' newest jobs for the same package version, the
+// newest passing job of the same config before it, and what has been captured. Null when unknown.
+// Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
+export async function jobDoc(sql: Db, job: number) {
+  const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
+      time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts
+    from job_runs where job = ${job} order by builder, universe limit 1`;
+  if (!run) return null;
+  const same = sql`builder = ${run.builder} and universe = ${run.universe} and package = ${run.package}`;
+  const siblings = await sql`select distinct on (config) config, "check", r, time_s, job::float8 as job, failure
+    from job_runs where ${same} and version is not distinct from ${run.version}
+      and bioc_version is not distinct from ${run.bioc_version}
+    order by config, first_obs_ts desc, job desc`;
+  const [last_pass] = await sql`select job::float8 as job, version, commit, "check", r, built_at from job_runs
+    where ${same} and config = ${run.config} and job <> ${run.job} and first_obs_ts <= ${run.first_obs_ts}
+      and "check" in ('OK', 'NOTE', 'WARNING')
+    order by first_obs_ts desc, job desc limit 1`;
+  const captured = Object.fromEntries((await sql`select kind, status from capture_queue
+    where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`).map((c) => [c.kind, c.status]));
+  const { universe, ...rest } = run;
+  return {
+    ...rest, branch: branchOf(universe, run.bioc_version),
+    captured: { log: captured.log ?? null, check: captured.check ?? null },
+    siblings: [...siblings], last_pass: last_pass ?? null,
+  };
+}
+
 // ---------- observations ----------
 
 export type JobRow = {
-  package: string; config: string; bioc_version: string | null; version: string | null;
+  package: string; repo: string; config: string; bioc_version: string | null; version: string | null;
   r: string | null; check: string | null; time_s: number | null; job: number | null; artifact: string | null;
 };
 
@@ -424,14 +501,14 @@ export async function recordObservation(sql: Sql, o: {
       where universe = ${o.universe} and digest = ${o.digest} and recorded_at is null returning 1`;
     if (!mine) return false;
     await tx`with x as (
-        select * from jsonb_to_recordset(${tx.json(jobs as never)}) as x(package text, config text,
+        select * from jsonb_to_recordset(${tx.json(jobs as never)}) as x(package text, repo text, config text,
           bioc_version text, version text, r text, "check" text, time_s integer, job bigint, artifact text)),
       gone as (delete from jobs j where j.universe = ${o.universe}
         and not exists (select 1 from x where x.package = j.package and x.config = j.config))
-      insert into jobs (universe, package, config, bioc_version, version, r, "check", time_s, job, artifact, obs_ts)
-      select ${o.universe}, package, config, bioc_version, version, r, "check", time_s, job, artifact, ${o.obs_ts}
+      insert into jobs (universe, package, repo, config, bioc_version, version, r, "check", time_s, job, artifact, obs_ts)
+      select ${o.universe}, package, repo, config, bioc_version, version, r, "check", time_s, job, artifact, ${o.obs_ts}
       from x
-      on conflict (universe, package, config) do update set bioc_version = excluded.bioc_version,
+      on conflict (universe, package, config) do update set repo = excluded.repo, bioc_version = excluded.bioc_version,
         version = excluded.version, r = excluded.r, "check" = excluded."check", time_s = excluded.time_s,
         job = excluded.job, artifact = excluded.artifact, obs_ts = excluded.obs_ts`;
     // xmax = 0 only on a row this statement inserted, not on one the conflict updated.

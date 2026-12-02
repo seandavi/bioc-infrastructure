@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import { MAC_X86_DIR, macArmDir, packagesDcf, packagesFields, packagesRecords, parseRepoDir, rMinor, viewsDcf } from "./dcf.ts";
 import { packagesRds } from "./rds.ts";
-import { biocVersions, repoRows } from "./store.ts";
+import { gateFamily } from "./gate.ts";
+import { biocVersion, biocVersions, branchOf, checkRows, repoRows } from "./store.ts";
 import type { RepoRow } from "./store.ts";
 
 const TEXT = "text/plain; charset=utf-8";
@@ -69,6 +70,7 @@ export async function materialize(bucket: R2Bucket, sql: Sql, bioc_version: stri
     ]);
   }));
   await put(bucket, `${base}VIEWS`, viewsDcf(rows), TEXT, written);
+  await put(bucket, `${base}checks.json`, JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);
   return written.sort();
 }
 
@@ -82,4 +84,17 @@ export async function materializeVersions(bucket: R2Bucket, sql: Sql): Promise<s
   const written: string[] = [];
   await put(bucket, "packages/versions.json", JSON.stringify(doc), "application/json", written);
   return written;
+}
+
+// The build and check view of one repository: every package it publishes or has gated, keyed by
+// name, with what users get, the gate's latest word and each config's newest verdict. A job is
+// gating when its config verdicts a gate family on the version's gating R line.
+export async function checksDoc(sql: Sql, bioc_version: string, repo: string) {
+  const v = await biocVersion(sql, bioc_version);
+  const gating_r = v?.r_minor ?? null;
+  const packages = Object.fromEntries((await checkRows(sql, bioc_version, repo)).map((p) => [p.package, {
+    ...p, jobs: p.jobs.map((j) => ({ ...j,
+      gating: !!gating_r && gateFamily(j.config) !== null && !!j.r?.startsWith(gating_r + ".") })),
+  }]));
+  return { bioc_version, repo, branch: v?.universe ? branchOf(v.universe, bioc_version) : null, gating_r, packages };
 }
