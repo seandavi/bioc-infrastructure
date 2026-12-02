@@ -1,0 +1,114 @@
+---
+import Base from "../../../layouts/Base.astro";
+import { targets } from "../../../data.ts";
+import { REPO_TITLE, ago, cls, note, parseConfig, sev, slug, standing, upstream } from "../../../lib.ts";
+import type { Job, Pkg } from "../../../lib.ts";
+
+// Package names are unique across a version's repositories, so the path needs no repository.
+export async function getStaticPaths() {
+  const paths = new Map<string, object>();
+  for (const t of await targets())
+    for (const p of Object.values(t.checks.packages)) {
+      const key = `${t.branch}/${p.package}`;
+      if (!paths.has(key)) paths.set(key, {
+        params: { branch: t.branch, pkg: p.package },
+        props: { p, branch: t.branch, version: t.version, repo: t.repo, gating_r: t.checks.gating_r },
+      });
+    }
+  return [...paths.values()];
+}
+const { p, branch, version, repo, gating_r } = Astro.props as { p: Pkg; branch: string; version: string; repo: string; gating_r: string | null };
+
+const s = standing(p), up = upstream(p);
+const platform = p.jobs.map((j) => ({ j, c: parseConfig(j.config) }));
+const LINES = (["oldrel", "release", "devel"] as const).filter((l) => platform.some((x) => x.c.kind === "platform" && x.c.line === l));
+const ARCHS = ["x86_64", "arm64"] as const;
+const OSES = [["linux", "Linux"], ["macos", "macOS"], ["windows", "Windows"]] as const;
+const at = (os: string, line: string, arch: string) =>
+  platform.find((x) => x.c.kind === "platform" && x.c.os === os && x.c.line === line && x.c.arch === arch)?.j;
+const extras = platform.filter((x) => x.c.kind !== "platform").map((x) => x.j);
+const rLine = (line: string) => p.jobs.find((j) => parseConfig(j.config).kind === "platform" && j.config.includes(`-${line}-`))?.r;
+
+// The job to open first: the worst gating job, else the worst job.
+const pickFirst = (js: Job[]) => [...js].sort((a, b) => sev(b.check) - sev(a.check))[0];
+const first = pickFirst(p.jobs.filter((j) => j.gating && sev(j.check) >= 3)) ?? pickFirst(p.jobs.filter((j) => sev(j.check) >= 3));
+const failed = (p.gate?.reasons ?? []).filter((r) => !r.ok);
+
+const headline = {
+  current: `Users get ${p.published?.version}, the version upstream built`,
+  blocked: `Not propagating: users still get ${p.published?.version}`,
+  behind: `Users get ${p.published?.version}; ${up} is waiting for the gate`,
+  never: p.gate ? `Not available in ${branch}: ${up ?? "this package"} has not passed the gate` : `Not published in ${branch}`,
+}[s];
+const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-universe.dev/${p.package}`;
+---
+<Base title={`${p.package} · ${branch}`} branch={branch}>
+  <div class="crumb"><a href="/">checks</a> / <a href={`/${branch}/${slug(repo)}/`}>{branch} {REPO_TITLE[repo]}</a> / package</div>
+  <h1>{p.package}</h1>
+  <p class="muted">Bioconductor {version} · gating R {gating_r} · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${repo}/${p.package}`}>registry record</a></p>
+
+  <section class={`status ${s}`}>
+    <h2>{headline}</h2>
+    {p.published && <p>{p.published.version} published {ago(p.published.published_at)} ({p.published.published_at.slice(0, 10)}).</p>}
+    {p.gate && !p.gate.propagate && <p>The gate turned down {p.gate.version} {ago(p.gate.decided_at)}: {failed.map((r, i) => <span>{i ? "; " : ""}<b>{r.rule}</b>{r.detail ? ` (${r.detail})` : ""}</span>)}.</p>}
+    {p.failure && <p>A newer commit, <span class="mono">{p.failure.version}</span> ({p.failure.commit?.slice(0, 7)}), failed on <b>{p.failure.config}</b> before producing a build, so the results below are for {up}. <a href={`/job/?id=${p.failure.job}`}>Open that job →</a></p>}
+    {!p.jobs.length && <p>No builds recorded for this version.</p>}
+  </section>
+
+  <section class="versions">
+    <div class="card"><span class="muted">Users get</span><b class="mono">{p.published?.version ?? "—"}</b><small>{p.published ? `published ${p.published.published_at.slice(0, 10)}` : "never published here"}</small></div>
+    <div class="card"><span class="muted">Upstream (r-universe)</span><b class="mono">{up ?? "—"}</b><small class="mono">{p.jobs.find((j) => j.commit)?.commit?.slice(0, 7) ?? ""}</small></div>
+    <div class="card"><span class="muted">Gate</span><b>{p.gate ? (p.gate.propagate ? "pass" : "fail") : "—"}</b><small>{p.gate ? `${p.gate.version}, ${p.gate.decided_at.slice(0, 10)}${p.gate.archs.length ? `, ${p.gate.archs.join(", ")}` : ""}` : "no decision recorded"}</small></div>
+  </section>
+
+  {p.jobs.length > 0 && <>
+    <h2>R CMD check · {up}</h2>
+    <div class="scroll"><table class="matrix">
+      <thead>
+        <tr><th></th>{LINES.map((l) => <th colspan="2">{l} · R {rLine(l)}</th>)}</tr>
+        <tr><th></th>{LINES.map(() => ARCHS.map((a) => <th class="arch">{a}</th>))}</tr>
+      </thead>
+      <tbody>
+        {OSES.map(([os, label]) => (
+          <tr><th>{label}</th>
+            {LINES.map((l) => ARCHS.map((a) => { const j = at(os, l, a); return <td>{j
+              ? <a class={`cell ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`/job/?id=${j.job}`}><b>{j.check}</b><small>{j.time_s}s{j.gating ? " · gate" : ""}</small></a>
+              : <span class="cell none">not built</span>}</td>; }))}
+          </tr>))}
+      </tbody>
+    </table></div>
+    <div class="extras">
+      {extras.map((j) => (
+        <a class={`cell row ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`/job/?id=${j.job}`}>
+          <span>{j.config} · R {j.r}{j.gating ? " · gate" : parseConfig(j.config).kind === "bioccheck" || parseConfig(j.config).kind === "wasm" ? " · advisory" : ""}</span><b>{j.check} · {j.time_s}s</b></a>))}
+    </div>
+    <p class="muted small">Outlined: gating jobs, on R {gating_r}. A package propagates when every gating job of at least one family (source and Linux x86_64, Windows x86_64, macOS arm64) passes.</p>
+    {first && <p><a class="go" href={`/job/?id=${first.job}`}>Open the {first.config} job ({first.check}) →</a></p>}
+  </>}
+
+  {p.gate && <>
+    <h2>Gate decision · {p.gate.version}</h2>
+    <ul class="reasons">{p.gate.reasons.map((r) => <li class={r.ok ? "ok" : "bad"}><span>{r.ok ? "✓" : "✕"}</span><b>{r.rule}</b>{r.detail && <span class="muted"> {r.detail}</span>}</li>)}</ul>
+  </>}
+  <p class="muted small">{note(p)}</p>
+</Base>
+<style>
+  .status { border-left: 4px solid var(--ok); padding: 4px 16px; margin: 20px 0; background: var(--card); border-radius: 4px; }
+  .status h2 { margin: 10px 0 6px; } .status p { margin: 6px 0 10px; }
+  .status.blocked, .status.never { border-left-color: var(--err-bg); } .status.behind { border-left-color: var(--warn); }
+  .versions { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+  .versions .card { display: flex; flex-direction: column; gap: 2px; } .versions b { font-size: 20px; } .versions small { color: var(--muted); }
+  .matrix { border-spacing: 6px; border-collapse: separate; margin-left: -6px; }
+  .matrix th { font-size: 12px; color: var(--muted); font-weight: 500; text-align: left; padding: 0 4px; }
+  .matrix tbody th { color: var(--fg); font-weight: 600; font-size: 14px; padding-right: 12px; }
+  .matrix .arch { font-family: var(--mono); font-size: 11px; }
+  .cell { display: flex; flex-direction: column; gap: 2px; min-width: 110px; min-height: 46px; padding: 8px 10px; border-radius: 6px; text-decoration: none; }
+  .cell b { font: 600 12px var(--mono); } .cell small { font-size: 11px; opacity: .85; }
+  .cell.none { justify-content: center; font-size: 12px; }
+  .extras { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px; margin-top: 6px; }
+  .cell.row { flex-direction: row; justify-content: space-between; align-items: center; min-height: 40px; font-size: 13px; }
+  .small { font-size: 12.5px; }
+  .go { display: inline-block; padding: 8px 14px; background: var(--fg); color: var(--bg); border-radius: 6px; text-decoration: none; font-weight: 600; }
+  .reasons { list-style: none; padding: 0; margin: 0; } .reasons li { padding: 4px 0; display: flex; gap: 8px; }
+  .reasons .bad b, .reasons .bad > span:first-child { color: var(--err-bg); } .reasons .ok > span:first-child { color: var(--ok); }
+</style>

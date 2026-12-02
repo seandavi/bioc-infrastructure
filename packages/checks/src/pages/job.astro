@@ -1,0 +1,117 @@
+---
+// One build job, at /job/?id={GitHub Actions job id}. Jobs accumulate without bound, so this is
+// one static page that reads the job from the registry in the browser.
+import Base from "../layouts/Base.astro";
+---
+<Base title="Build job">
+  <div class="crumb"><a href="/">checks</a> / <span id="crumb">job</span></div>
+  <h1 id="title">Build job</h1>
+  <p id="sub" class="muted">Loading…</p>
+  <div id="others" class="others"></div>
+
+  <section id="check" hidden>
+    <h2>Check output <span id="status" class="muted mono"></span></h2>
+    <div id="sections"></div>
+    <details id="files"><summary>Captured files</summary><div id="filelist"></div></details>
+  </section>
+  <p id="nocheck" class="muted" hidden></p>
+
+  <section id="env" hidden>
+    <h2>Build environment</h2>
+    <p class="mono small" id="image"></p>
+    <p class="muted small" id="depsnote"></p>
+    <div class="deps" id="deps"></div>
+    <h2>Reproduce locally</h2>
+    <pre class="card" id="repro"></pre>
+  </section>
+  <p><a id="log" class="go" href="#">Full job log →</a></p>
+</Base>
+<script>
+  import { REGISTRY, checkSections, cls, depsDiff, sortConfigs, statusLine } from "../lib.ts";
+
+  const $ = (id: string) => document.getElementById(id)!;
+  const el = (tag: string, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    e.append(...kids);
+    return e;
+  };
+  const json = async (path: string) => {
+    const r = await fetch(REGISTRY + path);
+    return r.ok ? r.json() : null;
+  };
+
+  async function main() {
+    const id = new URLSearchParams(location.search).get("id") ?? "";
+    if (!/^\d{1,15}$/.test(id)) { $("sub").textContent = "No job id in the address (?id=…)."; return; }
+    const job = await json(`/api/v1/jobs/${id}`);
+    if (!job) { $("sub").textContent = `Job ${id} is not in the registry.`; return; }
+
+    document.title = `${job.package} · ${job.config} · Bioconductor checks`;
+    const pkgUrl = `/${job.branch}/package/${job.package}/`;
+    $("crumb").replaceChildren(el("a", { href: pkgUrl }, `${job.branch} / ${job.package} / ${job.version}`));
+    $("title").replaceChildren(`${job.package} — ${job.config} `, el("span", { class: `badge ${cls(job.check)}` }, job.check ?? "no verdict"));
+    $("sub").replaceChildren(
+      `R ${job.r ?? "?"} · ${job.time_s ?? "?"} s · commit `, el("span", { class: "mono" }, (job.commit ?? "").slice(0, 7)),
+      job.built_at ? ` · built ${job.built_at.slice(0, 16).replace("T", " ")} UTC` : "",
+      job.failure ? " · a newer commit's failed build" : "",
+      ` · GitHub Actions job ${job.job}`);
+    const sib = new Map<string, { config: string; check: string; job: number }>(job.siblings.map((s: { config: string }) => [s.config, s]));
+    $("others").replaceChildren(...sortConfigs(sib.keys()).map((c) => {
+      const s = sib.get(c)!;
+      return el("a", { class: `chip ${cls(s.check)}${s.job === job.job ? " here" : ""}`, href: `/job/?id=${s.job}`, title: s.check ?? "" }, c);
+    }));
+    ($("log") as HTMLAnchorElement).href = `${REGISTRY}/logs/${id}`;
+
+    // Only what the record says is captured: the build environment comes with the log.
+    const done = (kind: string) => job.captured?.[kind] === "done";
+    const [check, build, prev] = await Promise.all([
+      done("check") ? json(`/checks/${id}`) : null, done("log") ? json(`/builds/${id}`) : null,
+      done("log") && job.last_pass ? json(`/builds/${job.last_pass.job}`) : null]);
+
+    if (check) {
+      $("check").hidden = false;
+      const log: string = check["00check.log"] ?? "";
+      $("status").textContent = statusLine(log) ?? "";
+      const secs = checkSections(log);
+      $("sections").replaceChildren(...(secs.length ? secs.map((s, i) => el("details", i === 0 || s.verdict === "ERROR" ? { open: "" } : {},
+        el("summary", {}, el("span", { class: `badge ${s.verdict}` }, s.verdict), " ", s.check),
+        el("pre", {}, s.text || "(no detail)"))) : [el("p", { class: "muted" }, log ? "No ERROR, WARNING or NOTE in 00check.log." : "No 00check.log was captured; see the files and the log.")]));
+      $("filelist").replaceChildren(...Object.entries(check as Record<string, string>).map(([name, text]) =>
+        el("details", {}, el("summary", { class: "mono" }, name), el("pre", {}, text))));
+    } else {
+      $("nocheck").hidden = false;
+      $("nocheck").textContent = job.captured?.check === "pending" ? "The check output has not been captured yet."
+        : job.captured?.check === "gone" ? "The check output expired on GitHub before it was captured."
+        : "This job left no check output (a failed source build stops before R CMD check). The log has the details.";
+    }
+
+    if (build) {
+      $("env").hidden = false;
+      $("image").textContent = build.image ?? "image not recorded";
+      const rows = depsDiff(build.deps ?? {}, prev?.deps ?? null);
+      const changed = rows.filter((d) => d.changed).length;
+      $("depsnote").textContent = `${rows.length} dependencies from ${(build.repos ?? []).length} repositories. ` + (prev
+        ? `Compared with the last passing ${job.config} job (${job.last_pass.version}, ${job.last_pass.check}): ${changed} changed, shown first.`
+        : "No earlier passing job of this config to compare with.");
+      $("deps").replaceChildren(...rows.map((d) => el("div", { class: d.changed ? "dep changed" : "dep" },
+        el("span", {}, d.name), el("span", { class: "mono" }, d.v), el("span", { class: "mono muted" }, d.prev && d.changed ? d.prev : ""))));
+      $("repro").textContent = `docker run --rm -it ${build.image ?? "<image>"} \\\n  R CMD check ${job.package}_${job.version}.tar.gz`;
+    }
+  }
+  main().catch((e) => { $("sub").textContent = `Could not load the job: ${e}`; });
+</script>
+<style>
+  .others { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
+  :global(.chip) { padding: 5px 9px; border-radius: 4px; font: 500 11.5px var(--mono); text-decoration: none; }
+  :global(.chip.here) { outline: 3px solid var(--fg); outline-offset: 1px; }
+  #sections :global(details), #filelist :global(details) { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; padding: 8px 12px; }
+  #sections :global(summary), #filelist :global(summary) { cursor: pointer; font-weight: 600; }
+  #sections :global(pre), #filelist :global(pre) { margin-top: 8px; max-height: 480px; overflow: auto; }
+  #files { margin-top: 12px; }
+  .deps { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 24px; font-size: 13px; }
+  .deps :global(.dep) { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+  .deps :global(.dep.changed) { background: var(--warn-bg); color: var(--warn); }
+  .small { font-size: 12.5px; }
+  .go { display: inline-block; margin-top: 24px; padding: 8px 14px; background: var(--fg); color: var(--bg); border-radius: 6px; text-decoration: none; font-weight: 600; }
+</style>

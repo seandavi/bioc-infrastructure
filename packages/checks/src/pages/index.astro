@@ -1,0 +1,40 @@
+---
+import Base from "../layouts/Base.astro";
+import { targets } from "../data.ts";
+import { REPO_TITLE, slug, standing } from "../lib.ts";
+
+const all = await targets();
+const branches = [...new Set(all.map((t) => t.branch))];
+const count = (t: (typeof all)[number]) => {
+  const ps = Object.values(t.checks.packages);
+  return { total: ps.length, published: ps.filter((p) => p.published).length,
+    blocked: ps.filter((p) => standing(p) === "blocked").length, never: ps.filter((p) => !p.published).length };
+};
+---
+<Base title="Build and check results">
+  <h1>Bioconductor build and check results</h1>
+  <p class="muted">What r-universe built for each Bioconductor branch, what the propagation gate decided, and what users can install. One page per repository, package and build job.</p>
+  {branches.map((b) => {
+    const ts = all.filter((t) => t.branch === b);
+    return (
+      <section>
+        <h2>{b} <span class="muted">· Bioconductor {ts[0].version} · gating R {ts[0].checks.gating_r}</span></h2>
+        <table class="idx">
+          <thead><tr><th>Repository</th><th>Packages</th><th>Published</th><th>Stuck on an older version</th><th>Never published</th></tr></thead>
+          <tbody>
+            {ts.map((t) => { const c = count(t); return (
+              <tr><th><a href={`/${b}/${slug(t.repo)}/`}>{REPO_TITLE[t.repo]}</a></th>
+                <td>{c.total.toLocaleString("en-US")}</td><td>{c.published.toLocaleString("en-US")}</td>
+                <td>{c.blocked.toLocaleString("en-US")}</td><td>{c.never.toLocaleString("en-US")}</td></tr>); })}
+          </tbody>
+        </table>
+      </section>
+    );
+  })}
+</Base>
+<style>
+  .idx { width: 100%; max-width: 760px; background: var(--card); border: 1px solid var(--line); }
+  .idx th, .idx td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+  .idx th:first-child { text-align: left; }
+  .idx thead th { font-size: 12px; color: var(--muted); font-weight: 500; }
+</style>
