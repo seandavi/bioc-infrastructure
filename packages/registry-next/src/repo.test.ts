@@ -68,6 +68,9 @@ test("PACKAGES by version and by alias, with caching headers and CORS", async ()
   assert.equal((await get("/packages/3.24/bioc/src/contrib/PACKAGES.gz")).headers.get("content-type"), "application/gzip");
   assert.equal((await get("/packages/3.24/bioc/VIEWS")).status, 200);
   assert.equal((await get("/packages/3.24/bioc/index.json")).headers.get("content-type"), "application/json");
+  const checks = await get("/packages/3.24/bioc/checks.json");
+  assert.equal(checks.status, 200, "checks.json is served like index.json");
+  assert.equal(checks.headers.get("content-type"), "application/json");
 });
 
 test("if-none-match answers 304", async () => {
