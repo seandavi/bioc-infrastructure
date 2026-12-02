@@ -186,7 +186,7 @@ const run = (job: number, config: string, check: string, version = "0.51.0", o: 
 });
 const observeJobs = async (digest: string, obs_ts: string, runs: JobRun[]) => {
   await db.sql`insert into observations (universe, digest, obs_ts, r2_key) values ('bioc-release', ${digest}, ${obs_ts}, 'k')`;
-  const jobs = runs.filter((x) => !x.failure).map((x) => ({ package: x.package!, config: x.config!, bioc_version: x.bioc_version,
+  const jobs = runs.filter((x) => !x.failure).map((x) => ({ package: x.package!, repo: "bioc", config: x.config!, bioc_version: x.bioc_version,
     version: x.version, r: x.r, check: x.check, time_s: x.time_s, job: x.job, artifact: x.artifact }));
   await recordObservation(db.sql, { universe: "bioc-release", digest, obs_ts }, jobs, runs);
 };
@@ -194,6 +194,8 @@ await observeJobs("d1", "2026-11-01T00:00:00Z", [run(5, "linux-release-x86_64", 
 await observeJobs("d2", "2026-11-02T00:00:00Z", [
   run(10, "source", "OK"), run(11, "linux-release-x86_64", "ERROR", "0.51.0", { artifact: "99" }),
   run(12, "macos-release-x86_64", "OK"), run(13, "linux-release-x86_64", "ERROR", "0.52.0", { failure: true, commit: "def" }),
+  // Its source build failed: jobs, but no tarball, so never gated or published.
+  run(20, "source", "ERROR", "2.0.0", { package: "Broken" }),
 ]);
 await recordDecisions(db.sql, [
   { bioc_version: "3.24", repo: "bioc", package: "S4Vectors", version: "0.51.0", origin: "r-universe", propagate: false, archs: [],
@@ -205,8 +207,10 @@ test("checks.json: every published or gated package, its gate, its newest verdic
   const doc = await checksDoc(db.sql, "3.24", "bioc");
   assert.equal(doc.branch, "RELEASE_3_24");
   assert.equal(doc.gating_r, "4.6");
-  // limma is published by an earlier test; BiocSet only gated.
-  assert.deepEqual(Object.keys(doc.packages), ["BiocSet", "limma", "S4Vectors"]);
+  // limma is published by an earlier test; BiocSet only gated; Broken only built.
+  assert.deepEqual(Object.keys(doc.packages), ["BiocSet", "Broken", "limma", "S4Vectors"]);
+  assert.deepEqual(doc.packages.Broken.jobs.map((j) => [j.config, j.check, j.gating]), [["source", "ERROR", true]]);
+  assert.equal(doc.packages.Broken.gate, null);
   const s4 = doc.packages.S4Vectors;
   assert.equal(s4.published!.version, "0.50.1");
   assert.equal(s4.gate!.version, "0.51.0");

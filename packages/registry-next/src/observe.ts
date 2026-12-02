@@ -265,7 +265,7 @@ export async function observe(
     for (const r of records)
       for (const j of r.Package ? r._jobs ?? [] : [])
         jobs.set(`${r.Package}\0${j.config}`, {
-          package: r.Package!, config: j.config, bioc_version: branchVersion(r.RemoteRef, versions) ?? null,
+          package: r.Package!, repo: repoOf(r), config: j.config, bioc_version: branchVersion(r.RemoteRef, versions) ?? null,
           version: r.Version ?? null, r: j.r ?? null, check: j.check ?? null,
           time_s: Number.isFinite(j.time) ? Math.round(j.time!) : null,
           job: j.job ?? null, artifact: j.artifact || null,

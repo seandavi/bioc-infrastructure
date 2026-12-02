@@ -89,7 +89,8 @@ by hand and never read back to decide anything.
 `checks.json` is the repository's build and check view, for the check pages
 ([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)):
 `{bioc_version, repo, branch, gating_r, packages}`. `packages` is keyed by name and holds every
-package the repository publishes or has gated, one that never passed included:
+package the repository publishes, has gated or has jobs for (one whose source build failed, so it
+has no tarball and is never gated, included):
 `published` (`{version, origin, published_at}` or null), `gate` (the latest decision,
 `{version, propagate, archs, reasons, decided_at}`, or null), `jobs` (the newest observation's
 verdict per config for this version: `config`, `version`, `r`, `check`, `time_s`, `job`, `commit`,

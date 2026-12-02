@@ -196,6 +196,14 @@ create table capture_queue (
 create index capture_queue_due on capture_queue (next_attempt_at, expires_at) where status = 'pending';
 `,
   },
+  {
+    id: "0007_jobs_repo",
+    sql: `
+-- The repository a job's package belongs to, so checks.json lists a package with jobs that was
+-- never gated (no source tarball: its source build failed). Null until the next observation.
+alter table jobs add column repo text;
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

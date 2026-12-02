@@ -406,13 +406,15 @@ export type CheckRow = {
   failure: { version: string | null; commit: string | null; job: number; config: string | null } | null;
 };
 
-// Every package a repository publishes or has gated, with what users get, the latest gate
+// Every package a repository publishes, has gated or has jobs for (one whose source build failed
+// has no tarball, so it is never gated), with what users get, the latest gate
 // decision, the newest observation's job verdicts for this version and a newer commit's failed
 // build while r-universe still shows it. One query per repository.
 export async function checkRows(sql: Db, bioc_version: string, repo: string): Promise<CheckRow[]> {
   const rows = await sql`with pkgs as (
       select package from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null
-      union select package from gate_decisions where bioc_version = ${bioc_version} and repo = ${repo}),
+      union select package from gate_decisions where bioc_version = ${bioc_version} and repo = ${repo}
+      union select package from jobs where bioc_version = ${bioc_version} and repo = ${repo}),
     seen as (select max(o.obs_ts) as ts from observations o join bioc_versions b on b.universe = o.universe
       where b.bioc_version = ${bioc_version} and o.recorded_at is not null)
     select jsonb_build_object('package', k.package,
@@ -465,7 +467,7 @@ export async function jobDoc(sql: Db, job: number) {
 // ---------- observations ----------
 
 export type JobRow = {
-  package: string; config: string; bioc_version: string | null; version: string | null;
+  package: string; repo: string; config: string; bioc_version: string | null; version: string | null;
   r: string | null; check: string | null; time_s: number | null; job: number | null; artifact: string | null;
 };
 
@@ -499,14 +501,14 @@ export async function recordObservation(sql: Sql, o: {
       where universe = ${o.universe} and digest = ${o.digest} and recorded_at is null returning 1`;
     if (!mine) return false;
     await tx`with x as (
-        select * from jsonb_to_recordset(${tx.json(jobs as never)}) as x(package text, config text,
+        select * from jsonb_to_recordset(${tx.json(jobs as never)}) as x(package text, repo text, config text,
           bioc_version text, version text, r text, "check" text, time_s integer, job bigint, artifact text)),
       gone as (delete from jobs j where j.universe = ${o.universe}
         and not exists (select 1 from x where x.package = j.package and x.config = j.config))
-      insert into jobs (universe, package, config, bioc_version, version, r, "check", time_s, job, artifact, obs_ts)
-      select ${o.universe}, package, config, bioc_version, version, r, "check", time_s, job, artifact, ${o.obs_ts}
+      insert into jobs (universe, package, repo, config, bioc_version, version, r, "check", time_s, job, artifact, obs_ts)
+      select ${o.universe}, package, repo, config, bioc_version, version, r, "check", time_s, job, artifact, ${o.obs_ts}
       from x
-      on conflict (universe, package, config) do update set bioc_version = excluded.bioc_version,
+      on conflict (universe, package, config) do update set repo = excluded.repo, bioc_version = excluded.bioc_version,
         version = excluded.version, r = excluded.r, "check" = excluded."check", time_s = excluded.time_s,
         job = excluded.job, artifact = excluded.artifact, obs_ts = excluded.obs_ts`;
     // xmax = 0 only on a row this statement inserted, not on one the conflict updated.
