@@ -1,7 +1,8 @@
 ---
 import Base from "../layouts/Base.astro";
 import { targets } from "../data.ts";
-import { REPO_TITLE, slug, standing } from "../lib.ts";
+import Info from "../components/Info.astro";
+import { HELP, REPO_TITLE, slug, standing } from "../lib.ts";
 
 const all = await targets();
 const branches = [...new Set(all.map((t) => t.branch))];
@@ -18,9 +19,9 @@ const count = (t: (typeof all)[number]) => {
     const ts = all.filter((t) => t.branch === b);
     return (
       <section>
-        <h2>{b} <span class="muted">· Bioconductor {ts[0].version} · gating R {ts[0].checks.gating_r}</span></h2>
+        <h2>{b} <span class="muted">· Bioconductor {ts[0].version} · gating R {ts[0].checks.gating_r}</span><Info text={HELP.gatingR} /></h2>
         <table class="idx">
-          <thead><tr><th>Repository</th><th>Packages</th><th>Published</th><th>Stuck on an older version</th><th>Never published</th></tr></thead>
+          <thead><tr><th>Repository</th><th>Packages</th><th>Published<Info text={HELP.published} /></th><th>Stuck on an older version<Info text={HELP.blocked} /></th><th>Never published<Info text={HELP.never} right /></th></tr></thead>
           <tbody>
             {ts.map((t) => { const c = count(t); return (
               <tr><th><a href={`/${b}/${slug(t.repo)}/`}>{REPO_TITLE[t.repo]}</a></th>

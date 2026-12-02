@@ -2,26 +2,29 @@
 // One build job, at /job/?id={GitHub Actions job id}. Jobs accumulate without bound, so this is
 // one static page that reads the job from the registry in the browser.
 import Base from "../layouts/Base.astro";
+import Info from "../components/Info.astro";
+import { HELP } from "../lib.ts";
 ---
 <Base title="Build job">
   <div class="crumb"><a href="/">checks</a> / <span id="crumb">job</span></div>
   <h1 id="title">Build job</h1>
   <p id="sub" class="muted">Loading…</p>
+  <p class="muted small" id="otherslabel" hidden>Other configs, same version<Info text={HELP.siblings} /></p>
   <div id="others" class="others"></div>
 
   <section id="check" hidden>
-    <h2>Check output <span id="status" class="muted mono"></span></h2>
+    <h2>Check output<Info text={HELP.checkOutput} /> <span id="status" class="muted mono"></span></h2>
     <div id="sections"></div>
     <details id="files"><summary>Captured files</summary><div id="filelist"></div></details>
   </section>
   <p id="nocheck" class="muted" hidden></p>
 
   <section id="env" hidden>
-    <h2>Build environment</h2>
+    <h2>Build environment<Info text={HELP.buildEnv} /></h2>
     <p class="mono small" id="image"></p>
     <p class="muted small" id="depsnote"></p>
     <div class="deps" id="deps"></div>
-    <h2>Reproduce locally</h2>
+    <h2>Reproduce locally<Info text="Runs the same container image r-universe used. Installing the dependencies listed above, at those versions, reproduces the build environment." /></h2>
     <pre class="card" id="repro"></pre>
   </section>
   <p><a id="log" class="go" href="#">Full job log →</a></p>
@@ -57,6 +60,7 @@ import Base from "../layouts/Base.astro";
       job.failure ? " · a newer commit's failed build" : "",
       ` · GitHub Actions job ${job.job}`);
     const sib = new Map<string, { config: string; check: string; job: number }>(job.siblings.map((s: { config: string }) => [s.config, s]));
+    $("otherslabel").hidden = false;
     $("others").replaceChildren(...sortConfigs(sib.keys()).map((c) => {
       const s = sib.get(c)!;
       return el("a", { class: `chip ${cls(s.check)}${s.job === job.job ? " here" : ""}`, href: `/job/?id=${s.job}`, title: s.check ?? "" }, c);
