@@ -92,7 +92,7 @@ app.get("/*", async (c) => {
   const base = `packages/${version}/${repo}/`;
   const name = segs[segs.length - 1];
 
-  if (rest === "VIEWS" || rest === "index.json" || (INDEXES.has(name) && parseRepoDir(segs.slice(0, -1)))) {
+  if (rest === "VIEWS" || rest === "index.json" || rest === "checks.json" || (INDEXES.has(name) && parseRepoDir(segs.slice(0, -1)))) {
     const obj = await bucket.get(base + rest);
     if (!obj) return notFound();
     return indexFile(obj, c.req.header("if-none-match"), obj.httpMetadata?.contentType ?? "application/octet-stream");
