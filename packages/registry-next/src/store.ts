@@ -360,13 +360,15 @@ export async function packageDoc(sql: Db, bioc_version: string, repo: string, pk
       'published_at', published_at, 'superseded_at', superseded_at)
       order by published_at desc, id desc), '[]') as history
     from publications where ${key}`;
-  if (!current && !history.length) return null;
+  // Its checks.json entry: why a gated or built but never published package is not served.
+  const [checks] = await checkRows(sql, bioc_version, repo, pkg);
+  if (!current && !history.length && !checks) return null;
   // ponytail: the latest 20 decisions across versions; page it if a package page needs more.
   const [{ decisions }] = await sql`select coalesce(jsonb_agg(jsonb_build_object(
       'version', version, 'origin', origin, 'propagate', propagate, 'archs', to_jsonb(archs),
       'reasons', reasons, 'decided_at', decided_at) order by decided_at desc, id desc), '[]') as decisions
     from (select * from gate_decisions where ${key} order by decided_at desc, id desc limit 20) d`;
-  return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions };
+  return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions, checks: checks ?? null };
 }
 
 export async function casDoc(sql: Db, sha256: string) {
@@ -409,12 +411,13 @@ export type CheckRow = {
 // Every package a repository publishes, has gated or has jobs for (one whose source build failed
 // has no tarball, so it is never gated), with what users get, the latest gate
 // decision, the newest observation's job verdicts for this version and a newer commit's failed
-// build while r-universe still shows it. One query per repository.
-export async function checkRows(sql: Db, bioc_version: string, repo: string): Promise<CheckRow[]> {
+// build while r-universe still shows it. One query per repository, or per package with `pkg`.
+export async function checkRows(sql: Db, bioc_version: string, repo: string, pkg?: string): Promise<CheckRow[]> {
+  const one = pkg ? sql`and package = ${pkg}` : sql``;
   const rows = await sql`with pkgs as (
-      select package from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null
-      union select package from gate_decisions where bioc_version = ${bioc_version} and repo = ${repo}
-      union select package from jobs where bioc_version = ${bioc_version} and repo = ${repo}),
+      select package from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null ${one}
+      union select package from gate_decisions where bioc_version = ${bioc_version} and repo = ${repo} ${one}
+      union select package from jobs where bioc_version = ${bioc_version} and repo = ${repo} ${one}),
     seen as (select max(o.obs_ts) as ts from observations o join bioc_versions b on b.universe = o.universe
       where b.bioc_version = ${bioc_version} and o.recorded_at is not null)
     select jsonb_build_object('package', k.package,

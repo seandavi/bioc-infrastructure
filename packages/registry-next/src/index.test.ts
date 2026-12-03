@@ -226,6 +226,20 @@ test("checks.json: every published or gated package, its gate, its newest verdic
   assert.equal(JSON.stringify(doc).includes("\"universe\""), false, "readers see branches, not universes");
 });
 
+test("GET /api/v1/packages answers for a package gated or built but never published, with why", async () => {
+  // BiocSet is only gated and Broken only built, by the checks.json test's fixtures.
+  const gated = await body(await app.request("/api/v1/packages/3.24/bioc/BiocSet", {}, env));
+  assert.equal(gated.current, null);
+  assert.deepEqual(gated.history, []);
+  assert.equal(gated.checks.package, "BiocSet");
+  assert.ok(gated.checks.gate);
+  const built = await body(await app.request("/api/v1/packages/3.24/bioc/Broken", {}, env));
+  assert.deepEqual(built.checks.jobs.map((j: { check: string }) => j.check), ["ERROR"]);
+  const s4 = await body(await app.request("/api/v1/packages/3.24/bioc/S4Vectors", {}, env));
+  assert.equal(s4.checks.published.version, "0.50.1");
+  assert.equal((await app.request("/api/v1/packages/3.24/bioc/NeverSeen", {}, env)).status, 404);
+});
+
 test("GET /api/v1/jobs/{job}: the job, its branch, its siblings, the last passing job and its captures", async () => {
   const res = await app.request("/api/v1/jobs/11", {}, env);
   assert.equal(res.status, 200);

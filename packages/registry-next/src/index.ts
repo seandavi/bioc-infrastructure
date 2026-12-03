@@ -167,9 +167,9 @@ const Doc = z.object({}).passthrough();
 for (const repo of REPOS)
   app.openapi(createRoute({
     method: "get", path: `/api/v1/packages/{bioc_version}/${repo}/{package}`,
-    summary: `One package in ${repo}: its current publication, history and latest gate decisions`,
+    summary: `One package in ${repo}: its current publication, history, latest gate decisions and its checks.json entry`,
     request: { params: z.object({ bioc_version: VERSION, package: z.string().regex(/^[A-Za-z][A-Za-z0-9.]*$/) }) },
-    responses: { 200: json(Doc, "The package"), 404: json(Err, "Never published here") },
+    responses: { 200: json(Doc, "The package"), 404: json(Err, "Never published, gated or built here") },
   }), async (c) => {
     const { bioc_version, package: pkg } = c.req.valid("param");
     const sql = c.get("sql");
