@@ -25,6 +25,7 @@ publish() {
   jq -n '{versions: {release: "9.1", devel: "9.2"},
     symlinks: {"packages/release": "9.1", "packages/devel": "9.2",
                "packages/9.1/bioc/bin/windows/contrib/4.7": "4.6",
+               "packages/9.2/bioc/shared": "../../9.1/bioc/src/contrib",
                "packages/2.0/bioc/old": "../../../etc",
                "checkResults/devel": "3.99"}}' | jq "$extra" > "$m/index.json"
 }
@@ -48,6 +49,7 @@ run; check "exits 0" [ $? = 0 ]
 check "files copied" cmp -s "$SITE/packages/9.2/bioc/src/contrib/foo_1.0.tar.gz" "$DEST/packages/9.2/bioc/src/contrib/foo_1.0.tar.gz"
 check "release symlink resolves" [ "$(cat "$DEST/packages/release/bioc/src/contrib/foo_1.0.tar.gz")" = foo-9.1 ]
 check "R-version alias resolves" [ -f "$DEST/packages/9.1/bioc/bin/windows/contrib/4.7/foo_1.0.zip" ]
+check "../ link into another version resolves" [ "$(cat "$DEST/packages/9.2/bioc/shared/foo_1.0.tar.gz")" = foo-9.1 ]
 check "old-version and non-packages links skipped" [ ! -e "$DEST/packages/2.0" ] && [ ! -e "$DEST/checkResults" ]
 
 echo "== rerun"
@@ -86,6 +88,10 @@ echo "== unsafe symlink"
 publish '.symlinks["packages/9.1/bioc/escape"] = "../../../etc"'
 run; check "fails" [ $? != 0 ] && grep -q 'unsafe symlink' "$T/out"
 check "link not made" [ ! -L "$DEST/packages/9.1/bioc/escape" ]
+publish '.symlinks["packages/9.1/bioc/escape"] = "../../../../../etc"'
+run; check "fails above root" [ $? != 0 ] && grep -q 'unsafe symlink' "$T/out"
+publish '.symlinks["packages/9.1/bioc/escape"] = "/etc"'
+run; check "fails on absolute" [ $? != 0 ] && grep -q 'unsafe symlink' "$T/out"
 
 echo "== missing tool"
 publish

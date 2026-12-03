@@ -3,11 +3,13 @@ title: "Running a Bioconductor mirror"
 date: 2026-09-30
 ---
 
-This replaces the rsync-over-SSH instructions at
-`bioconductor.org/about/mirrors/mirror-how-to/`. Those instructions depend on
-`master.bioconductor.org`, which [milestone M2](roadmap.qmd) retires. The
-new site has no rsync server. Instead it publishes a **manifest**: a list of every object in
-the package repositories, with sizes and MD5s, that any HTTP client can sync from.
+Mirror Bioconductor's package repositories if your users need frequent local access to many
+packages, or can't reach bioconductor.org directly (for example, from behind a firewall).
+
+bioconductor.org publishes a **manifest**: a list of every object in the current release and
+devel package repositories, with sizes and MD5s, that any HTTP client can sync from. This
+replaces the old rsync-over-SSH access through `master.bioconductor.org`, which
+[milestone M2](roadmap.qmd) retires.
 
 **No credentials, no sign-up form, no SSH key.** Fetch the manifest, fetch the files, recreate
 the symlinks, serve the tree.
@@ -136,7 +138,7 @@ rclone copy --http-url https://bioconductor.org :http: /srv/bioc --files-from fi
 
 A bare `rclone sync` against a directory URL, the way `rsync` used to work, isn't possible
 yet: the site serves no directory listings for rclone to read. That's tracked in
-[bioc-edge#61](https://github.com/seandavi/bioc-edge/issues/61).
+[#144](https://github.com/seandavi/bioc-infrastructure/issues/144).
 
 ## Serving
 
@@ -171,11 +173,13 @@ account can be closed on your say-so rather than on log silence.
 
 ## Listing your mirror
 
-The mirrors page and `chooseBioCmirror()` are still the registry. That process has not
-changed; the request form on the [mirrors page](https://www.bioconductor.org/about/mirrors/)
-still applies.
+A mirror is public if it is listed on the [mirrors page](https://bioconductor.org/about/mirrors/)
+and offered by R's `chooseBioCmirror()`. Public mirrors must serve HTTPS. To host one, fill out
+the [public mirror request form](https://forms.gle/2BREvZfQfwgo2rSR6). A private mirror needs
+no request: run the script.
 
 ## Source
 
 The generator and the reasoning behind the design, including why read-only storage
-credentials and a custom client were rejected, live in the serving repo's `MIRRORS.md`.
+credentials and a custom client were rejected, live in
+[`packages/edge/MIRRORS.md`](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/edge/MIRRORS.md).

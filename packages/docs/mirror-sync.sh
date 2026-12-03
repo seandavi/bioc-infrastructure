@@ -79,7 +79,15 @@ jq -r --arg r "$release" --arg d "$devel" '.symlinks | to_entries[]
              or (.key | startswith("packages/\($r)/") or startswith("packages/\($d)/")))
     | "\(.key)\t\(.value)"' "$work/index.json" |
   while IFS=$'\t' read -r link target; do
-    [[ $target =~ ^[A-Za-z0-9._-]+$ && $target != .* && $link != */../* ]] || die "unsafe symlink in index.json: $link -> $target"
+    # Relative targets with ../ are fine (devel annotation points at release, e.g.
+    # packages/3.25/data/annotation/VIEWS -> ../../../3.24/...) as long as the
+    # resolved path stays inside a packages/<version>/ tree.
+    [[ $target =~ ^[A-Za-z0-9._/-]+$ && $target != /* && $link != */../* ]] || die "unsafe symlink in index.json: $link -> $target"
+    resolved=$(awk -v p="$(dirname "$link")/$target" 'BEGIN { n = split(p, a, "/"); k = 0
+        for (i = 1; i <= n; i++) { if (a[i] == "" || a[i] == ".") continue
+          if (a[i] == "..") { if (k == 0) exit 1; k-- } else s[++k] = a[i] }
+        o = s[1]; for (i = 2; i <= k; i++) o = o "/" s[i]; print o }') || resolved=
+    [[ $resolved =~ ^packages/[0-9]+\.[0-9]+(/|$) ]] || die "unsafe symlink in index.json: $link -> $target"
     [[ -d $DEST/$(dirname "$link") ]] || continue   # a repo you don't carry
     ln -sfn "$target" "$DEST/$link"
   done
