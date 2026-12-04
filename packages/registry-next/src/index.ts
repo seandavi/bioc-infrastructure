@@ -61,7 +61,61 @@ app.onError((err, c) => {
   return c.json({ error: "internal server error" }, 500);
 });
 
-app.get("/", (c) => c.json({ service: "bioc-registry-next", status: "shadow" }));
+// The landing page: what this is and where to go. Static; the numbers live on /status.
+const HOME = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>bioc-registry-next</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body { font: 16px/1.55 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; color: #12263f; }
+      code, pre { background: #eef0f3; border-radius: 4px; padding: 1px 5px; }
+      pre { padding: 10px; overflow-x: auto; }
+      li { margin: 4px 0; }
+    </style>
+  </head>
+  <body>
+    <h1>bioc-registry-next</h1>
+    <p>The Bioconductor package registry. It watches the Bioconductor builds on r-universe, decides which
+      packages pass (the gate), and publishes them as installable R repositories, with their metadata,
+      check results and build logs. <strong>Status: shadow.</strong> It runs beside the current registry
+      and nothing depends on it yet.</p>
+    <h2>Start here</h2>
+    <ul>
+      <li><a href="/docs">API reference</a>: every route, with examples you can try (<a href="/openapi.json">OpenAPI</a>)</li>
+      <li><a href="/status">Status</a>: is it running, is the build record keeping up, how many packages are published or blocked</li>
+      <li><a href="/api/v1/packages/release/limma">One package</a>: its publication, history, gate decisions and checks (here, limma in the current release)</li>
+      <li><a href="https://bioc-checks.seandavi.workers.dev">Build and check results</a>: pages built from this registry (pilot)</li>
+      <li><a href="https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next">Source and README</a>,
+        and <a href="https://github.com/seandavi/bioc-infrastructure/issues">issues</a></li>
+    </ul>
+    <h2>Install from it</h2>
+    <pre>install.packages("limma", repos = "https://bioc-registry-next.seandavi.workers.dev/packages/3.24/bioc")</pre>
+    <p>Versions are numbers (<code>3.24</code>), <code>release</code>, <code>devel</code> or branches (<code>RELEASE_3_24</code>).
+      Repositories are <code>bioc</code>, <code>data/annotation</code>, <code>data/experiment</code>, <code>workflows</code> and <code>books</code>.</p>
+  </body>
+</html>
+`;
+app.get("/", (c) => c.html(HOME));
+
+// The API reference: Scalar, from its CDN, rendering /openapi.json in the browser.
+// ponytail: unpinned CDN script, as the current registry's /docs; pin a version if it ever breaks.
+const DOCS = `<!doctype html>
+<html>
+  <head>
+    <title>bioc-registry-next API</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script>Scalar.createApiReference('#app', { url: '/openapi.json', theme: 'default' })</script>
+  </body>
+</html>
+`;
+app.get("/docs", (c) => c.html(DOCS));
 
 app.route("/admin", admin);
 
@@ -70,7 +124,20 @@ app.route("/", repo);
 
 app.doc("/openapi.json", {
   openapi: "3.0.0",
-  info: { title: "bioc-registry-next", version: "0", description: "The shadow Bioconductor registry (#213)." },
+  info: { title: "bioc-registry-next", version: "0", description: [
+    "The Bioconductor package registry (shadow; replaces bioc-registry). It watches r-universe's",
+    "Bioconductor builds, gates them, and publishes what passes. Public routes need no key.",
+    "",
+    "- **Packages:** `/api/v1/packages/{version}/{package}` (one package: publication, history, gate decisions, checks)",
+    "  and `/api/v1/metadata/{version}/packages.json?repo=` (every package, in the shape bioconductor.org's pages use).",
+    "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
+    "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
+    "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
+    "",
+    "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
+    "`data/experiment`, `workflows` or `books`. Install with",
+    "`install.packages(pkg, repos = \"https://bioc-registry-next.seandavi.workers.dev/packages/3.24/bioc\")`.",
+  ].join("\n") },
 });
 
 const VERSION = z.string().regex(/^(\d+\.\d+|release|devel|RELEASE_\d+_\d+)$/)
