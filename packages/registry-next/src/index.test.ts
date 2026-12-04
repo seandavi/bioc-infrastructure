@@ -44,8 +44,8 @@ test("one current publication per package and repository", async () => {
   await db.sql`insert into cas_objects (sha256, size_bytes) values (${sha}, 1)`;
   await db.sql`insert into package_versions (src_sha256, package, version, description)
     values (${sha}, 'limma', '4.0.0', '{}')`;
-  const pub = () => db.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin)
-    values ('3.24', 'bioc', 'limma', '4.0.0', ${sha}, 'r-universe')`;
+  const pub = () => db.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, revision)
+    values ('3.24', 'bioc', 'limma', '4.0.0', ${sha}, 'r-universe', 1)`;
   await pub();
   await assert.rejects(pub(), /publications_current/);
 });

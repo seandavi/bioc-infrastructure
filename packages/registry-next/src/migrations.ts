@@ -204,6 +204,25 @@ create index capture_queue_due on capture_queue (next_attempt_at, expires_at) wh
 alter table jobs add column repo text;
 `,
   },
+  {
+    id: "0008_revisions",
+    sql: `
+-- Each repository's publication revision (ADR 0015): publish() and addBinaries() increment it in
+-- the transaction that changes a publication and stamp that row with it, so "changed since N" is
+-- the current rows with revision > N. Everything published before this is revision 1.
+create table repo_revisions (
+  bioc_version text not null,
+  repo         text not null,
+  revision     bigint not null,
+  primary key (bioc_version, repo)
+);
+insert into repo_revisions (bioc_version, repo, revision)
+  select distinct bioc_version, repo, 1 from publications;
+alter table publications add column revision bigint not null default 1;
+alter table publications alter column revision drop default;
+create index publications_revision on publications (bioc_version, repo, revision) where superseded_at is null;
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers
