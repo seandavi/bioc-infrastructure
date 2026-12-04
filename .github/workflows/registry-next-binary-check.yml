@@ -1,0 +1,133 @@
+name: registry-next / binary check
+# ADR 0018 (#271): a compiled Linux binary is listed in PACKAGES only after it
+# installs and loads in the bioconductor_docker image for its Bioconductor
+# version and architecture. The check job runs scripts/binary-check.R inside
+# that image, pinned by digest so the result names exactly the image that was
+# checked. It installs and loads third-party packages, so it gets no secrets:
+# it uploads its results as an artifact, and the report job, which runs no
+# package code, validates them and posts them (POST /admin/binary-checks).
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      bioc_version:
+        description: Bioconductor version to check
+        default: "3.25"
+      limit:
+        description: Binaries per architecture
+        default: "150"
+
+permissions:
+  contents: read
+
+# Overlapping runs would check the same pending binaries twice.
+concurrency:
+  group: registry-next-binary-check
+  cancel-in-progress: false
+
+env:
+  REGISTRY_ORIGIN: https://bioc-registry-next.seandavi.workers.dev
+  BIOC_VERSION: ${{ inputs.bioc_version || '3.25' }}
+  LIMIT: ${{ inputs.limit || '150' }}
+
+jobs:
+  image:
+    # Resolve the tag to per-architecture digests outside the container; the
+    # check job then runs, and the report job reports, that exact image.
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      amd64: ${{ steps.resolve.outputs.amd64 }}
+      arm64: ${{ steps.resolve.outputs.arm64 }}
+      has_key: ${{ steps.resolve.outputs.has_key }}
+    steps:
+      - id: resolve
+        env:
+          MAINT_KEY: ${{ secrets.REGISTRY_NEXT_MAINT_KEY }}
+        run: |
+          # Without the key nothing could be reported, so nothing is checked.
+          if [ -n "$MAINT_KEY" ]; then has_key=true; else has_key=false; fi
+          echo "has_key=$has_key" >> "$GITHUB_OUTPUT"
+          [ "$has_key" = true ] || echo "::notice::REGISTRY_NEXT_MAINT_KEY not set; skipping"
+          case "$BIOC_VERSION" in
+            3.25) tag=devel ;;
+            *) echo "::error::no bioconductor_docker tag known for $BIOC_VERSION"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect --raw "bioconductor/bioconductor_docker:$tag" > index.json
+          for a in amd64 arm64; do
+            d=$(jq -er --arg a "$a" \
+              '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' index.json)
+            echo "$a=$d" | tee -a "$GITHUB_OUTPUT"
+          done
+
+  check:
+    # No secrets here: this job runs package code (dependency installs, library()).
+    needs: image
+    if: needs.image.outputs.has_key == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, platform: amd64, runner: ubuntu-26.04 }
+          - { arch: aarch64, platform: arm64, runner: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # The script stops starting new binaries after 4 h.
+    timeout-minutes: 300
+    container: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
+    # Job-level, not workflow-level: the image job checks nothing out.
+    defaults:
+      run:
+        working-directory: packages/registry-next
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: check pending binaries (${{ matrix.arch }})
+        env:
+          IMAGE: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
+          OUT_FILE: binary-check-results.json
+          TIME_BUDGET_SECONDS: "14400"
+        run: Rscript scripts/binary-check.R
+      # The script rewrites the file after each binary, so a failed run still reports what it checked.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: binary-check-${{ matrix.arch }}
+          path: packages/registry-next/binary-check-results.json
+          if-no-files-found: ignore
+          retention-days: 3
+
+  report:
+    # Holds the key; runs no package code, only scripts/binary-check-report.py on the artifact.
+    needs: [image, check]
+    if: ${{ !cancelled() && needs.image.outputs.has_key == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, platform: amd64 }
+          - { arch: aarch64, platform: arm64 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/registry-next
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # A check job that failed early uploaded nothing; the script then reports nothing.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: binary-check-${{ matrix.arch }}
+          path: ${{ runner.temp }}/results
+      - name: report ${{ matrix.arch }} results
+        env:
+          MAINT_KEY: ${{ secrets.REGISTRY_NEXT_MAINT_KEY }}
+          IMAGE: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
+          IMAGE_TAG: ${{ needs.image.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+        run: python3 scripts/binary-check-report.py "$RUNNER_TEMP/results/binary-check-results.json"
