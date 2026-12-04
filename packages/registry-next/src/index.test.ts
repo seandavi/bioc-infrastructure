@@ -158,6 +158,15 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/gate",
     "/logs/{job}",
   ]);
+  // packages.json is documented field by field, not as an open object.
+  const rec = doc.components.schemas.PackageRecord;
+  assert.deepEqual(rec.required, ["Package", "Version"]);
+  assert.deepEqual(rec.properties.Depends, { type: "array", items: { type: "string" } });
+  assert.deepEqual(rec.properties.dependsOnMe, { type: "array", items: { type: "string" } });
+  assert.deepEqual(rec.properties.hasNEWS, { type: "boolean" });
+  assert.deepEqual(rec.properties.Title, { type: "string" });
+  assert.deepEqual(doc.paths["/api/v1/metadata/{bioc_version}/bioc/packages.json"].get.responses["200"]
+    .content["application/json"].schema, { type: "object", additionalProperties: { $ref: "#/components/schemas/PackageRecord" } });
 });
 
 test("GET /logs, /checks and /builds serve captures by job id alone, from the bucket only", async () => {

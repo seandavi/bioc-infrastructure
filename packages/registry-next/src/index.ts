@@ -9,7 +9,7 @@ import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES } from "./observe.ts";
-import { packagesJson } from "./metadata.ts";
+import { LISTS, REVERSE, SCALARS, packagesJson } from "./metadata.ts";
 import repo from "./repo.ts";
 import {
   REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, published, repoRows,
@@ -184,6 +184,18 @@ for (const repo of REPOS)
 
 // ---------- revisions and projections (ADR 0015) ----------
 
+// packages.json's record, the contract the landing pages read (README.md, "packages.json").
+// The mac binary keys name their directory (mac.binary.sonoma-arm64.ver), so they are the
+// catchall's strings.
+const fields = <K extends string, T extends z.ZodType>(keys: readonly K[], t: T) =>
+  Object.fromEntries(keys.map((k) => [k, t.optional()])) as Record<K, z.ZodOptional<T>>;
+const PackageRecord = z.object({
+  Package: z.string(), Version: z.string(),
+  ...fields([...LISTS, "vignettes", "vignetteTitles", "Rfiles", ...REVERSE.map(([, k]) => k)], z.array(z.string())),
+  ...fields([...SCALARS, "git_branch", "source.ver", "win.binary.ver"], z.string()),
+  ...fields(["hasREADME", "hasNEWS", "hasINSTALL", "hasLICENSE"], z.boolean()),
+}).catchall(z.string()).openapi("PackageRecord");
+
 const Change = z.object({ package: z.string(), version: z.string(), revision: z.number() });
 for (const repo of REPOS) {
   app.openapi(createRoute({
@@ -215,7 +227,10 @@ for (const repo of REPOS) {
     method: "get", path: `/api/v1/metadata/{bioc_version}/${repo}/packages.json`,
     summary: `packages.json for ${repo}, the landing pages' metadata, rendered from the current publications`,
     request: { params: z.object({ bioc_version: VERSION }) },
-    responses: { 200: json(Doc, "Keyed by package name"), 404: json(Err, "A role no version holds") },
+    responses: {
+      200: json(z.record(z.string(), PackageRecord), "Keyed by package name"),
+      404: json(Err, "A role no version holds"),
+    },
   }), async (c) => {
     const sql = c.get("sql");
     const v = await resolve(sql, c.req.valid("param").bioc_version);
@@ -223,7 +238,10 @@ for (const repo of REPOS) {
     // Reverse dependencies cross repositories (a data package depends on a bioc one), so the
     // graph is every repository of the version.
     const all = await Promise.all(REPOS.map((r) => repoRows(sql, v.bioc_version!, r)));
-    return c.json(packagesJson(all[REPOS.indexOf(repo)], all.flat()), 200);
+    // The renderer builds records key by key, so its type is looser than the schema; the
+    // metadata tests hold it to the same shape.
+    const doc = packagesJson(all[REPOS.indexOf(repo)], all.flat()) as Record<string, z.infer<typeof PackageRecord>>;
+    return c.json(doc, 200);
   });
 }
 

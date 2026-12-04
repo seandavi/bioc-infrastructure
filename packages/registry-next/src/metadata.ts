@@ -11,12 +11,12 @@ import type { RepoRow } from "./store.ts";
 
 export type PackageRecord = Record<string, string | string[] | boolean>;
 
-const LISTS = ["Depends", "Imports", "Suggests", "Enhances", "LinkingTo", "biocViews"] as const;
-const SCALARS = [
+export const LISTS = ["Depends", "Imports", "Suggests", "Enhances", "LinkingTo", "biocViews"] as const;
+export const SCALARS = [
   "Title", "Description", "License", "Author", "Maintainer", "URL", "BugReports",
   "SystemRequirements", "PackageStatus", "Video", "Config/Bioconductor/UnsupportedPlatforms",
 ] as const;
-const REVERSE = [
+export const REVERSE = [
   ["Depends", "dependsOnMe"], ["Imports", "importsMe"], ["Suggests", "suggestsMe"], ["LinkingTo", "linksToMe"],
 ] as const;
 
