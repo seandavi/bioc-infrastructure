@@ -315,17 +315,35 @@ test("revision: a change takes the next one, a no-op or a refusal leaves it, add
   assert.equal(await revision(), 1, "a refused publish");
   const w = await blob("rv-w");
   const bin = { os: "win", r_minor: "4.6", arch: "x86_64", filename: "rvA_1.0.0.zip", sha256: w };
+  // The publication itself is stamped, so a reader resuming from the old revision sees it.
+  const stamped = async (since: number, rev: number) =>
+    assert.deepEqual(await changedSince(sql, "3.24", "workflows", since),
+      { revision: rev, packages: [{ package: "rvA", version: "1.0.0", revision: rev }] });
   assert.equal((await addBinaries(sql, publication_id, [bin], []))!.added, 1);
-  assert.equal(await revision(), 2);
+  await stamped(1, 2);
   assert.equal((await addBinaries(sql, publication_id, [bin], ["linux"]))!.added, 0);
   assert.equal(await revision(), 2, "nothing added, archs unchanged");
   await addBinaries(sql, publication_id, [], ["win"]);
-  assert.equal(await revision(), 3, "archs widened");
+  await stamped(2, 3);
   await publish(sql, rv(a2));
   assert.deepEqual(await changedSince(sql, "3.24", "workflows", 0),
     { revision: 4, packages: [{ package: "rvA", version: "2.0.0", revision: 4 }] });
   assert.equal(await addBinaries(sql, publication_id, [bin], ["mac"]), null);
   assert.equal(await revision(), 4, "a superseded publication");
+});
+
+test("revision: a publish that fails after taking its revision rolls it back", async () => {
+  const [f1, f2] = [await source("rvF", "1.0.0"), await source("rvF", "2.0.0")];
+  await publish(sql, rv(f1));
+  const before = await revision();
+  // The binaries go in after the revision is taken; one naming bytes not in the store fails the insert.
+  const bad = { os: "win", r_minor: "4.6", arch: "x86_64", filename: "rvF_2.0.0.zip", sha256: hex("rvF-not-stored") };
+  await assert.rejects(publish(sql, { ...rv(f2), binaries: [bad] }), /published_artifacts/);
+  assert.equal(await revision(), before);
+  assert.deepEqual([...await current("rvF")], [{ version: "1.0.0", origin: "r-universe" }]);
+  await publish(sql, rv(f2));
+  assert.deepEqual((await changedSince(sql, "3.24", "workflows", before)).packages,
+    [{ package: "rvF", version: "2.0.0", revision: before + 1 }]);
 });
 
 test("revision: concurrent publishes are gap-free, and resuming from the returned revision misses nothing", async () => {
@@ -359,7 +377,7 @@ test("revision: concurrent publishes are gap-free, and resuming from the returne
     assert.deepEqual([...got.keys()].sort(), [...names].sort(), "the reader missed nothing");
     assert.deepEqual((await changedSince(sql, "3.24", "workflows", after.revision)).packages, []);
     const all = await changedSince(sql, "3.24", "workflows", 0);
-    assert.deepEqual(all.packages.map((p) => p.package).sort(), ["rvA", ...names].sort(), "since=0 is every current package");
+    assert.deepEqual(all.packages.map((p) => p.package).sort(), ["rvA", "rvF", ...names].sort(), "since=0 is every current package");
   } finally {
     await Promise.all(conns.map((c) => c.end()));
   }
