@@ -165,7 +165,7 @@ def _per_day(base: dict | None) -> dict | None:
 def _registry_next(d: dict) -> str:
     if not d:
         return "_no status_\n"
-    s = _table(["step", "at", "ok"], [[c["step"], _short(c["at"]), c["ok"]] for c in d["cron"]])
+    s = _table(["step", "at", "ok", "code"], [[c["step"], _short(c["at"]), c["ok"], c["code"] or ""] for c in d["cron"]])
     s += "\n" + _table(["kind", "status", "count", "last 24 h"],
                         [[q["kind"], q["status"], q["count"], q["last_24h"]] for q in d["capture"]["queue"]])
     s += "\n" + _table(["role", "version", "published", "blocked", "by rule"],

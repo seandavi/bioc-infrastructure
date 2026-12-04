@@ -58,10 +58,11 @@ def test_cron_never_ran(monkeypatch, th):
 
 def test_step_not_ok(monkeypatch, th):
     doc = copy.deepcopy(FIXTURE)
-    doc["cron"][0] |= {"ok": False, "detail": {"error": "HTTP 401"}}
+    doc["cron"][0] |= {"ok": False, "code": "http_401"}
     res, st = run(monkeypatch, th, doc)
     assert st["cron/capture"] == WARN
-    assert "HTTP 401" in next(f for f in res.findings if f.id.endswith("cron/capture")).detail
+    assert "not ok (http_401)" in next(f for f in res.findings if f.id.endswith("cron/capture")).title
+    assert "| capture | 2026-12-04 11:50 | False | http_401 |" in report._registry_next(res.data)
 
 
 @pytest.mark.parametrize("days,want", [(14, OK), (13.9, WARN), (3, WARN), (2.9, FAIL), (-1, FAIL), (None, OK)])
@@ -72,10 +73,12 @@ def test_capture_margin(monkeypatch, th, days, want):
     assert run(monkeypatch, th, doc)[1]["capture/margin"] == want
 
 
-def test_gone_in_the_last_day(monkeypatch, th):
+@pytest.mark.parametrize("last_7d,want", [(0, OK), (2, WARN)])
+def test_gone_in_the_last_week(monkeypatch, th, last_7d, want):
+    # gone_total alone (the fixture's 12, all older) does not warn.
     doc = copy.deepcopy(FIXTURE)
-    doc["capture"]["queue"][2]["last_24h"] = 2
-    assert run(monkeypatch, th, doc)[1]["capture/gone"] == WARN
+    doc["capture"]["gone_last_7d"] = last_7d
+    assert run(monkeypatch, th, doc)[1]["capture/gone"] == want
 
 
 @pytest.mark.parametrize("hours,processed,want", [(2, False, OK), (2.1, False, WARN), (30, True, OK)])

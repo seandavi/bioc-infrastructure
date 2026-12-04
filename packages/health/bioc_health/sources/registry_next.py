@@ -48,8 +48,8 @@ def evaluate(doc: dict, now: datetime, th: dict, url: str) -> list[Finding]:
     for c in cron:
         findings.append(Finding(
             f"{NAME}/cron/{c['step']}", NAME, Status.OK if c["ok"] else Status.WARN,
-            f"cron step {c['step']}: {'ok' if c['ok'] else 'not ok'} at {c['at'][:16]}",
-            detail=None if c["ok"] else json.dumps(c["detail"]), evidence=c,
+            f"cron step {c['step']}: {'ok' if c['ok'] else 'not ok (' + c['code'] + ')'} at {c['at'][:16]}",
+            evidence=c,
         ))
 
     cap = doc["capture"]
@@ -62,13 +62,12 @@ def evaluate(doc: dict, now: datetime, th: dict, url: str) -> list[Finding]:
         else f"capture: oldest pending expires upstream in {margin:.1f} days",
         evidence={"oldest_pending_expires_at": cap["oldest_pending_expires_at"]},
     ))
-    # ponytail: "gone grew" is read as gone in the last 24 hours, from /status alone, so the
-    # source keeps no state between reports. Compare with the previous bundle if that is too coarse.
-    gone = sum(q["last_24h"] for q in cap["queue"] if q["status"] == "gone")
+    # Stateless: gone in the last 7 days, so reports up to a week apart still see a loss.
+    gone = cap["gone_last_7d"]
     findings.append(Finding(
         f"{NAME}/capture/gone", NAME, Status.WARN if gone else Status.OK,
-        f"capture: {gone} gone upstream uncaptured in the last 24 h",
-        evidence={"queue": cap["queue"]},
+        f"capture: {gone} gone upstream uncaptured in the last 7 days ({cap['gone_total']} in all)",
+        evidence={"gone_total": cap["gone_total"], "gone_last_7d": gone, "queue": cap["queue"]},
     ))
 
     for o in doc["observations"]:
