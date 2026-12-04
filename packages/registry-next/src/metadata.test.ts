@@ -35,13 +35,15 @@ const ROWS: RepoRow[] = [
   }),
   row("Biobase", "2.70.0", { description: { Package: "Biobase", Version: "2.70.0", Imports: "limma", Title: "B", License: "Artistic-2.0" } }),
   row("Rcpp", "1.0", { git_branch: null }),
+  // A vignette the builder found no title for, as NADfinder's in the published file.
+  row("NADfinder", "1.38.0", { meta: { vignettes: [{ filename: "NADfinder.html" }] } }),
   // No DESCRIPTION beyond its name: left out, as VIEWS leaves it out.
   row("bare", "1.0", { description: { Package: "bare", Version: "1.0" } }),
 ];
 
 test("packagesJson: keyed by package, arrays split, scalars folded, has* booleans, paths, reverse deps", () => {
   const out = packagesJson(ROWS);
-  assert.deepEqual(Object.keys(out), ["Biobase", "edgeR", "limma", "Rcpp"], "sorted ignoring case; 'bare' left out");
+  assert.deepEqual(Object.keys(out), ["Biobase", "edgeR", "limma", "NADfinder", "Rcpp"], "sorted ignoring case; 'bare' left out");
   const l = out.limma;
   assert.deepEqual(l.Depends, ["R (>= 3.6.0)"]);
   assert.deepEqual(l.Imports, ["grDevices", "graphics", "stats"]);
@@ -57,6 +59,8 @@ test("packagesJson: keyed by package, arrays split, scalars folded, has* boolean
   assert.equal("hasNEWS" in out.Rcpp, false, "no inventory, no has*");
   assert.deepEqual(l.vignettes, ["vignettes/limma/inst/doc/usersguide.pdf", "vignettes/limma/inst/doc/intro.html"]);
   assert.deepEqual(l.vignetteTitles, ["limma User's Guide", "A brief intro"]);
+  assert.deepEqual(out.NADfinder.vignettes, ["vignettes/NADfinder/inst/doc/NADfinder.html"], "kept without a title");
+  assert.equal("vignetteTitles" in out.NADfinder, false, "as the published file has it");
   assert.deepEqual(l.Rfiles, ["vignettes/limma/inst/doc/intro.R"]);
   assert.equal(l["source.ver"], "src/contrib/limma_4.0.0.tar.gz");
   assert.equal(l["win.binary.ver"], "bin/windows/contrib/4.6/limma_4.0.0.zip");
@@ -83,4 +87,14 @@ test("packagesJson: every value is a string, a non-empty array of strings or a b
     }
   }
   assert.deepEqual(packagesJson([]), {});
+});
+
+test("packagesJson: reverse dependencies come from the graph, the records from the repository's rows", () => {
+  const anno = [row("org.Hs.eg.db", "3.22.0", { description: { Package: "org.Hs.eg.db", Version: "3.22.0",
+    Title: "O", License: "Artistic-2.0", Depends: "R (>= 2.7.0), limma", Suggests: "edgeR" } })];
+  const out = packagesJson(ROWS, [...ROWS, ...anno]);
+  assert.equal("org.Hs.eg.db" in out, false, "another repository's package is not rendered");
+  assert.deepEqual(out.limma.dependsOnMe, ["edgeR", "org.Hs.eg.db"]);
+  assert.deepEqual(out.edgeR.suggestsMe, ["limma", "org.Hs.eg.db"]);
+  assert.equal("dependsOnMe" in packagesJson(anno, [...ROWS, ...anno])["org.Hs.eg.db"], false);
 });

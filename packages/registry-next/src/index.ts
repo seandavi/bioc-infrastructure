@@ -220,7 +220,10 @@ for (const repo of REPOS) {
     const sql = c.get("sql");
     const v = await resolve(sql, c.req.valid("param").bioc_version);
     if (!v.bioc_version) return c.json({ error: "not found" }, 404);
-    return c.json(packagesJson(await repoRows(sql, v.bioc_version, repo)), 200);
+    // Reverse dependencies cross repositories (a data package depends on a bioc one), so the
+    // graph is every repository of the version.
+    const all = await Promise.all(REPOS.map((r) => repoRows(sql, v.bioc_version!, r)));
+    return c.json(packagesJson(all[REPOS.indexOf(repo)], all.flat()), 200);
   });
 }
 
