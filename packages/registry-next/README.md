@@ -397,24 +397,39 @@ image for its Bioconductor version and architecture
 The hourly workflow `registry-next / binary check` resolves the image tag (`devel` for 3.25) to
 per-architecture digests, then on x86_64 and aarch64 runs `scripts/binary-check.R` inside that
 image, pinned by digest. The script asks `GET /api/v1/binary-checks/pending` for unchecked
-binaries, installs each one's dependencies into a library shared across the run (r-universe's
-Linux binaries, Bioconductor's annotation and experiment data repositories, the image's CRAN),
-installs the binary into a fresh library and runs `library()` in a new R process. Results go to
-`POST /admin/binary-checks` in batches of 25, with the last 2,000 characters of output for a
-failure. A binary whose dependencies do not install is not reported, so a later run retries it.
-The script stops starting binaries after four hours.
+binaries and, for each, makes sure its `Depends`, `Imports` and `LinkingTo` are met, version
+constraints included and recursively through what they need, in a library shared across the run:
+a missing or out-of-range dependency is installed or upgraded from r-universe's Linux binaries,
+Bioconductor's annotation and experiment data repositories and the image's CRAN. Then it installs
+the binary into a fresh library and runs `library()` in a new R process, and records ok or not,
+with the last 2,000 characters of output for a failure. A binary whose requirements are still
+not met is not recorded, so a later run retries it. The script stops starting binaries after four
+hours.
 
-The workflow needs the repository secret `REGISTRY_NEXT_MAINT_KEY` (the maintenance key) and
-skips without it. To try the script offline, give it a pending response in a file; a binary may
-carry `url`, a full download URL used instead of the registry origin plus `path`:
+That job installs and loads third-party packages, so it has no secrets: it uploads its results
+as an artifact. A separate `report` job, on a plain runner, runs no package code. It asks
+`GET /api/v1/binary-checks/pending` itself, with the same architecture, image and limit, keeps
+only well-formed results for binaries that list still names, and sends them to
+`POST /admin/binary-checks` in batches of 25 with the repository secret `REGISTRY_NEXT_MAINT_KEY`
+(`scripts/binary-check-report.py`). A malicious package in the check job cannot reach the key; it
+can at most forge results for binaries pending in that same run. A binary that newly enters the
+first `limit` pending between the two jobs has its result dropped and is checked again next run.
+The workflow skips both jobs while the secret is not set.
+
+`scripts/binary-check-fixture.sh` is an offline regression test for the check script: an older
+dependency already installed, a binary needing a newer one (upgraded, then ok), one needing a
+version no repository has (skipped, not recorded) and one that fails to load (not ok):
 
 ```bash
-docker run --rm --platform linux/amd64 -v "$PWD:/w" -w /w \
-  -e PENDING_FILE=/w/pending.json -e DRY_RUN=1 \
-  bioconductor/bioconductor_docker:devel Rscript scripts/binary-check.R
+docker run --rm --network none --platform linux/amd64 -v "$PWD:/w:ro" -w /w \
+  bioconductor/bioconductor_docker:devel bash scripts/binary-check-fixture.sh
+python3 -m unittest discover -s scripts   # the report job's validation
 ```
 
-`DRY_RUN` prints the body it would post instead of posting it.
+The check script reads a pending response from `PENDING_FILE` instead of the registry, and a
+binary there may carry `url`, a full download URL used instead of the registry origin plus
+`path`; `DEP_LIB` and `DEP_REPOS` replace the dependency library and repositories. It writes
+`OUT_FILE` and posts nothing.
 
 ## Development
 
