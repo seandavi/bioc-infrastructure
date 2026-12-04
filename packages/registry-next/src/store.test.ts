@@ -5,9 +5,9 @@ import { connect } from "./db.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { testDb } from "./testdb.ts";
 import {
-  addBinaries, biocVersion, biocVersions, casDoc, changedSince, knownExternal, packageDoc, parseBiocConfig, publish,
-  published, PublishRefused, putCasObject, putPackageVersion, recordDecisions, repoRows, setBiocVersions,
-  setKnownExternal,
+  addBinaries, biocVersion, biocVersions, casDoc, changedSince, knownExternal, packageDoc, parseBiocConfig,
+  pendingBinaryChecks, publish, published, PublishRefused, putCasObject, putPackageVersion, recordBinaryChecks,
+  recordDecisions, repoRows, setBiocVersions, setKnownExternal, UnknownBinaries,
 } from "./store.ts";
 import type { DecisionRow } from "./store.ts";
 
@@ -238,7 +238,8 @@ test("published, repoRows, packageDoc and casDoc read the current state", async 
 
   const row = (await repoRows(sql, "3.24", "bioc")).find((r) => r.package === "S4Vectors")!;
   assert.deepEqual(row.source, { filename: "S4Vectors_0.50.1.tar.gz", sha256: sha, md5: hex(sha, 32), size_bytes: 1000 });
-  assert.deepEqual(row.binaries, [{ os: "win", r_minor: "4.6", arch: "x86_64", distro: "", filename: "S4Vectors_0.50.1.zip", sha256: w, md5: "c".repeat(32), size_bytes: 10 }]);
+  assert.deepEqual(row.binaries, [{ os: "win", r_minor: "4.6", arch: "x86_64", distro: "", filename: "S4Vectors_0.50.1.zip", sha256: w, md5: "c".repeat(32), size_bytes: 10,
+    check: null, load_ok: null }]);
   assert.deepEqual(row.archs, ["linux"]);
   assert.equal(typeof row.publication_id, "number");
   assert.equal(await packageDoc(sql, "3.24", "nope"), null);
@@ -458,4 +459,87 @@ test("revision: a move and a top-up of one publication, concurrently, never dead
 test("the latest decision of a package version is one index probe", async () => {
   const [ix] = await db.sql`select indexdef from pg_indexes where indexname = 'gate_decisions_version'`;
   assert.match(ix?.indexdef ?? "", /\(bioc_version, package, version, decided_at DESC, id DESC\)/);
+});
+
+test("migration 0011 keeps every binary, keys a slot by its distro too, and adds binary_checks", async () => {
+  const old = await testDb({ migrate: false });
+  try {
+    for (const m of MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.id === "0011_linux_binaries")))
+      await old.sql.unsafe(m.sql);
+    const [src, b1, b2] = [hex("lx-src"), hex("lx-1"), hex("lx-2")];
+    for (const h of [src, b1, b2]) await old.sql`insert into cas_objects (sha256, size_bytes) values (${h}, 1)`;
+    await old.sql`insert into package_versions (src_sha256, package, version, description) values (${src}, 'lx', '1.0', '{}')`;
+    const [{ id }] = await old.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, revision)
+      values ('3.25', 'bioc', 'lx', '1.0', ${src}, 'r-universe', 1) returning id`;
+    await old.sql`insert into published_artifacts (publication_id, os, r_minor, arch, distro, filename, sha256)
+      values (${id}, 'linux', '4.7', 'x86_64', 'resolute', 'lx_1.0.tar.gz', ${b1})`;
+    await old.sql.unsafe(MIGRATIONS.find((m) => m.id === "0011_linux_binaries")!.sql);
+    assert.deepEqual((await old.sql`select sha256, "check", built_at, build_url from published_artifacts`).map((r) => ({ ...r })),
+      [{ sha256: b1, check: null, built_at: null, build_url: null }]);
+    await old.sql`insert into published_artifacts (publication_id, os, r_minor, arch, distro, filename, sha256)
+      values (${id}, 'linux', '4.7', 'x86_64', 'noble', 'lx_1.0.tar.gz', ${b2})`;
+    await assert.rejects(old.sql`insert into published_artifacts (publication_id, os, r_minor, arch, distro, filename, sha256)
+      values (${id}, 'linux', '4.7', 'x86_64', 'noble', 'lx_1.0.tar.gz', ${b1})`, /published_artifacts_pkey/);
+    const img = `bioconductor/bioconductor_docker@sha256:${"0".repeat(64)}`;
+    await old.sql`insert into binary_checks (sha256, image, ok) values (${b1}, ${img}, true)`;
+    await assert.rejects(old.sql`insert into binary_checks (sha256, image, ok) values (${b1}, ${img}, false)`, /binary_checks_pkey/);
+    await assert.rejects(old.sql`insert into binary_checks (sha256, image, ok) values (${hex("nope")}, ${img}, true)`, /foreign key/);
+  } finally {
+    await old.close();
+  }
+});
+
+test("pendingBinaryChecks: compiled, unfailed, unchecked Linux binaries of current publications; recordBinaryChecks", async () => {
+  const IMG = `bioconductor/bioconductor_docker@sha256:${"1".repeat(64)}`, IMG2 = `bioconductor/bioconductor_docker@sha256:${"2".repeat(64)}`;
+  const at = { bioc_version: "3.30", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const lx = async (name: string, o: { arch?: string; r_minor?: string; check?: string } = {}) => ({
+    os: "linux", r_minor: o.r_minor ?? "4.9", arch: o.arch ?? "x86_64", distro: "resolute",
+    filename: "x.tar.gz", sha256: await blob(`bc-${name}`), check: o.check ?? "OK",
+  });
+  const put = async (pkg: string, version: string, description: Record<string, string>, binaries: Awaited<ReturnType<typeof lx>>[]) => {
+    const sha = hex(`bc-src-${pkg}_${version}`);
+    await putCasObject(sql, { sha256: sha, size_bytes: 1 });
+    await putPackageVersion(sql, { src_sha256: sha, package: pkg, version, description });
+    return publish(sql, { ...at, src_sha256: sha, binaries });
+  };
+  const yes = (o: Record<string, string> = {}) => ({ Package: "p", Version: "1", License: "MIT", NeedsCompilation: "yes", ...o });
+  await put("zDep", "1.0", yes(), [await lx("zDep"), await lx("zDep-arm", { arch: "arm64" }), await lx("zDep-46", { r_minor: "4.8" })]);
+  await put("aUser", "1.0", yes({ Imports: "zDep (>= 1.0), stats", LinkingTo: "zDep" }), [await lx("aUser", { check: "WARNING" })]);
+  await put("mMid", "1.0", yes(), [await lx("mMid")]);
+  await put("pureR", "1.0", yes({ NeedsCompilation: "no" }), [await lx("pureR", { arch: "" })]);
+  await put("broken", "1.0", yes(), [await lx("broken", { check: "ERROR" })]);
+  await put("undescribed", "1.0", {}, [await lx("undescribed")]);
+  await put("old", "1.0", yes(), [await lx("old-1")]);
+  await put("old", "2.0", yes(), [await lx("old-2")]);   // supersedes 1.0
+
+  const q = (image = IMG, arch = "x86_64") =>
+    pendingBinaryChecks(sql, { bioc_version: "3.30", r_minor: "4.9", arch, distro: "resolute", image });
+  const pending = await q();
+  assert.deepEqual(pending.map((p) => [p.package, p.version, p.sha256]),
+    [["aUser", "1.0", hex("bc-aUser")], ["mMid", "1.0", hex("bc-mMid")], ["old", "2.0", hex("bc-old-2")], ["zDep", "1.0", hex("bc-zDep")]]);
+  assert.deepEqual(pending[0], { package: "aUser", version: "1.0", repo: "bioc", sha256: hex("bc-aUser"), filename: "x.tar.gz",
+    desc: { Imports: "zDep (>= 1.0), stats", LinkingTo: "zDep" } });
+  assert.deepEqual((await q(IMG, "arm64")).map((p) => p.package), ["zDep"]);
+
+  // Recorded for one image: gone from its queue, still in another's; the newest row is load_ok.
+  await assert.rejects(recordBinaryChecks(sql, IMG, "devel", "x86_64",
+    [{ sha256: hex("bc-zDep"), ok: true, detail: null }, { sha256: hex("bc-src-zDep_1.0"), ok: true, detail: null }]),
+  (e) => e instanceof UnknownBinaries && /bc-src|not a published Linux binary/.test((e as Error).message));
+  assert.equal((await q()).length, 4, "a refused call records nothing");
+  assert.deepEqual(await recordBinaryChecks(sql, IMG, "devel", "x86_64", [
+    { sha256: hex("bc-zDep"), ok: true, detail: null }, { sha256: hex("bc-mMid"), ok: false, detail: "error: libfoo.so" },
+  ]), [["3.30", "bioc"]]);
+  assert.deepEqual((await q()).map((p) => p.package), ["aUser", "old"]);
+  assert.equal((await q(IMG2)).length, 4);
+  const loaded = async (pkg: string) =>
+    (await repoRows(sql, "3.30", "bioc")).find((r) => r.package === pkg)!.binaries.find((b) => b.arch === "x86_64" && b.r_minor === "4.9")!;
+  assert.deepEqual([(await loaded("zDep")).load_ok, (await loaded("mMid")).load_ok, (await loaded("aUser")).load_ok], [true, false, null]);
+  assert.equal((await loaded("aUser")).check, "WARNING");
+  // Checked again in the same image: replaced. In a newer image: that row decides.
+  await recordBinaryChecks(sql, IMG, "devel", "x86_64", [{ sha256: hex("bc-mMid"), ok: true, detail: null }]);
+  assert.equal((await loaded("mMid")).load_ok, true);
+  await recordBinaryChecks(sql, IMG2, "devel", "x86_64", [{ sha256: hex("bc-mMid"), ok: false, detail: "x" }]);
+  assert.equal((await loaded("mMid")).load_ok, false);
+  const [row] = await db.sql`select image_tag, arch, detail from binary_checks where sha256 = ${hex("bc-mMid")} and image = ${IMG2}`;
+  assert.deepEqual({ ...row }, { image_tag: "devel", arch: "x86_64", detail: "x" });
 });

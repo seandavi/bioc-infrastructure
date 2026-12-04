@@ -34,7 +34,7 @@ What differs from the current registry:
 | `src/index.ts` | the Worker: a Hono app whose routes also generate `/openapi.json` |
 | `src/gate.ts` | the propagation gate ([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)), pure |
 | `src/store.ts` | every query, including `publish()`, the one write path for a publication |
-| `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, pure |
+| `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, the repository paths and the Linux listing rule, pure |
 | `src/metadata.ts` | `packages.json`, the landing pages' metadata, rendered from the current publications, pure |
 | `src/materialize.ts` | writes a repository's files to R2 from the database, only when their bytes changed |
 | `src/repo.ts` | serves those files at `/packages/{version}/{repo}/…`; reads R2 only, except `Archive/` |
@@ -68,6 +68,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
+| `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. |
@@ -75,6 +76,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, soonest to expire first, within `budget` (0..9500) subrequests. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, stopped?, released?}`, or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
+| `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Rewrites one repository's files from the database. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered. |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
 
@@ -141,8 +143,10 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 ### Repository files
 
 `materialize(bucket, sql, bioc_version, repo)` writes, under `packages/{bioc_version}/{repo}/`:
-`src/contrib/` and every `bin/windows/contrib/{r}/` and `bin/macosx/{dir}/contrib/{r}/` that has a
-binary (`PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`), `VIEWS`, `index.json` and `checks.json`.
+`src/contrib/` and every `bin/windows/contrib/{r}/`, `bin/macosx/{dir}/contrib/{r}/` and
+`bin/linux/{distro}-{arch}/{r}/src/contrib/` that has a binary (`PACKAGES`, `PACKAGES.gz`,
+`PACKAGES.rds`), `VIEWS`, `index.json` and `checks.json`. A Linux `PACKAGES` lists only what the
+listing rule allows ([Linux binaries](#linux-binaries)).
 `materializeVersions` writes `packages/versions.json`:
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
 md5 differs from the stored etag, so unchanged files keep their etag. `index.json` is written
@@ -153,7 +157,9 @@ by hand and never read back to decide anything.
 (`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
 `published_at`, `description`, `files`, `meta`, `git_url`, `git_branch`, `git_commit`,
 `git_commit_at`, `source` and `binaries` (each with `os`, `r_minor`, `arch`, `distro`,
-`filename`, `sha256`, `md5`, `size_bytes`). Fields may be added; none will be renamed.
+`filename`, `sha256`, `md5`, `size_bytes`, `check`, r-universe's check verdict of the binary or
+null, and `load_ok`, its newest load check's result or null). Fields may be added; none will be
+renamed.
 
 `checks.json` is the repository's build and check view, for the check pages
 ([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)):
@@ -175,7 +181,8 @@ minutes of cache). A package file name is resolved through `index.json` to `cas/
 streamed. One well-formed byte `Range` is a 206 and an unsatisfiable one a 416; any other `Range`
 gets the whole file. The cache header is immutable only at a numbered version's path for a file
 that is not a seed (a build replaces a seed under the same name); `release`/`devel` paths and
-seeds get five minutes.
+seeds get five minutes. A Linux binary is served at its path whether or not its `PACKAGES` lists
+it, so the load checker can download it.
 `src/contrib/Archive/{package}/{package}_{version}.tar.gz` serves a superseded source and is
 the one route that queries the database.
 
@@ -185,6 +192,31 @@ Two producers publishing the same package at once end with one current row, neve
 A version has one current row per package whatever its repository: a new version supersedes the
 row in any repository, and the same bytes under another repository move the row.
 `src/contrib/Archive/` serves a package's superseded sources whichever repository they were in.
+
+### Linux binaries
+
+[ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)
+([#271](https://github.com/seandavi/bioc-infrastructure/issues/271)). r-universe's Linux binaries
+of each published source are stored like the others: a `published_artifacts` row keyed by
+`(publication_id, os, r_minor, arch, distro)`, with r-universe's `check` verdict, `built_at` and
+`build_url` (the GitHub Actions run) from its binary record (null for binaries stored before
+migration `0011`). `arch` is CRAN's spelling (`x86_64`, `arm64`), empty for a package without
+compiled code, whose one binary serves both architectures. Each `(distro, arch, R minor)` is a
+repository of its own, the arch spelled as `R.version$arch` spells it:
+
+```
+/packages/3.25/bioc/bin/linux/resolute-x86_64/4.7/src/contrib/PACKAGES
+/packages/3.25/bioc/bin/linux/resolute-aarch64/4.7/src/contrib/PACKAGES
+```
+
+A Linux binary is listed in `PACKAGES` when its `check` is not `ERROR` or `FAIL` (null, unknown,
+is allowed), and it has no compiled code (no `arch`, or `NeedsCompilation: no`) or its newest
+`binary_checks` row is `ok`. `binary_checks` holds one row per binary and image digest: did the
+binary install and `library()` load in that `bioconductor_docker` image. The checker (a GitHub
+Actions workflow) asks `GET /api/v1/binary-checks/pending` what to check, downloads each binary
+from its `path` here, and reports through `POST /admin/binary-checks`, which rewrites the
+repositories holding those binaries. A binary that fails stays unlisted, and R installs the
+package from source.
 
 ### Repository classification
 

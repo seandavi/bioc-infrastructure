@@ -101,8 +101,8 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
     r("full", "1.0", { _binaries: [bin("linux", "1.0", "5", "x86_64")] }),
   ], VERSIONS, { "3.24": [
     pub("bioc", "steady", "1.0"), pub("bioc", "broken", "1.0"), pub("bioc", "failing", "1.0"),
-    pub("bioc", "late", "1.0", { publication_id: 7, slots: ["linux|4.6|x86_64"] }),
-    pub("bioc", "full", "1.0", { slots: ["linux|4.6|x86_64"] }),
+    pub("bioc", "late", "1.0", { publication_id: 7, slots: ["linux|4.6|x86_64|"] }),
+    pub("bioc", "full", "1.0", { slots: ["linux|4.6|x86_64|"] }),
   ] }, {});
   const c = plan.approved[0];
   assert.equal(c.package, "new");
@@ -111,7 +111,8 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
     git: { git_url: "https://github.com/bioc/new", git_branch: "RELEASE_3_24", git_commit: "f".repeat(40),
       git_commit_at: "2026-11-24T10:20:56.000Z" },
   });
-  assert.deepEqual(c.binaries, [{ os: "linux", r_minor: "4.6", arch: "arm64", distro: "", filename: "new_2.0.tar.gz", sha256: "1".repeat(64) }],
+  assert.deepEqual(c.binaries, [{ os: "linux", r_minor: "4.6", arch: "arm64", distro: "", filename: "new_2.0.tar.gz", sha256: "1".repeat(64),
+    check: null, built_at: null, build_url: null }],
     "the win binary's family did not pass");
   assert.deepEqual(c.meta, { vignettes: [{ filename: "v.html", title: "V" }], devurl: "https://github.com/someone/new",
     bioccheck: { error: 0, warning: 1, note: 2 } });
@@ -119,7 +120,19 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
   // version (broken failing another rule too); failing is a new version that fails.
   assert.deepEqual(plan.decisions.map((d) => [d.package, d.propagate]), [["new", true], ["failing", false]]);
   assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "bioc", package: "late", publication_id: 7, archs: ["linux", "win"], widened: true, moved: false,
-    binaries: [{ os: "win", r_minor: "4.6", arch: "", distro: "", filename: "late_1.0.zip", sha256: "4".repeat(64) }] }]);
+    binaries: [{ os: "win", r_minor: "4.6", arch: "", distro: "", filename: "late_1.0.zip", sha256: "4".repeat(64),
+      check: null, built_at: null, build_url: null }] }]);
+});
+
+test("planWave: a Linux binary's slot includes its distro, and carries r-universe's check, date and run", () => {
+  const lx = (fill: string, distro: string) => ({ ...bin("linux", "1.0", fill, "x86_64"), distro, check: "NOTE",
+    date: "2026-12-03T09:29:12.000Z", buildurl: "https://github.com/r-universe/bioc/actions/runs/1" });
+  const [plan] = planWave([r("lx", "1.0", { _binaries: [lx("6", "resolute"), lx("7", "noble")] })], VERSIONS,
+    { "3.24": [pub("bioc", "lx", "1.0", { publication_id: 3, slots: ["linux|4.6|x86_64|resolute"] })] }, {});
+  assert.deepEqual(plan.topups.map((t) => t.binaries), [[{
+    os: "linux", r_minor: "4.6", arch: "x86_64", distro: "noble", filename: "lx_1.0.tar.gz", sha256: "7".repeat(64),
+    check: "NOTE", built_at: "2026-12-03T09:29:12.000Z", build_url: "https://github.com/r-universe/bioc/actions/runs/1",
+  }]], "resolute's slot is filled; noble's is not");
 });
 
 test("planWave: one current row per package, whatever its repository, for the version rule and deps", () => {

@@ -1,6 +1,6 @@
 // Repository indexes (PACKAGES, VIEWS) rendered from the current publications. Pure: rows come
 // from repoRows().
-import { verGt } from "./gate.ts";
+import { GATE_BAD, verGt } from "./gate.ts";
 import type { Binary, RepoRow } from "./store.ts";
 
 export type Sel = { os: string; r?: string; arch?: string; distro?: string };
@@ -30,15 +30,20 @@ export function parseDcf(text: string): Record<string, string>[] {
   return out;
 }
 
-// contrib.url() paths. Only Windows and macOS binaries are served: contrib.url() on Linux returns
-// the source path, so there is no Linux binary layout to target.
+// contrib.url() paths for source, Windows and macOS. On Linux contrib.url() asks for src/contrib/
+// of whatever repository it is given, so Linux binaries get repositories of their own under
+// bin/linux/{distro}-{arch}/{R minor}/ (ADR 0018), the arch spelled as R.version$arch spells it.
 // ponytail: the Windows path is pinned to x86_64 because contrib.url() on Windows-on-ARM asks
 // for this same directory, and mixing arm64 zips in would hand an ARM build to an x86 R.
 const R_MINOR = /^\d+\.\d+$/;
+const LINUX_DIR = /^([a-z][a-z0-9]*)-(x86_64|aarch64)$/;
 // Exactly those directories: any other depth or macOS directory name is not a repository path.
 export function parseRepoDir(p: string[]): Sel | null {
   if (p[0] === "src" && p[1] === "contrib" && p.length === 2) return { os: "src" };
   if (p[0] !== "bin") return null;
+  const lx = p[1] === "linux" && p.length === 6 && p[4] === "src" && p[5] === "contrib" && R_MINOR.test(p[3])
+    ? LINUX_DIR.exec(p[2]) : null;
+  if (lx) return { os: "linux", distro: lx[1], arch: lx[2], r: p[3] };
   if (p[1] === "windows" && p[2] === "contrib" && p.length === 4 && R_MINOR.test(p[3]))
     return { os: "win", r: p[3], arch: "x86_64" };
   if (p[1] === "macosx" && p[3] === "contrib" && p.length === 5 && R_MINOR.test(p[4])
@@ -46,6 +51,19 @@ export function parseRepoDir(p: string[]): Sel | null {
     return { os: "mac", arch: p[2], r: p[4] };
   return null;
 }
+
+// The directory of a Linux binary repository. The store spells arm64 as CRAN does; the path
+// spells it as R.version$arch does (aarch64). An arch-less binary (no compiled code) is in both.
+export const LINUX_ARCHS = ["x86_64", "arm64"] as const;
+export const rArch = (arch: string) => (arch === "arm64" ? "aarch64" : arch);
+export const linuxDir = (distro: string, arch: string, r: string) =>
+  `bin/linux/${distro}-${rArch(arch)}/${r}/src/contrib`;
+
+// ADR 0018: a Linux binary is listed in PACKAGES when r-universe's check of it did not fail
+// (unknown passes), and it has no compiled code or loaded in the image it is for. The Worker
+// serves an unlisted one all the same, for the checker to download.
+export const linuxListed = (r: RepoRow, b: Binary) =>
+  !GATE_BAD.has(b.check ?? "") && (!b.arch || r.description.NeedsCompilation === "no" || b.load_ok === true);
 
 // The one spelling of a binary slot: the R minor ("4.6.1" -> "4.6"), and the arch as CRAN names
 // it, from r-universe's aarch64/amd64 or a platform triple's last part.
@@ -93,7 +111,8 @@ export function packagesRecords(rows: RepoRow[], sel: Sel): Record<string, strin
   const out: Record<string, string>[] = [];
   for (const r of [...rows].sort((a, b) => cmp(a.package, b.package))) {
     if (!described(r)) continue;
-    const f = sel.os === "src" ? r.source : r.binaries.find((b) => matchSel(b, sel));
+    const f = sel.os === "src" ? r.source
+      : r.binaries.find((b) => matchSel(b, sel) && (b.os !== "linux" || linuxListed(r, b)));
     if (!f) continue;
     const all: Record<string, string | null | undefined> = {
       ...r.description, Package: r.package, Version: r.version, MD5sum: f.md5, File: f.filename,

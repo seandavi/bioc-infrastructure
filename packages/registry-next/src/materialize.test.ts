@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { materialize, materializeVersions } from "./materialize.ts";
-import { publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
+import { publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
 import { testBucket } from "./testr2.ts";
 import { testDb } from "./testdb.ts";
 
@@ -151,4 +151,31 @@ test("each repository's files list exactly the packages with that repo, and foll
   assert.deepEqual(await names("bioc"), ["swPkg"]);
   assert.deepEqual(await names("data/experiment"), ["expPkg"]);
   assert.deepEqual(Object.keys(JSON.parse(await text(bucket, "packages/3.25/data/experiment/index.json"))), ["expPkg"]);
+});
+
+test("Linux binaries: a repository per distro, R arch and R minor; pure R in both arches, compiled once it loads", async () => {
+  const { bucket } = testBucket();
+  const at = { bioc_version: "3.26", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const lx = async (name: string, arch: string, check = "OK") =>
+    ({ os: "linux", r_minor: "4.7", arch, distro: "resolute", filename: `${name}_1.0.0.tar.gz`, sha256: await blob(`lx-${name}-${arch}`), check });
+  const compiled = await source("cmp", "1.0.0");
+  await db.sql`update package_versions set description = description || '{"NeedsCompilation": "yes"}' where src_sha256 = ${compiled}`;
+  await publish(sql, { ...at, src_sha256: compiled, binaries: [await lx("cmp", "x86_64"), await lx("cmp", "arm64")] });
+  await publish(sql, { ...at, src_sha256: await source("pure", "1.0.0"), binaries: [await lx("pure", "")] });
+  await publish(sql, { ...at, src_sha256: await source("bad", "1.0.0"), binaries: [await lx("bad", "", "ERROR")] });
+
+  const L = "packages/3.26/bioc/bin/linux/";
+  const keys = await materialize(bucket, sql, "3.26", "bioc");
+  for (const d of ["resolute-x86_64/4.7", "resolute-aarch64/4.7"])
+    for (const f of ["PACKAGES", "PACKAGES.gz", "PACKAGES.rds"]) assert.ok(keys.includes(`${L}${d}/src/contrib/${f}`), `${d}/${f}`);
+  const names = async (d: string) => [...(await text(bucket, `${L}${d}/src/contrib/PACKAGES`)).matchAll(/^Package: (.+)$/gm)].map((m) => m[1]);
+  assert.deepEqual(await names("resolute-x86_64/4.7"), ["pure"], "compiled waits for its load check; ERROR is never listed");
+  assert.deepEqual(await names("resolute-aarch64/4.7"), ["pure"]);
+  assert.match(await text(bucket, `${L}resolute-x86_64/4.7/src/contrib/PACKAGES`), /File: pure_1.0.0.tar.gz/);
+
+  const IMG = `bioconductor/bioconductor_docker@sha256:${"3".repeat(64)}`;
+  await recordBinaryChecks(sql, IMG, "devel", "x86_64", [{ sha256: hex("lx-cmp-x86_64"), ok: true, detail: null }]);
+  await materialize(bucket, sql, "3.26", "bioc");
+  assert.deepEqual(await names("resolute-x86_64/4.7"), ["cmp", "pure"]);
+  assert.deepEqual(await names("resolute-aarch64/4.7"), ["pure"], "loaded on x86_64 says nothing of arm64");
 });

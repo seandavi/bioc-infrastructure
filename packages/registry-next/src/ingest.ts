@@ -124,4 +124,5 @@ export async function ingestSource(
 export const binaryIn = (a: Artifact): BinaryIn => ({
   os: a.os, r_minor: rMinor(a.r), arch: normArch(a.arch ?? ""),
   distro: a.distro ?? "", filename: a.file!, sha256: a.sha256,
+  check: a.check ?? null, built_at: a.built_at ?? null, build_url: a.build_url ?? null,
 });

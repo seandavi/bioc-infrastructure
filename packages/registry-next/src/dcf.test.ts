@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { macArmDir, matchSel, packagesDcf, packagesFields, packagesRecords, parseDcf, parseRepoDir, viewsDcf } from "./dcf.ts";
+import {
+  linuxDir, linuxListed, macArmDir, matchSel, packagesDcf, packagesFields, packagesRecords, parseDcf, parseRepoDir, rArch, viewsDcf,
+} from "./dcf.ts";
 import type { Binary, RepoRow } from "./store.ts";
 
 const bin = (o: Partial<Binary>): Binary => ({
@@ -66,7 +68,7 @@ test("each binary directory picks its own binary, and its md5", () => {
   assert.equal(packagesDcf([S4], parseRepoDir(["bin", "windows", "contrib", "4.5"])!), "");
 });
 
-test("repo paths parse to selectors; linux and wasm get none", () => {
+test("repo paths parse to selectors; wasm and Linux outside the ADR 0018 layout get none", () => {
   assert.deepEqual(parseRepoDir(["src", "contrib"]), { os: "src" });
   assert.deepEqual(parseRepoDir(["bin", "windows", "contrib", "4.7"]), { os: "win", r: "4.7", arch: "x86_64" });
   assert.deepEqual(parseRepoDir(["bin", "macosx", "big-sur-arm64", "contrib", "4.5"]),
@@ -82,6 +84,55 @@ test("repo paths parse to selectors; linux and wasm get none", () => {
   assert.equal(parseRepoDir(["src"]), null);
   assert.equal(parseRepoDir(["bin", "linux", "resolute", "4.6"]), null);
   assert.equal(parseRepoDir(["bin", "wasm", "contrib", "4.6"]), null);
+  assert.deepEqual(parseRepoDir("bin/linux/resolute-x86_64/4.7/src/contrib".split("/")),
+    { os: "linux", distro: "resolute", arch: "x86_64", r: "4.7" });
+  assert.deepEqual(parseRepoDir("bin/linux/resolute-aarch64/4.7/src/contrib".split("/")),
+    { os: "linux", distro: "resolute", arch: "aarch64", r: "4.7" });
+  for (const p of ["bin/linux/resolute-arm64/4.7/src/contrib", "bin/linux/resolute-amd64/4.7/src/contrib",
+    "bin/linux/resolute/4.7/src/contrib", "bin/linux/resolute-x86_64/4.7.1/src/contrib", "bin/linux/resolute-x86_64/4.7/src",
+    "bin/linux/resolute-x86_64/4.7/src/contrib/x", "bin/linux/Resolute-x86_64/4.7/src/contrib", "bin/linux/-x86_64/4.7/src/contrib"])
+    assert.equal(parseRepoDir(p.split("/")), null, p);
+});
+
+test("Linux paths spell the arch as R does; the store and selectors as CRAN does", () => {
+  assert.equal(rArch("arm64"), "aarch64");
+  assert.equal(rArch("x86_64"), "x86_64");
+  assert.equal(linuxDir("resolute", "arm64", "4.7"), "bin/linux/resolute-aarch64/4.7/src/contrib");
+  assert.equal(linuxDir("resolute", "x86_64", "4.7"), "bin/linux/resolute-x86_64/4.7/src/contrib");
+  const arm = bin({ os: "linux", r_minor: "4.7", arch: "arm64", distro: "resolute" });
+  const sel = (dir: string) => parseRepoDir(dir.split("/"))!;
+  assert.ok(matchSel(arm, sel("bin/linux/resolute-aarch64/4.7/src/contrib")));
+  assert.ok(!matchSel(arm, sel("bin/linux/resolute-x86_64/4.7/src/contrib")));
+  assert.ok(!matchSel(arm, sel("bin/linux/noble-aarch64/4.7/src/contrib")), "another distro");
+  assert.ok(!matchSel(arm, sel("bin/linux/resolute-aarch64/4.6/src/contrib")), "another R");
+  const noarch = bin({ os: "linux", r_minor: "4.7", distro: "resolute" });
+  assert.ok(matchSel(noarch, sel("bin/linux/resolute-aarch64/4.7/src/contrib")));
+  assert.ok(matchSel(noarch, sel("bin/linux/resolute-x86_64/4.7/src/contrib")));
+});
+
+test("linuxListed: not failed by r-universe, and pure R or loaded in the image", () => {
+  const compiled = row({ description: { License: "MIT", NeedsCompilation: "yes" } });
+  const pure = row({ description: { License: "MIT", NeedsCompilation: "no" } });
+  const lx = (o: Partial<Binary>) => bin({ os: "linux", r_minor: "4.7", arch: "x86_64", distro: "resolute", ...o });
+  assert.ok(!linuxListed(compiled, lx({})), "compiled and never checked");
+  assert.ok(!linuxListed(compiled, lx({ load_ok: false })), "compiled and failed to load");
+  assert.ok(linuxListed(compiled, lx({ load_ok: true })), "compiled and loaded");
+  assert.ok(linuxListed(compiled, lx({ check: "WARNING", load_ok: true })));
+  assert.ok(linuxListed(compiled, lx({ arch: "" })), "arch-less is pure R");
+  assert.ok(linuxListed(pure, lx({})), "NeedsCompilation: no is pure R");
+  assert.ok(linuxListed(pure, lx({ check: null })), "an unknown check is allowed");
+  for (const check of ["ERROR", "FAIL"]) {
+    assert.ok(!linuxListed(pure, lx({ check })), check);
+    assert.ok(!linuxListed(compiled, lx({ check, load_ok: true })), check);
+  }
+  // In PACKAGES: only a listed binary, by its directory.
+  const dir = parseRepoDir("bin/linux/resolute-x86_64/4.7/src/contrib".split("/"))!;
+  const rows = [
+    row({ package: "A", description: compiled.description, binaries: [lx({ filename: "A_1.0.0.tar.gz" })] }),
+    row({ package: "B", description: compiled.description, binaries: [lx({ filename: "B_1.0.0.tar.gz", load_ok: true })] }),
+    row({ package: "C", description: pure.description, binaries: [lx({ filename: "C_1.0.0.tar.gz", arch: "" })] }),
+  ];
+  assert.deepEqual(packagesRecords(rows, dir).map((r) => [r.Package, r.File]), [["B", "B_1.0.0.tar.gz"], ["C", "C_1.0.0.tar.gz"]]);
 });
 
 test("an arch-less binary is valid for every arch; CRAN arch spelling matches uname", () => {

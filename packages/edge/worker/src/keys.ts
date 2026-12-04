@@ -927,3 +927,51 @@ export function accessRecord(
       cf: cf ? logCf(cf as unknown as Record<string, unknown>) : null,
   };
 }
+
+/** Shape of worker/src/linux-binaries.json (ADR 0018). */
+export interface LinuxBinaries {
+  /** The registry that owns bin/linux/ for `versions`; the Worker proxies to it. */
+  origin: string;
+  versions: string[];
+  /** version -> container-binaries name -> `<distro>-<arch>/<R minor>` under bioc/bin/linux/. */
+  aliases: Record<string, Record<string, string>>;
+}
+
+/**
+ * ADR 0018: the registry path a Linux-binary request proxies to, or null to
+ * fall through to the rest of the Worker. Two shapes:
+ *
+ *   /packages/<v>/<repo>/bin/linux/...                        (v in `versions`)
+ *   /packages/<v>/container-binaries/<name>/src/contrib/<rest> (an alias row)
+ *
+ * An alias is rewritten to bioc/bin/linux/<dir>/src/contrib/<rest>, not
+ * redirected: BiocManager probes the container URL for PACKAGES.gz. Unknown
+ * names and other versions return null, so 3.24 and earlier keep their
+ * redirect-table answer. Object.hasOwn because the names come from the URL:
+ * "constructor" must not find Object.prototype's.
+ */
+export function linuxBinaryPath(path: string, cfg: LinuxBinaries): string | null {
+  const alias = /^\/packages\/([^/]+)\/container-binaries\/([^/]+)\/src\/contrib\/(.*)$/.exec(path);
+  if (alias) {
+    const [, v, name, rest] = alias;
+    const rows = Object.hasOwn(cfg.aliases, v) ? cfg.aliases[v] : null;
+    return rows && Object.hasOwn(rows, name) ? `/packages/${v}/bioc/bin/linux/${rows[name]}/src/contrib/${rest}` : null;
+  }
+  const m = /^\/packages\/([^/]+)\/(.+?)\/bin\/linux\//.exec(path);
+  return m && cfg.versions.includes(m[1]) && PKG_REPOS.includes(m[2]) ? path : null;
+}
+
+const LINUX_RESPONSE_HEADERS = ["etag", "content-type", "cache-control", "content-length", "accept-ranges", "content-range"];
+
+/** The registry's response headers the Worker passes on for a Linux binary. */
+export function linuxResponseHeaders(upstream: Headers): Headers {
+  const out = new Headers();
+  for (const h of LINUX_RESPONSE_HEADERS) {
+    const v = upstream.get(h);
+    if (v !== null) out.set(h, v);
+  }
+  // fetch() decodes a compressed body, so an encoded response's length is not
+  // the length of the body the Worker sends on.
+  if (upstream.has("content-encoding")) out.delete("content-length");
+  return out;
+}

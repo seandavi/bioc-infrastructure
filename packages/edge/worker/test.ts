@@ -34,8 +34,11 @@ import {
   renderIndex,
   accessRecord,
   withLiveVersions,
+  linuxBinaryPath,
+  linuxResponseHeaders,
 } from "./src/keys.ts";
 import redirects from "./src/redirects.json" with { type: "json" };
+import linuxBinaries from "./src/linux-binaries.json" with { type: "json" };
 
 // Real entries from the 2026-07-30 docroot listing, not invented ones.
 // `find mirror -type l -printf '%P\t%l\n'` is what sync.sh publishes.
@@ -903,4 +906,70 @@ test("previews answer only on the dev host (#48)", () => {
   }
   assert.equal(previewElsewhere("/_pr/31/", dev), false);
   assert.equal(previewElsewhere("/_latest/", dev), false);
+});
+
+test("Linux binaries proxy to the registry for live versions only (ADR 0018)", () => {
+  const c = "/packages/3.25/bioc/bin/linux/resolute-x86_64/4.7/src/contrib/";
+  for (const f of ["PACKAGES", "PACKAGES.gz", "PACKAGES.rds", "limma_3.67.1.tar.gz"]) {
+    assert.equal(linuxBinaryPath(c + f, linuxBinaries), c + f);
+  }
+  assert.equal(
+    linuxBinaryPath("/packages/3.25/data/annotation/bin/linux/resolute-aarch64/4.7/src/contrib/PACKAGES", linuxBinaries),
+    "/packages/3.25/data/annotation/bin/linux/resolute-aarch64/4.7/src/contrib/PACKAGES",
+  );
+  // Versions not in the file, and other trees of a live version, fall through.
+  assert.equal(linuxBinaryPath("/packages/3.24/bioc/bin/linux/resolute-x86_64/4.6/src/contrib/PACKAGES", linuxBinaries), null);
+  assert.equal(linuxBinaryPath("/packages/3.25/bioc/src/contrib/PACKAGES", linuxBinaries), null);
+  assert.equal(linuxBinaryPath("/packages/3.25/bioc/bin/windows/contrib/4.7/PACKAGES", linuxBinaries), null);
+  assert.equal(linuxBinaryPath("/packages/3.25/bioc/html/bin/linux/x", linuxBinaries), null);
+  assert.equal(linuxBinaryPath("/packages/devel/bioc/bin/linux/resolute-x86_64/4.7/src/contrib/PACKAGES", linuxBinaries), null);
+});
+
+test("container-binaries names are aliases to a Linux directory (ADR 0018)", () => {
+  const cb = "/packages/3.25/container-binaries/";
+  assert.equal(
+    linuxBinaryPath(cb + "bioconductor_docker_devel-amd64/src/contrib/PACKAGES.gz", linuxBinaries),
+    "/packages/3.25/bioc/bin/linux/resolute-x86_64/4.7/src/contrib/PACKAGES.gz",
+  );
+  assert.equal(
+    linuxBinaryPath(cb + "bioconductor_docker_devel-arm64/src/contrib/S4Vectors_0.49.0.tar.gz", linuxBinaries),
+    "/packages/3.25/bioc/bin/linux/resolute-aarch64/4.7/src/contrib/S4Vectors_0.49.0.tar.gz",
+  );
+  // Unknown names, prototype names and older versions keep the redirect table's answer.
+  for (const p of [
+    cb + "bioconductor_docker/src/contrib/PACKAGES.gz",
+    cb + "constructor/src/contrib/PACKAGES.gz",
+    "/packages/constructor/container-binaries/toString/src/contrib/PACKAGES.gz",
+    "/packages/3.24/container-binaries/bioconductor_docker_devel-amd64/src/contrib/PACKAGES.gz",
+  ]) {
+    assert.equal(linuxBinaryPath(p, linuxBinaries), null, p);
+  }
+  assert.equal(
+    redirectFor("/packages/3.24/container-binaries/bioconductor_docker/src/contrib/PACKAGES.gz", redirects),
+    "https://storage.googleapis.com/bioconductor-packages/3.24/container-binaries/bioconductor_docker/src/contrib/PACKAGES.gz",
+  );
+});
+
+test("Linux binary responses pass the registry's caching and range headers", () => {
+  const up = new Headers({
+    etag: '"abc"',
+    "content-type": "application/gzip",
+    "cache-control": "public, max-age=30",
+    "content-length": "123",
+    "accept-ranges": "bytes",
+    "content-range": "bytes 0-122/500",
+    "set-cookie": "x=1",
+    server: "cloudflare",
+  });
+  assert.deepEqual(Object.fromEntries(linuxResponseHeaders(up)), {
+    etag: '"abc"',
+    "content-type": "application/gzip",
+    "cache-control": "public, max-age=30",
+    "content-length": "123",
+    "accept-ranges": "bytes",
+    "content-range": "bytes 0-122/500",
+  });
+  // fetch() decoded the body, so the encoded length no longer applies.
+  up.set("content-encoding", "gzip");
+  assert.equal(linuxResponseHeaders(up).has("content-length"), false);
 });
