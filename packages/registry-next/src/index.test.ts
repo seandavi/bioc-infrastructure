@@ -137,7 +137,17 @@ test("GET /openapi.json is generated from the routes", async () => {
   const doc = await body(await app.request("/openapi.json", {}, env));
   assert.deepEqual(Object.keys(doc.paths).sort(), [
     "/api/v1/cas/{sha256}",
+    "/api/v1/changes/{bioc_version}/bioc",
+    "/api/v1/changes/{bioc_version}/books",
+    "/api/v1/changes/{bioc_version}/data/annotation",
+    "/api/v1/changes/{bioc_version}/data/experiment",
+    "/api/v1/changes/{bioc_version}/workflows",
     "/api/v1/jobs/{job}",
+    "/api/v1/metadata/{bioc_version}/bioc/packages.json",
+    "/api/v1/metadata/{bioc_version}/books/packages.json",
+    "/api/v1/metadata/{bioc_version}/data/annotation/packages.json",
+    "/api/v1/metadata/{bioc_version}/data/experiment/packages.json",
+    "/api/v1/metadata/{bioc_version}/workflows/packages.json",
     "/api/v1/packages/{bioc_version}/bioc/{package}",
     "/api/v1/packages/{bioc_version}/books/{package}",
     "/api/v1/packages/{bioc_version}/data/annotation/{package}",
@@ -259,4 +269,39 @@ test("a branch name is accepted wherever a version is", async () => {
   const res = await app.request("/api/v1/packages/RELEASE_3_24/bioc/S4Vectors", {}, env);
   assert.equal(res.status, 200);
   assert.equal((await body(res)).bioc_version, "3.24");
+});
+
+test("GET /api/v1/changes: resolves versions, resumes from a revision, 400s a bad since", async () => {
+  // The fixtures publish S4Vectors, then the first test inserts limma by hand at revision 1.
+  const all = await body(await app.request("/api/v1/changes/release/bioc?since=0", {}, env));
+  assert.equal(all.revision, 1);
+  assert.equal(all.since, 0);
+  assert.deepEqual(all.packages.map((p: { package: string }) => p.package).sort(), ["S4Vectors", "limma"]);
+  assert.deepEqual(all.packages.find((p: { package: string }) => p.package === "S4Vectors"),
+    { package: "S4Vectors", version: "0.50.1", revision: 1 });
+  const res = await app.request("/api/v1/changes/RELEASE_3_24/bioc?since=1", {}, env);
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  assert.deepEqual(await body(res), { revision: 1, since: 1, packages: [] });
+  assert.deepEqual((await body(await app.request("/api/v1/changes/3.24/bioc", {}, env))).packages.length, 2, "since defaults to 0");
+  assert.deepEqual(await body(await app.request("/api/v1/changes/3.24/data/experiment?since=0", {}, env)),
+    { revision: 0, since: 0, packages: [] });
+  for (const since of ["-1", "1.5", "x", ""]) {
+    const bad = await app.request(`/api/v1/changes/3.24/bioc?since=${since}`, {}, env);
+    assert.equal(bad.status, 400, since);
+    assert.ok((await body(bad)).error);
+  }
+  assert.equal((await app.request("/api/v1/changes/oldrel/bioc", {}, env)).status, 400);
+});
+
+test("GET /api/v1/metadata/{bioc_version}/{repo}/packages.json renders the current publications", async () => {
+  const res = await app.request("/api/v1/metadata/release/bioc/packages.json", {}, env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  const doc = await body(res);
+  // limma was inserted by hand with an empty DESCRIPTION, so it is left out, as VIEWS leaves it.
+  assert.deepEqual(Object.keys(doc), ["S4Vectors"]);
+  assert.deepEqual(doc.S4Vectors, { Package: "S4Vectors", Version: "0.50.1", License: "Artistic-2.0",
+    "source.ver": "src/contrib/S4Vectors_0.50.1.tar.gz" });
+  assert.deepEqual(await body(await app.request("/api/v1/metadata/3.24/books/packages.json", {}, env)), {});
+  assert.equal((await app.request("/api/v1/metadata/3.24/cran/packages.json", {}, env)).status, 404);
 });

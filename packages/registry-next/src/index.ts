@@ -9,8 +9,11 @@ import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES } from "./observe.ts";
+import { packagesJson } from "./metadata.ts";
 import repo from "./repo.ts";
-import { REPOS, biocVersion, casDoc, jobDoc, knownExternal, packageDoc, published } from "./store.ts";
+import {
+  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, published, repoRows,
+} from "./store.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
@@ -178,6 +181,48 @@ for (const repo of REPOS)
     if (!doc) return c.json({ error: "not found" }, 404);
     return c.json(doc, 200);
   });
+
+// ---------- revisions and projections (ADR 0015) ----------
+
+const Change = z.object({ package: z.string(), version: z.string(), revision: z.number() });
+for (const repo of REPOS) {
+  app.openapi(createRoute({
+    method: "get", path: `/api/v1/changes/{bioc_version}/${repo}`,
+    summary: `The current publications in ${repo} whose revision is above since, and the repository's revision to resume from`,
+    request: {
+      params: z.object({ bioc_version: VERSION }),
+      query: z.object({ since: z.string().regex(/^\d{1,15}$/).default("0")
+        .openapi({ description: "The revision last seen; 0 for every current package", example: "0" }) }),
+    },
+    responses: {
+      200: json(z.object({ revision: z.number(), since: z.number(), packages: z.array(Change) }),
+        "Changed packages, in revision order"),
+      400: json(Err, "since is not a non-negative integer"),
+      404: json(Err, "A role no version holds"),
+    },
+  }), async (c) => {
+    const sql = c.get("sql");
+    const since = Number(c.req.valid("query").since);
+    const v = await resolve(sql, c.req.valid("param").bioc_version);
+    if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+    const { revision, packages } = await changedSince(sql, v.bioc_version, repo, since);
+    return c.json({ revision, since, packages }, 200);
+  });
+
+  // Under metadata/, not packages/: a package name can contain a dot, so packages.json there
+  // would be ambiguous.
+  app.openapi(createRoute({
+    method: "get", path: `/api/v1/metadata/{bioc_version}/${repo}/packages.json`,
+    summary: `packages.json for ${repo}, the landing pages' metadata, rendered from the current publications`,
+    request: { params: z.object({ bioc_version: VERSION }) },
+    responses: { 200: json(Doc, "Keyed by package name"), 404: json(Err, "A role no version holds") },
+  }), async (c) => {
+    const sql = c.get("sql");
+    const v = await resolve(sql, c.req.valid("param").bioc_version);
+    if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+    return c.json(packagesJson(await repoRows(sql, v.bioc_version, repo)), 200);
+  });
+}
 
 app.openapi(createRoute({
   method: "get", path: "/api/v1/cas/{sha256}",
