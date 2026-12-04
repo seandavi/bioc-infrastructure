@@ -180,9 +180,12 @@ test("publish: concurrent publishes of one package never downgrade and leave one
 test("publish: one current row per (version, package), whatever the repository", async () => {
   const a1 = await source("moving", "1.0.0"), a2 = await source("moving", "2.0.0");
   const first = await publish(sql, pub(a1));
-  // The same bytes classified anew: the row moves, keeping its id and binaries.
+  // The same bytes classified anew: the row moves, keeping its id and binaries, at a new revision.
+  const rev = async () => (await changedSince(sql, "3.24", 0)).revision;
+  const before = await rev();
   const moved = await publish(sql, { ...pub(a1), repo: "data/experiment" });
   assert.deepEqual(moved, { changed: true, publication_id: first.publication_id });
+  assert.equal(await rev(), before + 1, "a move takes the next revision");
   assert.deepEqual((await publish(sql, { ...pub(a1), repo: "data/experiment" })).changed, false);
   // A new version under another repository supersedes it there.
   const up = await publish(sql, { ...pub(a2), repo: "bioc" });
@@ -430,6 +433,27 @@ test("revision: concurrent publishes are gap-free, and resuming from the returne
       names.filter((_, i) => i % 2).sort(), "repo filters, the revision stays the version's");
   } finally {
     await Promise.all(conns.map((c) => c.end()));
+  }
+});
+
+// publish()'s move and addBinaries() both lock the publication and then version_revisions; in
+// the other order, one waits on the other's publication while holding the revision: 40P01.
+test("revision: a move and a top-up of one publication, concurrently, never deadlock", async () => {
+  const a = open(), b = open();
+  try {
+    const src = await source("rvM", "1.0.0");
+    const { publication_id } = await publish(sql, rv(src));
+    for (let i = 0; i < 20; i++) {
+      const bin = { os: "win", r_minor: `4.${i}`, arch: "x86_64", filename: "rvM_1.0.0.zip", sha256: await blob(`rvM-${i}`) };
+      const before = await revision();
+      await Promise.all([
+        publish(a, { ...rv(src), repo: i % 2 ? "workflows" : "books" }),
+        addBinaries(b, publication_id, [bin], []),
+      ]);
+      assert.equal(await revision(), before + 2, `round ${i}`);
+    }
+  } finally {
+    await a.end(); await b.end();
   }
 });
 

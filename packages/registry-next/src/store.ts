@@ -293,8 +293,11 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
     if (!R_VER.test(pv.version)) throw new PublishRefused(`version-parse: ${pv.version}`);
     await tx`select pg_advisory_xact_lock(hashtextextended(
       ${p.bioc_version} || '/' || ${pv.package}, 7203114))`;
+    // Locked before bump() takes the revision, the order addBinaries() takes them in: the other
+    // order deadlocks a move against a top-up of the same row.
     const [cur] = await tx`select id::float8 as id, repo, version, src_sha256, origin from publications
-      where bioc_version = ${p.bioc_version} and package = ${pv.package} and superseded_at is null`;
+      where bioc_version = ${p.bioc_version} and package = ${pv.package} and superseded_at is null
+      for update`;
     if (cur && cur.version === pv.version && cur.src_sha256 === p.src_sha256 && cur.origin === p.origin) {
       if (cur.repo === p.repo) return { changed: false, publication_id: cur.id };
       await tx`with r as (${bump(tx, p.bioc_version)})
