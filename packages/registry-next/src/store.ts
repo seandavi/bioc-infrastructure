@@ -263,10 +263,20 @@ async function insertBinaries(sql: Db, publication_id: number, binaries: BinaryI
   return added.length;
 }
 
+// The repository's next revision, as a statement to run inside the transaction that changes a
+// publication. The upsert holds the repo_revisions row lock until commit, so two changes to one
+// repository commit in revision order: a reader that sees revision N sees everything up to N,
+// and a rolled-back change leaves no gap.
+const bump = (tx: Db, bioc_version: string, repo: string) =>
+  tx`insert into repo_revisions (bioc_version, repo, revision) values (${bioc_version}, ${repo}, 1)
+    on conflict (bioc_version, repo) do update set revision = repo_revisions.revision + 1
+    returning revision`;
+
 // THE write path. Package and version are those of the source tarball, so a publication can
 // never name bytes of another package. In one transaction, serialized per (bioc_version, repo,
 // package) by an advisory lock so that a first publication is serialized too: re-check the
-// version rule against the current row, supersede it, insert the new row and its binaries.
+// version rule against the current row, supersede it, insert the new row, stamped with the
+// repository's next revision, and its binaries. A no-op or a refusal leaves the revision alone.
 export async function publish(sql: Sql, p: PublishInput): Promise<{
   changed: boolean; publication_id: number; superseded?: number;
 }> {
@@ -288,11 +298,13 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
       p.origin !== "bioconductor");
     if (!vg.ok) throw new PublishRefused(`version-gate: ${vg.detail}`);
     if (cur) await tx`update publications set superseded_at = now() where id = ${cur.id}`;
-    const [row] = await tx`insert into publications
-      (bioc_version, repo, package, version, src_sha256, origin, bioccheck, archs)
-      values (${p.bioc_version}, ${p.repo}, ${pv.package}, ${pv.version}, ${p.src_sha256}, ${p.origin},
+    const [row] = await tx`with r as (${bump(tx, p.bioc_version, p.repo)})
+      insert into publications
+      (bioc_version, repo, package, version, src_sha256, origin, bioccheck, archs, revision)
+      select ${p.bioc_version}, ${p.repo}, ${pv.package}, ${pv.version}, ${p.src_sha256}, ${p.origin},
         ${p.bioccheck ?? null}, array(select f from unnest(array['linux', 'win', 'mac']) with ordinality as g(f, i)
-          where ${tx.json(p.archs)}::jsonb ? f order by i))
+          where ${tx.json(p.archs)}::jsonb ? f order by i), r.revision
+      from r
       returning id::float8 as id`;
     await insertBinaries(tx, row.id, p.binaries ?? []);
     return cur ? { changed: true, publication_id: row.id, superseded: cur.id }
@@ -303,19 +315,44 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
 // Additive top-up of a current publication: binaries only for slots it lacks (a filled slot is
 // never replaced) and archs widened, in gate-family order. null when the publication is not
 // current: the row lock taken by the update waits out a concurrent publish(), and then sees it
-// superseded.
+// superseded. A binary added or an arch widened takes the repository's next revision.
 export async function addBinaries(
   sql: Sql, publication_id: number, binaries: BinaryIn[], archs: string[]
 ): Promise<{ added: number; archs: string[] } | null> {
   return sql.begin(async (tx) => {
+    const [old] = await tx`select to_jsonb(archs) as archs from publications
+      where id = ${publication_id} and superseded_at is null for update`;
+    if (!old) return null;
     const [row] = await tx`update publications set archs = array(
         select f from unnest(array['linux', 'win', 'mac']) with ordinality as g(f, i)
         where f = any(archs) or ${tx.json(archs)}::jsonb ? f order by i)
-      where id = ${publication_id} and superseded_at is null
-      returning to_jsonb(archs) as archs`;
-    if (!row) return null;
-    return { added: await insertBinaries(tx, publication_id, binaries), archs: row.archs };
+      where id = ${publication_id}
+      returning to_jsonb(archs) as archs, bioc_version, repo`;
+    const added = await insertBinaries(tx, publication_id, binaries);
+    if (added || JSON.stringify(row.archs) !== JSON.stringify(old.archs)) {
+      const [r] = await bump(tx, row.bioc_version, row.repo);
+      await tx`update publications set revision = ${r.revision} where id = ${publication_id}`;
+    }
+    return { added, archs: row.archs };
   }) as never;
+}
+
+// The current publications of a repository whose revision is above `since`, and the
+// repository's revision (0 before its first publication), read in one statement so both come
+// from one snapshot. Resuming from the returned revision misses nothing: changes commit in
+// revision order (bump()).
+// ponytail: only current rows, because nothing withdraws a publication yet. A withdrawal path
+// must stamp the withdrawn row with a superseded_revision and return it here as a tombstone.
+export async function changedSince(sql: Db, bioc_version: string, repo: string, since: number): Promise<{
+  revision: number; packages: { package: string; version: string; revision: number }[];
+}> {
+  const [row] = await sql`select
+      coalesce((select revision from repo_revisions where bioc_version = ${bioc_version} and repo = ${repo}), 0)::float8 as revision,
+      coalesce((select jsonb_agg(jsonb_build_object('package', package, 'version', version, 'revision', revision)
+          order by revision, package)
+        from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null
+          and revision > ${since}), '[]') as packages`;
+  return { revision: row.revision, packages: row.packages };
 }
 
 export type DecisionRow = {

@@ -33,6 +33,7 @@ What differs from the current registry:
 | `src/gate.ts` | the propagation gate ([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)), pure |
 | `src/store.ts` | every query, including `publish()`, the one write path for a publication |
 | `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, pure |
+| `src/metadata.ts` | `packages.json`, the landing pages' metadata, rendered from the current publications, pure |
 | `src/materialize.ts` | writes a repository's files to R2 from the database, only when their bytes changed |
 | `src/repo.ts` | serves those files at `/packages/{version}/{repo}/…`; reads R2 only, except `Archive/` |
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
@@ -41,6 +42,7 @@ What differs from the current registry:
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
+| `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
 | `src/testdb.ts` | a fresh database per test file, migrated unless asked not to be |
 | `src/*.test.ts` | `node:test` suites; database tests need `DATABASE_URL` |
 
@@ -55,6 +57,8 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 |---|---|
 | `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{repo}/{package}` | One package in `bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`: its current publication, history, latest gate decisions and `checks`, its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built there. |
+| `GET /api/v1/changes/{bioc_version}/{repo}?since=N` | The repository's current publications whose revision is above `N` (default 0), in revision order: `{revision, since, packages: [{package, version, revision}]}`. Resume from the `revision` it returns. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
+| `GET /api/v1/metadata/{bioc_version}/{repo}/packages.json` | The repository's `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications. Fields and omissions: [packages.json](#packagesjson). `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
 | `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
@@ -112,6 +116,45 @@ the one route that queries the database.
 Publishing over HTTP is not here yet. `publish()` in `src/store.ts` takes a per-package lock,
 re-checks the version rule against the current row, and supersedes it, all in one transaction.
 Two producers publishing the same package at once end with one current row, never a downgrade.
+
+### Revisions
+
+Each repository (`3.24` + `bioc`) has a revision, in `repo_revisions`
+([ADR 0015](https://seandavi.github.io/bioc-infrastructure/adr/0015-the-registry-writes-bytes-a-publisher-writes-projections.html)).
+A `publish()` that changes something, and an `addBinaries()` that adds a binary or widens
+`archs`, take the next one in their own transaction and stamp the publication with it; a no-op or
+refused publish takes none. The increment holds the repository's row until commit, so changes
+commit in revision order and the numbers have no gaps: a reader that has seen revision N has
+seen everything up to N, and `GET /api/v1/changes/…?since=N` hands it the rest. Publications
+from before revisions existed are revision 1. Nothing withdraws a publication yet; when
+something does, the changes route will need to report it.
+
+### packages.json
+
+An object keyed by package name, in the shape bioconductor.org publishes for the landing pages
+([reproducing the package pages](https://seandavi.github.io/bioc-infrastructure/reproducing-package-pages.html)).
+A field with no value is omitted, never null; a package with no DESCRIPTION beyond its name is
+left out, as `VIEWS` leaves it out. `/openapi.json` has the schema (`PackageRecord`).
+
+| Field | From |
+|---|---|
+| `Package`, `Version`, `git_branch` | the publication |
+| `Depends`, `Imports`, `Suggests`, `Enhances`, `LinkingTo`, `biocViews` | arrays: the DESCRIPTION field split on commas, each entry as written (`R (>= 4.1.0)`) |
+| `Title`, `Description`, `License`, `Author`, `Maintainer`, `URL`, `BugReports`, `SystemRequirements`, `PackageStatus`, `Video`, `Config/Bioconductor/UnsupportedPlatforms` | the DESCRIPTION field, line breaks folded to one space, as `read.dcf()` folds them |
+| `source.ver`, `win.binary.ver`, `mac.binary.{dir}.ver` | the paths `PACKAGES` serves |
+| `vignettes`, `vignetteTitles` | the builder's vignette list as `vignettes/{package}/inst/doc/{file}`, in its order; a vignette with no title is kept, and `vignetteTitles` is then omitted, as the live file has it (NADfinder) |
+| `Rfiles` | the tarball's `inst/doc/*.R`, same prefix |
+| `hasREADME`, `hasNEWS`, `hasINSTALL`, `hasLICENSE` | booleans from the tarball's file inventory; omitted when it has none |
+| `dependsOnMe`, `importsMe`, `suggestsMe`, `linksToMe` | the packages, in any repository of the version, whose `Depends`, `Imports`, `Suggests` or `LinkingTo` name it, sorted ignoring case; CRAN's are not in yet (#257) |
+
+Left out on purpose:
+
+| Field | Why |
+|---|---|
+| `dependencyCount` | deferred to #257: the published count is the recursive hard-dependency closure, CRAN included, and the registry holds no CRAN edges. The renderer copes without it (the live file lacks it on about 7% of packages). |
+| `Rank` | download ranks are a separate input, not in the registry (#252) |
+| `Archs` | a repository-build artifact (mac fat binaries) the registry does not record |
+| `MD5sum`, `NeedsCompilation`, `git_url`, `git_last_commit`, `git_last_commit_date`, `Date/Publication`, `VignetteBuilder`, `OS_type`, `License_is_FOSS`, `License_restricts_use`, `organism`, `Built` | read by nothing, per the consumer audit |
 
 ## Observing r-universe
 

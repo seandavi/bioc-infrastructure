@@ -9,8 +9,11 @@ import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES } from "./observe.ts";
+import { LISTS, REVERSE, SCALARS, packagesJson } from "./metadata.ts";
 import repo from "./repo.ts";
-import { REPOS, biocVersion, casDoc, jobDoc, knownExternal, packageDoc, published } from "./store.ts";
+import {
+  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, published, repoRows,
+} from "./store.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
@@ -178,6 +181,69 @@ for (const repo of REPOS)
     if (!doc) return c.json({ error: "not found" }, 404);
     return c.json(doc, 200);
   });
+
+// ---------- revisions and projections (ADR 0015) ----------
+
+// packages.json's record, the contract the landing pages read (README.md, "packages.json").
+// The mac binary keys name their directory (mac.binary.sonoma-arm64.ver), so they are the
+// catchall's strings.
+const fields = <K extends string, T extends z.ZodType>(keys: readonly K[], t: T) =>
+  Object.fromEntries(keys.map((k) => [k, t.optional()])) as Record<K, z.ZodOptional<T>>;
+const PackageRecord = z.object({
+  Package: z.string(), Version: z.string(),
+  ...fields([...LISTS, "vignettes", "vignetteTitles", "Rfiles", ...REVERSE.map(([, k]) => k)], z.array(z.string())),
+  ...fields([...SCALARS, "git_branch", "source.ver", "win.binary.ver"], z.string()),
+  ...fields(["hasREADME", "hasNEWS", "hasINSTALL", "hasLICENSE"], z.boolean()),
+}).catchall(z.string()).openapi("PackageRecord");
+
+const Change = z.object({ package: z.string(), version: z.string(), revision: z.number() });
+for (const repo of REPOS) {
+  app.openapi(createRoute({
+    method: "get", path: `/api/v1/changes/{bioc_version}/${repo}`,
+    summary: `The current publications in ${repo} whose revision is above since, and the repository's revision to resume from`,
+    request: {
+      params: z.object({ bioc_version: VERSION }),
+      query: z.object({ since: z.string().regex(/^\d{1,15}$/).default("0")
+        .openapi({ description: "The revision last seen; 0 for every current package", example: "0" }) }),
+    },
+    responses: {
+      200: json(z.object({ revision: z.number(), since: z.number(), packages: z.array(Change) }),
+        "Changed packages, in revision order"),
+      400: json(Err, "since is not a non-negative integer"),
+      404: json(Err, "A role no version holds"),
+    },
+  }), async (c) => {
+    const sql = c.get("sql");
+    const since = Number(c.req.valid("query").since);
+    const v = await resolve(sql, c.req.valid("param").bioc_version);
+    if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+    const { revision, packages } = await changedSince(sql, v.bioc_version, repo, since);
+    return c.json({ revision, since, packages }, 200);
+  });
+
+  // Under metadata/, not packages/: a package name can contain a dot, so packages.json there
+  // would be ambiguous.
+  app.openapi(createRoute({
+    method: "get", path: `/api/v1/metadata/{bioc_version}/${repo}/packages.json`,
+    summary: `packages.json for ${repo}, the landing pages' metadata, rendered from the current publications`,
+    request: { params: z.object({ bioc_version: VERSION }) },
+    responses: {
+      200: json(z.record(z.string(), PackageRecord), "Keyed by package name"),
+      404: json(Err, "A role no version holds"),
+    },
+  }), async (c) => {
+    const sql = c.get("sql");
+    const v = await resolve(sql, c.req.valid("param").bioc_version);
+    if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+    // Reverse dependencies cross repositories (a data package depends on a bioc one), so the
+    // graph is every repository of the version.
+    const all = await Promise.all(REPOS.map((r) => repoRows(sql, v.bioc_version!, r)));
+    // The renderer builds records key by key, so its type is looser than the schema; the
+    // metadata tests hold it to the same shape.
+    const doc = packagesJson(all[REPOS.indexOf(repo)], all.flat()) as Record<string, z.infer<typeof PackageRecord>>;
+    return c.json(doc, 200);
+  });
+}
 
 app.openapi(createRoute({
   method: "get", path: "/api/v1/cas/{sha256}",

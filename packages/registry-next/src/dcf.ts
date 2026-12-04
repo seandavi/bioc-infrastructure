@@ -128,7 +128,7 @@ const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const viewsValue = (s: string) => s.replace(/\r?\n\s*/g, "\n    ").trim();
 
 // "R (>= 4.0)" is a constraint on R itself, not a dependency edge.
-function depNames(v?: string): string[] {
+export function depNames(v?: string): string[] {
   return (v ?? "")
     .split(",")
     .map((s) => s.trim().split(/[\s(]/, 1)[0])
@@ -142,6 +142,27 @@ const VIEWS_META = [
   "NeedsCompilation", "Title", "Description", "biocViews", "Author", "Maintainer", "URL",
   "BugReports", "SystemRequirements", "VignetteBuilder", "Date",
 ] as const;
+
+// A package's source and binary paths within its repository. The binary each PACKAGES directory
+// serves (matchSel), so a record never points at a file PACKAGES leaves out. Two mac builds
+// share a filename and differ only by arch; an arch-less binary is arch-independent and stands
+// in for both. VIEWS names the arm64 path `mac.binary.ver`; packages.json by its directory, as
+// it does the Intel one.
+export function repoPaths(r: RepoRow, macArmKey?: string): Record<string, string | undefined> {
+  const served = r.binaries.filter((b) => b.r_minor && b.filename);
+  const pick = (os: string, arch: string) => served.find((b) => matchSel(b, { os, arch }));
+  const win = pick("win", "x86_64"), macArm = pick("mac", "arm64"), macX86 = pick("mac", "x86_64");
+  const armDir = macArm && macArmDir(rMinor(macArm.r_minor));
+  return {
+    "source.ver": `src/contrib/${r.source.filename}`,
+    "win.binary.ver": win ? `bin/windows/contrib/${rMinor(win.r_minor)}/${win.filename}` : undefined,
+    [macArmKey ?? `mac.binary.${armDir}.ver`]: macArm
+      ? `bin/macosx/${armDir}/contrib/${rMinor(macArm.r_minor)}/${macArm.filename}`
+      : undefined,
+    [`mac.binary.${MAC_X86_DIR}.ver`]: macX86
+      ? `bin/macosx/${MAC_X86_DIR}/contrib/${rMinor(macX86.r_minor)}/${macX86.filename}` : undefined,
+  };
+}
 
 export function viewsDcf(rows: RepoRow[]): string {
   const sorted = rows.filter(described).sort((a, b) => cmp(a.package, b.package));
@@ -157,12 +178,6 @@ export function viewsDcf(rows: RepoRow[]): string {
   const stanzas: string[] = [];
   for (const r of sorted) {
     const d = r.description;
-    // The binary each PACKAGES directory serves (matchSel), so VIEWS never points at a file
-    // PACKAGES leaves out. Two mac builds share a filename and differ only by arch; an
-    // arch-less binary is arch-independent and stands in for both.
-    const served = r.binaries.filter((b) => b.r_minor && b.filename);
-    const pick = (os: string, arch: string) => served.find((b) => matchSel(b, { os, arch }));
-    const win = pick("win", "x86_64"), macArm = pick("mac", "arm64"), macX86 = pick("mac", "x86_64");
     const vigs = Array.isArray(r.meta.vignettes)
       ? (r.meta.vignettes as { filename?: string; title?: string }[]) : [];
     const vigFiles = vigs.map((v) => v.filename).filter(Boolean);
@@ -177,13 +192,7 @@ export function viewsDcf(rows: RepoRow[]): string {
       git_branch: r.git_branch,
       git_last_commit: r.git_commit,
       git_last_commit_date: r.git_commit_at?.slice(0, 10),
-      "source.ver": `src/contrib/${r.source.filename}`,
-      "win.binary.ver": win ? `bin/windows/contrib/${rMinor(win.r_minor)}/${win.filename}` : undefined,
-      "mac.binary.ver": macArm
-        ? `bin/macosx/${macArmDir(rMinor(macArm.r_minor))}/contrib/${rMinor(macArm.r_minor)}/${macArm.filename}`
-        : undefined,
-      [`mac.binary.${MAC_X86_DIR}.ver`]: macX86
-        ? `bin/macosx/${MAC_X86_DIR}/contrib/${rMinor(macX86.r_minor)}/${macX86.filename}` : undefined,
+      ...repoPaths(r, "mac.binary.ver"),
       vignettes: vigFiles.length ? vigFiles.join(", ") : undefined,
       vignetteTitles: vigTitles.length ? vigTitles.join(", ") : undefined,
       dependsOnMe: rev.get(r.package)!.dependsOnMe.join(", ") || undefined,
