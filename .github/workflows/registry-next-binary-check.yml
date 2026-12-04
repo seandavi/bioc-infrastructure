@@ -1,0 +1,85 @@
+name: registry-next / binary check
+# ADR 0018 (#271): a compiled Linux binary is listed in PACKAGES only after it
+# installs and loads in the bioconductor_docker image for its Bioconductor
+# version and architecture. This runs scripts/binary-check.R inside that image,
+# pinned by digest so the result names exactly the image that was checked, and
+# reports the results to registry-next (POST /admin/binary-checks).
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      bioc_version:
+        description: Bioconductor version to check
+        default: "3.25"
+      limit:
+        description: Binaries per architecture
+        default: "150"
+
+permissions:
+  contents: read
+
+# Overlapping runs would check the same pending binaries twice.
+concurrency:
+  group: registry-next-binary-check
+  cancel-in-progress: false
+
+env:
+  REGISTRY_ORIGIN: https://bioc-registry-next.seandavi.workers.dev
+  BIOC_VERSION: ${{ inputs.bioc_version || '3.25' }}
+
+jobs:
+  image:
+    # Resolve the tag to per-architecture digests outside the container; the
+    # check job then runs, and reports, that exact image.
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      amd64: ${{ steps.resolve.outputs.amd64 }}
+      arm64: ${{ steps.resolve.outputs.arm64 }}
+    steps:
+      - id: resolve
+        run: |
+          case "$BIOC_VERSION" in
+            3.25) tag=devel ;;
+            *) echo "::error::no bioconductor_docker tag known for $BIOC_VERSION"; exit 1 ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          docker buildx imagetools inspect --raw "bioconductor/bioconductor_docker:$tag" > index.json
+          for a in amd64 arm64; do
+            d=$(jq -er --arg a "$a" \
+              '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' index.json)
+            echo "$a=$d" | tee -a "$GITHUB_OUTPUT"
+          done
+
+  check:
+    needs: image
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, platform: amd64, runner: ubuntu-26.04 }
+          - { arch: aarch64, platform: arm64, runner: ubuntu-26.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # The script stops starting new binaries after 4 h, then posts what it has.
+    timeout-minutes: 300
+    container: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
+    # Job-level, not workflow-level: the image job checks nothing out.
+    defaults:
+      run:
+        working-directory: packages/registry-next
+    steps:
+      - uses: actions/checkout@v4
+      - name: check pending binaries (${{ matrix.arch }})
+        env:
+          MAINT_KEY: ${{ secrets.REGISTRY_NEXT_MAINT_KEY }}
+          IMAGE: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
+          IMAGE_TAG: ${{ needs.image.outputs.tag }}
+          LIMIT: ${{ inputs.limit || '150' }}
+          TIME_BUDGET_SECONDS: "14400"
+        run: |
+          if [ -z "$MAINT_KEY" ]; then
+            echo "::notice::REGISTRY_NEXT_MAINT_KEY not set; skipping"
+            exit 0
+          fi
+          Rscript scripts/binary-check.R

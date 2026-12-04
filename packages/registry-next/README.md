@@ -357,6 +357,33 @@ account's R2.
      | tr -d '\r\n' | npx wrangler secret put GITHUB_TOKEN
    ```
 
+## Linux binary load check
+
+A compiled Linux binary is listed in `PACKAGES` only after it loads in the `bioconductor_docker`
+image for its Bioconductor version and architecture
+([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)).
+The hourly workflow `registry-next / binary check` resolves the image tag (`devel` for 3.25) to
+per-architecture digests, then on x86_64 and aarch64 runs `scripts/binary-check.R` inside that
+image, pinned by digest. The script asks `GET /api/v1/binary-checks/pending` for unchecked
+binaries, installs each one's dependencies into a library shared across the run (r-universe's
+Linux binaries, Bioconductor's annotation and experiment data repositories, the image's CRAN),
+installs the binary into a fresh library and runs `library()` in a new R process. Results go to
+`POST /admin/binary-checks` in batches of 25, with the last 2,000 characters of output for a
+failure. A binary whose dependencies do not install is not reported, so a later run retries it.
+The script stops starting binaries after four hours.
+
+The workflow needs the repository secret `REGISTRY_NEXT_MAINT_KEY` (the maintenance key) and
+skips without it. To try the script offline, give it a pending response in a file; a binary may
+carry `url`, a full download URL used instead of the registry origin plus `path`:
+
+```bash
+docker run --rm --platform linux/amd64 -v "$PWD:/w" -w /w \
+  -e PENDING_FILE=/w/pending.json -e DRY_RUN=1 \
+  bioconductor/bioconductor_docker:devel Rscript scripts/binary-check.R
+```
+
+`DRY_RUN` prints the body it would post instead of posting it.
+
 ## Development
 
 ```bash
