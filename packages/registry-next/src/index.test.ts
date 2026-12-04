@@ -294,6 +294,12 @@ test("GET /api/v1/changes: resolves versions, resumes from a revision, 400s a ba
 });
 
 test("GET /api/v1/metadata/{bioc_version}/{repo}/packages.json renders the current publications", async () => {
+  // A data/annotation package that depends on S4Vectors: a reverse edge across repositories.
+  const org = "e".repeat(64);
+  await putCasObject(db.sql, { sha256: org, size_bytes: 1 });
+  await putPackageVersion(db.sql, { src_sha256: org, package: "org.Hs.eg.db", version: "3.22.0",
+    description: { Package: "org.Hs.eg.db", Version: "3.22.0", License: "Artistic-2.0", Depends: "S4Vectors" } });
+  await publish(db.sql, { bioc_version: "3.24", repo: "data/annotation", src_sha256: org, origin: "r-universe", archs: ["linux"] });
   const res = await app.request("/api/v1/metadata/release/bioc/packages.json", {}, env);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
@@ -301,7 +307,9 @@ test("GET /api/v1/metadata/{bioc_version}/{repo}/packages.json renders the curre
   // limma was inserted by hand with an empty DESCRIPTION, so it is left out, as VIEWS leaves it.
   assert.deepEqual(Object.keys(doc), ["S4Vectors"]);
   assert.deepEqual(doc.S4Vectors, { Package: "S4Vectors", Version: "0.50.1", License: "Artistic-2.0",
-    "source.ver": "src/contrib/S4Vectors_0.50.1.tar.gz" });
+    "source.ver": "src/contrib/S4Vectors_0.50.1.tar.gz", dependsOnMe: ["org.Hs.eg.db"] });
+  assert.deepEqual(Object.keys(await body(await app.request("/api/v1/metadata/3.24/data/annotation/packages.json", {}, env))),
+    ["org.Hs.eg.db"]);
   assert.deepEqual(await body(await app.request("/api/v1/metadata/3.24/books/packages.json", {}, env)), {});
   assert.equal((await app.request("/api/v1/metadata/3.24/cran/packages.json", {}, env)).status, 404);
 });
