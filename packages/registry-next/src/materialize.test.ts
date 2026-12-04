@@ -130,3 +130,25 @@ test("index.json is written first; odd binaries and keys do not stop the rest; a
   assert.notEqual(new TextDecoder().decode(objects.get(`${P}bin/macosx/big-sur-x86_64/contrib/4.5/PACKAGES.rds`)!.bytes), "stale");
   assert.ok(!keys.some((k) => k.includes("contrib//") || k.endsWith("contrib/PACKAGES") && k.includes("bin/")));
 });
+
+test("each repository's files list exactly the packages with that repo, and follow a move", async () => {
+  const { bucket } = testBucket();
+  const at = (repo: string) => ({ bioc_version: "3.25", repo, origin: "r-universe" as const, archs: ["linux"] });
+  const exp = await source("expPkg", "1.0.0");
+  await publish(sql, { ...at("bioc"), src_sha256: await source("swPkg", "1.0.0") });
+  await publish(sql, { ...at("bioc"), src_sha256: exp });
+  await publish(sql, { ...at("workflows"), src_sha256: await source("wfPkg", "1.0.0") });
+  const names = async (repo: string) => {
+    await materialize(bucket, sql, "3.25", repo);
+    const src = await text(bucket, `packages/3.25/${repo}/src/contrib/PACKAGES`);
+    return [...src.matchAll(/^Package: (.+)$/gm)].map((m) => m[1]).sort();
+  };
+  assert.deepEqual(await names("bioc"), ["expPkg", "swPkg"]);
+  assert.deepEqual(await names("workflows"), ["wfPkg"]);
+  assert.deepEqual(await names("data/experiment"), []);
+  // Classified anew: it leaves bioc's files and enters data/experiment's.
+  await publish(sql, { ...at("data/experiment"), src_sha256: exp });
+  assert.deepEqual(await names("bioc"), ["swPkg"]);
+  assert.deepEqual(await names("data/experiment"), ["expPkg"]);
+  assert.deepEqual(Object.keys(JSON.parse(await text(bucket, "packages/3.25/data/experiment/index.json"))), ["expPkg"]);
+});

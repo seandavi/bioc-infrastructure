@@ -81,7 +81,7 @@ test("POST /admin/refresh, /admin/poll, /admin/observe and GET /admin/status dri
   const { written, ...observed } = await body(res);
   assert.deepEqual(observed, {
     status: "processed", digest: d1, topped_up: 0, failed: [], remaining: 0, touched: [["3.24", "bioc"]],
-    published: [{ bioc_version: "3.24", repo: "bioc", package: "demo", version: "1.0.0" }],
+    published: [{ bioc_version: "3.24", repo: "bioc", repo_by: "r-universe", package: "demo", version: "1.0.0" }],
   });
   // The repository's files are rewritten by the call that changed it, and by nothing else.
   assert.ok(written.includes("packages/3.24/bioc/src/contrib/PACKAGES"));

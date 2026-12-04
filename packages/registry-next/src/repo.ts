@@ -104,7 +104,7 @@ app.get("/*", async (c) => {
     const v = name.startsWith(segs[3] + "_") && name.endsWith(".tar.gz") ? name.slice(segs[3].length + 1, -7) : "";
     if (!v) return notFound();
     const sql = connect(c.env);
-    try { file = await archivedSource(sql, version, repo, segs[3], v); } finally { await sql.end({ timeout: 5 }); }
+    try { file = await archivedSource(sql, version, segs[3], v); } finally { await sql.end({ timeout: 5 }); }
   } else {
     // Resolve the file name the way that directory's PACKAGES was built.
     const sel = parseRepoDir(segs.slice(0, -1));

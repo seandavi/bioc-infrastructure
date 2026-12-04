@@ -27,6 +27,7 @@ export type ObsRecord = {
   _failure?: { version?: string; commit?: { id?: string }; job?: ObsJob | null };
   _binaries?: ObsBinary[];
   _bioc?: { repository?: string }[];
+  biocViews?: string;
   RemoteUrl?: string; RemoteRef?: string; RemoteSha?: string;
   _commit?: { time?: number };
   _vignettes?: { filename?: string; title?: string }[];
@@ -36,20 +37,33 @@ export type ObsRecord = {
 export type ObsJob = GateJob & { job?: number; time?: number; artifact?: string };
 
 export type Candidate = {
-  bioc_version: string; repo: string; package: string; version: string; desc: Desc;
+  bioc_version: string; repo: string; repo_by: Classified["by"]; package: string; version: string; desc: Desc;
   src_sha256: string; size: number | null; bioccheck: string | null; archs: Family[];
   binaries: BinaryIn[]; git: SourceExtra; meta: Record<string, unknown>;
 };
 export type TopUp = {
   bioc_version: string; repo: string; package: string; publication_id: number;
   binaries: BinaryIn[]; archs: string[]; widened: boolean;
+  moved: boolean;   // repo is not the current row's: the same version, classified anew
 };
 export type Plan = { bioc_version: string; decisions: DecisionRow[]; approved: Candidate[]; topups: TopUp[] };
 
-const repoOf = (r: ObsRecord) => {
-  const repo = r._bioc?.[0]?.repository;
-  return (REPOS as readonly string[]).includes(repo ?? "") ? repo! : "bioc";
+// A publication's repository is an attribute, not part of its identity (#259): r-universe's
+// _bioc.repository when it names one; else the top-level biocViews term, Software winning over
+// the others; else the package's previous repository; else bioc, as a fallback. `by` says which.
+const VIEW_REPOS: Record<string, string> = {
+  Software: "bioc", AnnotationData: "data/annotation", ExperimentData: "data/experiment", Workflow: "workflows",
 };
+export type Classified = { repo: string; by: "r-universe" | "biocViews" | "previous" | "fallback" };
+export function classify(r: ObsRecord, previous?: string): Classified {
+  const said = r._bioc?.[0]?.repository;
+  if ((REPOS as readonly string[]).includes(said ?? "")) return { repo: said!, by: "r-universe" };
+  const tops = new Set((r.biocViews ?? "").split(/[\s,]+/).map((t) => VIEW_REPOS[t]).filter(Boolean));
+  if (tops.has("bioc")) return { repo: "bioc", by: "biocViews" };
+  if (tops.size === 1) return { repo: [...tops][0], by: "biocViews" };
+  if (previous) return { repo: previous, by: "previous" };
+  return { repo: "bioc", by: "fallback" };
+}
 
 // RELEASE_x_y is x.y; HEAD and devel are whatever the bioc universe builds.
 export function branchVersion(ref: string | undefined, versions: BiocVersion[]): string | undefined {
@@ -116,33 +130,31 @@ export function planWave(
   for (const [bioc_version, recs] of byVersion) {
     const r_minor = built.get(bioc_version)!.r_minor;
     const pubs = publishedByVersion[bioc_version] ?? [];
-    // Dependencies against every repository of the version at once (a software package may
-    // depend on a data package); the version rule against the row the candidate would replace.
-    const current = new Map(pubs.map((p) => [`${p.repo}\0${p.package}`, p]));
-    const merged: Published = {}, own: Published = {};
+    // A package has one current row per version, whatever its repository: dependencies and the
+    // version rule both read it.
+    const current = new Map(pubs.map((p) => [p.package, p]));
+    const merged: Published = {};
     for (const p of pubs) merged[p.package] = { version: p.version, origin: p.origin, desc: p.desc };
-    for (const r of recs.values()) {
-      const p = current.get(`${repoOf(r)}\0${r.Package}`);
-      if (p) own[r.Package!] = { version: p.version, origin: p.origin, desc: p.desc };
-    }
+    const repoOf = (r: ObsRecord) => classify(r, current.get(r.Package!)?.repo);
     const inputs: GateInput[] = [...recs.values()].map((r) => ({
       package: r.Package!, version: r.Version!, origin: "r-universe",
       build_status: r._status ?? "", jobs: r._jobs ?? [], desc: describe(r),
     }));
-    const { decisions, approved } = gate(inputs, waveGateConfig(r_minor), merged, knownByVersion[bioc_version], own);
+    const { decisions, approved } = gate(inputs, waveGateConfig(r_minor), merged, knownByVersion[bioc_version]);
     // As the current registry records them: only versions the version rule let in, so not the
     // steady state of a package sitting at its published version.
     const recorded: DecisionRow[] = Object.entries(decisions)
       .filter(([, d]) => d.reasons.some((x) => x.rule === "version-gate" && x.ok))
       .map(([name, d]) => ({
-        bioc_version, repo: repoOf(recs.get(name)!), package: name, version: recs.get(name)!.Version!,
+        bioc_version, repo: repoOf(recs.get(name)!).repo, package: name, version: recs.get(name)!.Version!,
         origin: "r-universe", propagate: d.propagate, archs: d.archs, reasons: d.reasons,
       }));
     const candidates = approved.map((name): Candidate => {
       const r = recs.get(name)!;
       const archs = decisions[name].archs;
+      const { repo, by } = repoOf(r);
       return {
-        bioc_version, repo: repoOf(r), package: name, version: r.Version!, desc: describe(r),
+        bioc_version, repo, repo_by: by, package: name, version: r.Version!, desc: describe(r),
         src_sha256: r._sha256!, size: r._filesize ?? null,
         bioccheck: r._jobs?.find((j) => j.config === "bioc-checks")?.check ?? null,
         archs, binaries: binaryArtifacts(name, r.Version!, r._binaries, archs).map(binaryIn),
@@ -156,9 +168,10 @@ export function planWave(
     // Binaries a published version gained since (the current registry's topUpBinaries):
     // additive only, so a filled slot is never replaced and a passed family never withdrawn.
     const topups: TopUp[] = [];
+    // A new classification of a published version moves it, as a top-up.
     for (const r of recs.values()) {
-      const repo = repoOf(r);
-      const cur = current.get(`${repo}\0${r.Package}`);
+      const cur = current.get(r.Package!);
+      const repo = repoOf(r).repo;
       if (!cur || cur.origin !== "r-universe" || cur.version !== r.Version) continue;
       const passing = passingFamilies(r._jobs ?? [], r_minor);
       const archs = GATE_FAMILIES.filter((f) => cur.archs.includes(f) || passing.includes(f));
@@ -169,9 +182,9 @@ export function planWave(
         have.add(slot(b));
         add.push(b);
       }
-      const widened = archs.length !== cur.archs.length;
-      if (add.length || widened)
-        topups.push({ bioc_version, repo, package: r.Package!, publication_id: cur.publication_id, binaries: add, archs, widened });
+      const widened = archs.length !== cur.archs.length, moved = repo !== cur.repo;
+      if (add.length || widened || moved)
+        topups.push({ bioc_version, repo, package: r.Package!, publication_id: cur.publication_id, binaries: add, archs, widened, moved });
     }
     plans.push({ bioc_version, decisions: recorded, approved: depOrder(candidates), topups });
   }
@@ -182,7 +195,7 @@ export const UNIVERSES = ["bioc", "bioc-release"] as const;
 
 export type ObserveResult = {
   status: "unchanged" | "partial" | "processed"; digest: string;
-  published?: { bioc_version: string; repo: string; package: string; version: string }[];
+  published?: { bioc_version: string; repo: string; repo_by: Classified["by"]; package: string; version: string }[];
   topped_up?: number; failed?: { package: string; error: string }[]; remaining?: number;
   touched?: [string, string][]; written?: string[];
 };
@@ -260,23 +273,29 @@ export async function observe(
   if (!obj) throw new Error(`missing observation ${obs.r2_key}`);
   const records = await obj.json<ObsRecord[]>();
 
-  if (!obs.recorded_at) {
-    const jobs = new Map<string, JobRow>();
-    for (const r of records)
-      for (const j of r.Package ? r._jobs ?? [] : [])
-        jobs.set(`${r.Package}\0${j.config}`, {
-          package: r.Package!, repo: repoOf(r), config: j.config, bioc_version: branchVersion(r.RemoteRef, versions) ?? null,
-          version: r.Version ?? null, r: j.r ?? null, check: j.check ?? null,
-          time_s: Number.isFinite(j.time) ? Math.round(j.time!) : null,
-          job: j.job ?? null, artifact: j.artifact || null,
-        });
-    await recordObservation(sql, { universe, digest, obs_ts: obs.obs_ts }, [...jobs.values()], jobRuns(records, versions));
-  }
-
   // Planned from the database as it is now, so an interrupted call loses nothing.
   const built = versions.filter((v) => v.universe).map((v) => v.bioc_version);
   const pubs: Record<string, CurrentPub[]> = {}, known: Record<string, Set<string> | undefined> = {};
   for (const v of built) [pubs[v], known[v]] = await Promise.all([currentPublications(sql, v), knownExternal(sql, v)]);
+  // Each package's repository before this call, per version, so the repository a publication
+  // moves out of is rewritten too.
+  const before = new Map(built.map((v) => [v, new Map(pubs[v].map((p) => [p.package, p.repo]))]));
+
+  if (!obs.recorded_at) {
+    const jobs = new Map<string, JobRow>();
+    for (const r of records) {
+      const v = branchVersion(r.RemoteRef, versions) ?? null;
+      for (const j of r.Package ? r._jobs ?? [] : [])
+        jobs.set(`${r.Package}\0${j.config}`, {
+          package: r.Package!, repo: classify(r, v ? before.get(v)?.get(r.Package!) : undefined).repo, config: j.config,
+          bioc_version: v, version: r.Version ?? null, r: j.r ?? null, check: j.check ?? null,
+          time_s: Number.isFinite(j.time) ? Math.round(j.time!) : null,
+          job: j.job ?? null, artifact: j.artifact || null,
+        });
+    }
+    await recordObservation(sql, { universe, digest, obs_ts: obs.obs_ts }, [...jobs.values()], jobRuns(records, versions));
+  }
+
   const plans = planWave(records, versions, pubs, known);
   await recordDecisions(sql, plans.flatMap((p) => p.decisions));
 
@@ -287,6 +306,9 @@ export async function observe(
   const published: NonNullable<ObserveResult["published"]> = [];
   const failed: NonNullable<ObserveResult["failed"]> = [];
   const touched = new Map<string, [string, string]>();
+  const touch = (v: string, repo: string, pkg: string) => {
+    for (const r of [repo, before.get(v)?.get(pkg)]) if (r) touched.set(`${v}\0${r}`, [v, r]);
+  };
   for (const plan of plans) {
     // A dependency is never published after a package that needs it: what needs a candidate that
     // failed waits for the next call, and so does what needs that.
@@ -307,8 +329,8 @@ export async function observe(
           bioc_version: c.bioc_version, repo: c.repo, src_sha256: c.src_sha256, origin: "r-universe",
           bioccheck: c.bioccheck, archs: c.archs, binaries: await store(c.binaries),
         });
-        published.push({ bioc_version: c.bioc_version, repo: c.repo, package: c.package, version: c.version });
-        touched.set(`${c.bioc_version}\0${c.repo}`, [c.bioc_version, c.repo]);
+        published.push({ bioc_version: c.bioc_version, repo: c.repo, repo_by: c.repo_by, package: c.package, version: c.version });
+        touch(c.bioc_version, c.repo, c.package);
       } catch (e) {
         failed.push({ package: c.package, error: message(e) });
         held.add(c.package);
@@ -321,10 +343,10 @@ export async function observe(
     budget--;
     try {
       const kept = await store(t.binaries);
-      if (!kept.length && !t.widened) continue;
-      if (await addBinaries(sql, t.publication_id, kept, t.archs)) {
+      if (!kept.length && !t.widened && !t.moved) continue;
+      if (await addBinaries(sql, t.publication_id, kept, t.archs, t.repo)) {
         topped_up++;
-        touched.set(`${t.bioc_version}\0${t.repo}`, [t.bioc_version, t.repo]);
+        touch(t.bioc_version, t.repo, t.package);
       }
     } catch (e) {
       failed.push({ package: t.package, error: message(e) });

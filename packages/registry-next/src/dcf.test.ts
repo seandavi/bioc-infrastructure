@@ -7,7 +7,7 @@ const bin = (o: Partial<Binary>): Binary => ({
   os: "win", r_minor: "4.7", arch: "", distro: "", filename: "", sha256: "s", md5: null, size_bytes: 1, ...o,
 });
 const row = (o: Partial<RepoRow>): RepoRow => ({
-  publication_id: 1, package: "X", version: "1.0.0", origin: "r-universe", bioccheck: null, archs: [],
+  publication_id: 1, repo: "bioc", package: "X", version: "1.0.0", origin: "r-universe", bioccheck: null, archs: [],
   published_at: "2026-08-09T00:00:00+00:00", description: { License: "MIT" }, files: {}, meta: {},
   git_url: null, git_branch: null, git_commit: null, git_commit_at: null,
   source: { filename: `${o.package ?? "X"}_${o.version ?? "1.0.0"}.tar.gz`, sha256: "src", md5: null, size_bytes: 1 },

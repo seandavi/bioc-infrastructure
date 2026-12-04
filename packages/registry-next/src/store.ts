@@ -23,6 +23,7 @@ export type BinaryIn = Pick<Binary, "os" | "filename" | "sha256"> &
 // One current publication, with everything the repository indexes and a package page read.
 export type RepoRow = {
   publication_id: number;
+  repo: string;   // an attribute (#259): the repository whose files list it
   package: string; version: string; origin: Origin; bioccheck: string | null; archs: string[];
   published_at: string;
   description: Record<string, string>;     // every DESCRIPTION field, as read.dcf returns it
@@ -202,7 +203,7 @@ export async function setKnownExternal(sql: Sql, bioc_version: string, names: st
 // key, not a query per package.
 async function rowsWhere(sql: Db, where: ReturnType<Db>): Promise<RepoRow[]> {
   const rows = await sql`select jsonb_build_object(
-      'publication_id', p.id, 'package', p.package, 'version', p.version, 'origin', p.origin,
+      'publication_id', p.id, 'repo', p.repo, 'package', p.package, 'version', p.version, 'origin', p.origin,
       'bioccheck', p.bioccheck, 'archs', to_jsonb(p.archs), 'published_at', p.published_at,
       'description', v.description, 'files', v.files, 'meta', v.meta,
       'git_url', v.git_url, 'git_branch', v.git_branch, 'git_commit', v.git_commit,
@@ -223,16 +224,18 @@ async function rowsWhere(sql: Db, where: ReturnType<Db>): Promise<RepoRow[]> {
   return rows.map((x) => x.r as RepoRow);
 }
 
-export const repoRows = (sql: Db, bioc_version: string, repo: string) =>
-  rowsWhere(sql, sql`p.bioc_version = ${bioc_version} and p.repo = ${repo}`);
+// A version's current publications, or those of one repository.
+export const repoRows = (sql: Db, bioc_version: string, repo?: string) =>
+  rowsWhere(sql, repo ? sql`p.bioc_version = ${bioc_version} and p.repo = ${repo}` : sql`p.bioc_version = ${bioc_version}`);
 
 // The source tarball of a superseded publication, for src/contrib/Archive/. Null when that
 // version was never published here, or is still current (it is then in src/contrib itself).
+// Whatever repository it was in: a package's archive follows it when it moves.
 export async function archivedSource(
-  sql: Db, bioc_version: string, repo: string, pkg: string, version: string,
+  sql: Db, bioc_version: string, pkg: string, version: string,
 ): Promise<{ sha256: string; origin: Origin } | null> {
   const [row] = await sql`select src_sha256, origin from publications
-    where bioc_version = ${bioc_version} and repo = ${repo} and package = ${pkg} and version = ${version}
+    where bioc_version = ${bioc_version} and package = ${pkg} and version = ${version}
       and superseded_at is not null order by id desc limit 1`;
   return row ? { sha256: row.src_sha256, origin: row.origin } : null;
 }
@@ -263,20 +266,22 @@ async function insertBinaries(sql: Db, publication_id: number, binaries: BinaryI
   return added.length;
 }
 
-// The repository's next revision, as a statement to run inside the transaction that changes a
-// publication. The upsert holds the repo_revisions row lock until commit, so two changes to one
-// repository commit in revision order: a reader that sees revision N sees everything up to N,
+// The version's next revision, as a statement to run inside the transaction that changes a
+// publication. The upsert holds the version_revisions row lock until commit, so two changes to
+// one version commit in revision order: a reader that sees revision N sees everything up to N,
 // and a rolled-back change leaves no gap.
-const bump = (tx: Db, bioc_version: string, repo: string) =>
-  tx`insert into repo_revisions (bioc_version, repo, revision) values (${bioc_version}, ${repo}, 1)
-    on conflict (bioc_version, repo) do update set revision = repo_revisions.revision + 1
+const bump = (tx: Db, bioc_version: string) =>
+  tx`insert into version_revisions (bioc_version, revision) values (${bioc_version}, 1)
+    on conflict (bioc_version) do update set revision = version_revisions.revision + 1
     returning revision`;
 
 // THE write path. Package and version are those of the source tarball, so a publication can
-// never name bytes of another package. In one transaction, serialized per (bioc_version, repo,
+// never name bytes of another package. In one transaction, serialized per (bioc_version,
 // package) by an advisory lock so that a first publication is serialized too: re-check the
 // version rule against the current row, supersede it, insert the new row, stamped with the
-// repository's next revision, and its binaries. A no-op or a refusal leaves the revision alone.
+// version's next revision, and its binaries. The repository is an attribute (#259): the same
+// bytes under another one move the current row, and a new version supersedes the row wherever
+// it was. A no-op or a refusal leaves the revision alone.
 export async function publish(sql: Sql, p: PublishInput): Promise<{
   changed: boolean; publication_id: number; superseded?: number;
 }> {
@@ -286,19 +291,22 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
     // gate()'s version-parse rule: a version verGt() cannot order would block every later one.
     if (!R_VER.test(pv.version)) throw new PublishRefused(`version-parse: ${pv.version}`);
     await tx`select pg_advisory_xact_lock(hashtextextended(
-      ${p.bioc_version} || '/' || ${p.repo} || '/' || ${pv.package}, 7203114))`;
-    const [cur] = await tx`select id::float8 as id, version, src_sha256, origin from publications
-      where bioc_version = ${p.bioc_version} and repo = ${p.repo} and package = ${pv.package}
-        and superseded_at is null`;
-    if (cur && cur.version === pv.version && cur.src_sha256 === p.src_sha256 && cur.origin === p.origin)
-      return { changed: false, publication_id: cur.id };
+      ${p.bioc_version} || '/' || ${pv.package}, 7203114))`;
+    const [cur] = await tx`select id::float8 as id, repo, version, src_sha256, origin from publications
+      where bioc_version = ${p.bioc_version} and package = ${pv.package} and superseded_at is null`;
+    if (cur && cur.version === pv.version && cur.src_sha256 === p.src_sha256 && cur.origin === p.origin) {
+      if (cur.repo === p.repo) return { changed: false, publication_id: cur.id };
+      await tx`with r as (${bump(tx, p.bioc_version)})
+        update publications set repo = ${p.repo}, revision = r.revision from r where id = ${cur.id}`;
+      return { changed: true, publication_id: cur.id };
+    }
     // The same rule gate() applied, with replace_seed as every producer runs it. A seed replaces
     // nothing at its own version: only a build of it replaces a seed.
     const vg = versionGate(pv.version, cur as { version: string; origin: Origin } | undefined,
       p.origin !== "bioconductor");
     if (!vg.ok) throw new PublishRefused(`version-gate: ${vg.detail}`);
     if (cur) await tx`update publications set superseded_at = now() where id = ${cur.id}`;
-    const [row] = await tx`with r as (${bump(tx, p.bioc_version, p.repo)})
+    const [row] = await tx`with r as (${bump(tx, p.bioc_version)})
       insert into publications
       (bioc_version, repo, package, version, src_sha256, origin, bioccheck, archs, revision)
       select ${p.bioc_version}, ${p.repo}, ${pv.package}, ${pv.version}, ${p.src_sha256}, ${p.origin},
@@ -313,44 +321,48 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
 }
 
 // Additive top-up of a current publication: binaries only for slots it lacks (a filled slot is
-// never replaced) and archs widened, in gate-family order. null when the publication is not
-// current: the row lock taken by the update waits out a concurrent publish(), and then sees it
-// superseded. A binary added or an arch widened takes the repository's next revision.
+// never replaced), archs widened, in gate-family order, and the repository set when `repo` is
+// given (a new classification of the same version). null when the publication is not current:
+// the row lock taken by the update waits out a concurrent publish(), and then sees it
+// superseded. A binary added, an arch widened or a move takes the version's next revision.
 export async function addBinaries(
-  sql: Sql, publication_id: number, binaries: BinaryIn[], archs: string[]
+  sql: Sql, publication_id: number, binaries: BinaryIn[], archs: string[], repo?: string,
 ): Promise<{ added: number; archs: string[] } | null> {
   return sql.begin(async (tx) => {
-    const [old] = await tx`select to_jsonb(archs) as archs from publications
+    const [old] = await tx`select to_jsonb(archs) as archs, repo from publications
       where id = ${publication_id} and superseded_at is null for update`;
     if (!old) return null;
-    const [row] = await tx`update publications set archs = array(
+    const [row] = await tx`update publications set repo = ${repo ?? old.repo}, archs = array(
         select f from unnest(array['linux', 'win', 'mac']) with ordinality as g(f, i)
         where f = any(archs) or ${tx.json(archs)}::jsonb ? f order by i)
       where id = ${publication_id}
       returning to_jsonb(archs) as archs, bioc_version, repo`;
     const added = await insertBinaries(tx, publication_id, binaries);
-    if (added || JSON.stringify(row.archs) !== JSON.stringify(old.archs)) {
-      const [r] = await bump(tx, row.bioc_version, row.repo);
+    if (added || row.repo !== old.repo || JSON.stringify(row.archs) !== JSON.stringify(old.archs)) {
+      const [r] = await bump(tx, row.bioc_version);
       await tx`update publications set revision = ${r.revision} where id = ${publication_id}`;
     }
     return { added, archs: row.archs };
   }) as never;
 }
 
-// The current publications of a repository whose revision is above `since`, and the
-// repository's revision (0 before its first publication), read in one statement so both come
-// from one snapshot. Resuming from the returned revision misses nothing: changes commit in
-// revision order (bump()).
+// The current publications of a version (of one repository, with `repo`) whose revision is
+// above `since`, and the version's revision (0 before its first publication), read in one
+// statement so both come from one snapshot. Resuming from the returned revision misses nothing:
+// changes commit in revision order (bump()).
 // ponytail: only current rows, because nothing withdraws a publication yet. A withdrawal path
-// must stamp the withdrawn row with a superseded_revision and return it here as a tombstone.
-export async function changedSince(sql: Db, bioc_version: string, repo: string, since: number): Promise<{
-  revision: number; packages: { package: string; version: string; revision: number }[];
+// must stamp the withdrawn row with a superseded_revision and return it here as a tombstone. So
+// does a move between repositories, for a reader filtering by `repo`: the package leaves its old
+// repository without a row there saying so.
+export async function changedSince(sql: Db, bioc_version: string, since: number, repo?: string): Promise<{
+  revision: number; packages: { package: string; repo: string; version: string; revision: number }[];
 }> {
+  const one = repo ? sql`and repo = ${repo}` : sql``;
   const [row] = await sql`select
-      coalesce((select revision from repo_revisions where bioc_version = ${bioc_version} and repo = ${repo}), 0)::float8 as revision,
-      coalesce((select jsonb_agg(jsonb_build_object('package', package, 'version', version, 'revision', revision)
+      coalesce((select revision from version_revisions where bioc_version = ${bioc_version}), 0)::float8 as revision,
+      coalesce((select jsonb_agg(jsonb_build_object('package', package, 'repo', repo, 'version', version, 'revision', revision)
           order by revision, package)
-        from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null
+        from publications where bioc_version = ${bioc_version} ${one} and superseded_at is null
           and revision > ${since}), '[]') as packages`;
   return { revision: row.revision, packages: row.packages };
 }
@@ -365,7 +377,7 @@ export type DecisionRow = {
 // stored. A package version given twice keeps its last decision, and the lock makes concurrent
 // calls take turns: each would otherwise miss the other's uncommitted rows and store its own.
 export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<number> {
-  rows = [...new Map(rows.map((r) => [`${r.bioc_version}\0${r.repo}\0${r.package}\0${r.version}`, r])).values()];
+  rows = [...new Map(rows.map((r) => [`${r.bioc_version}\0${r.package}\0${r.version}`, r])).values()];
   if (!rows.length) return 0;
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(7203115)`;
@@ -377,34 +389,35 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
       version text, origin text, propagate boolean, archs jsonb, reasons jsonb)
     where not exists (
       select 1 from (
-        select d.propagate, d.archs, d.reasons from gate_decisions d
-        where d.bioc_version = x.bioc_version and d.repo = x.repo and d.package = x.package
-          and d.version = x.version
+        select d.repo, d.propagate, d.archs, d.reasons from gate_decisions d
+        where d.bioc_version = x.bioc_version and d.package = x.package and d.version = x.version
         order by d.decided_at desc, d.id desc limit 1) l
-      where l.propagate = x.propagate and to_jsonb(l.archs) = x.archs and l.reasons = x.reasons)
+      where l.repo = x.repo and l.propagate = x.propagate and to_jsonb(l.archs) = x.archs and l.reasons = x.reasons)
     returning 1`).length;
   }) as never;
 }
 
 // ---------- documents ----------
 
-export async function packageDoc(sql: Db, bioc_version: string, repo: string, pkg: string) {
-  const key = sql`bioc_version = ${bioc_version} and repo = ${repo} and package = ${pkg}`;
-  const [current] = await rowsWhere(sql,
-    sql`p.bioc_version = ${bioc_version} and p.repo = ${repo} and p.package = ${pkg}`);
+// One package of a version, whatever its repository; `repo` is the current row's, else the one
+// its checks.json entry is under.
+export async function packageDoc(sql: Db, bioc_version: string, pkg: string) {
+  const key = sql`bioc_version = ${bioc_version} and package = ${pkg}`;
+  const [current] = await rowsWhere(sql, sql`p.bioc_version = ${bioc_version} and p.package = ${pkg}`);
   const [{ history }] = await sql`select coalesce(jsonb_agg(jsonb_build_object(
-      'version', version, 'origin', origin, 'src_sha256', src_sha256,
+      'repo', repo, 'version', version, 'origin', origin, 'src_sha256', src_sha256,
       'published_at', published_at, 'superseded_at', superseded_at)
       order by published_at desc, id desc), '[]') as history
     from publications where ${key}`;
   // Its checks.json entry: why a gated or built but never published package is not served.
-  const [checks] = await checkRows(sql, bioc_version, repo, pkg);
+  const [checks] = await checkRows(sql, bioc_version, null, pkg);
   if (!current && !history.length && !checks) return null;
   // ponytail: the latest 20 decisions across versions; page it if a package page needs more.
   const [{ decisions }] = await sql`select coalesce(jsonb_agg(jsonb_build_object(
-      'version', version, 'origin', origin, 'propagate', propagate, 'archs', to_jsonb(archs),
+      'repo', repo, 'version', version, 'origin', origin, 'propagate', propagate, 'archs', to_jsonb(archs),
       'reasons', reasons, 'decided_at', decided_at) order by decided_at desc, id desc), '[]') as decisions
     from (select * from gate_decisions where ${key} order by decided_at desc, id desc limit 20) d`;
+  const repo = current?.repo ?? checks?.repo ?? history[0]?.repo;
   return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions, checks: checks ?? null };
 }
 
@@ -438,7 +451,7 @@ export type CheckJob = {
   time_s: number | null; job: number | null; commit: string | null;
 };
 export type CheckRow = {
-  package: string;
+  package: string; repo: string;
   published: { version: string; origin: Origin; published_at: string } | null;
   gate: { version: string; propagate: boolean; archs: string[]; reasons: DecisionRow["reasons"]; decided_at: string } | null;
   jobs: CheckJob[];
@@ -448,22 +461,27 @@ export type CheckRow = {
 // Every package a repository publishes, has gated or has jobs for (one whose source build failed
 // has no tarball, so it is never gated), with what users get, the latest gate
 // decision, the newest observation's job verdicts for this version and a newer commit's failed
-// build while r-universe still shows it. One query per repository, or per package with `pkg`.
-export async function checkRows(sql: Db, bioc_version: string, repo: string, pkg?: string): Promise<CheckRow[]> {
+// build while r-universe still shows it. One query per repository (every repository with null),
+// or per package with `pkg`. A package is in one repository: its current publication's, else its
+// latest gate decision's, else its jobs'.
+export async function checkRows(sql: Db, bioc_version: string, repo: string | null, pkg?: string): Promise<CheckRow[]> {
   const one = pkg ? sql`and package = ${pkg}` : sql``;
   const rows = await sql`with pkgs as (
-      select package from publications where bioc_version = ${bioc_version} and repo = ${repo} and superseded_at is null ${one}
-      union select package from gate_decisions where bioc_version = ${bioc_version} and repo = ${repo} ${one}
-      union select package from jobs where bioc_version = ${bioc_version} and repo = ${repo} ${one}),
+      select * from (select distinct on (package) package, repo from (
+        select package, repo, 1 as o from publications where bioc_version = ${bioc_version} and superseded_at is null ${one}
+        union all select * from (select distinct on (package) package, repo, 2 from gate_decisions
+          where bioc_version = ${bioc_version} ${one} order by package, decided_at desc, id desc) d
+        union all select package, repo, 3 from jobs where bioc_version = ${bioc_version} and repo is not null ${one}
+      ) x order by package, o) y ${repo ? sql`where repo = ${repo}` : sql``}),
     seen as (select max(o.obs_ts) as ts from observations o join bioc_versions b on b.universe = o.universe
       where b.bioc_version = ${bioc_version} and o.recorded_at is not null)
-    select jsonb_build_object('package', k.package,
+    select jsonb_build_object('package', k.package, 'repo', k.repo,
       'published', (select jsonb_build_object('version', p.version, 'origin', p.origin, 'published_at', p.published_at)
-        from publications p where p.bioc_version = ${bioc_version} and p.repo = ${repo} and p.package = k.package
+        from publications p where p.bioc_version = ${bioc_version} and p.package = k.package
           and p.superseded_at is null),
       'gate', (select jsonb_build_object('version', d.version, 'propagate', d.propagate, 'archs', to_jsonb(d.archs),
           'reasons', d.reasons, 'decided_at', d.decided_at)
-        from gate_decisions d where d.bioc_version = ${bioc_version} and d.repo = ${repo} and d.package = k.package
+        from gate_decisions d where d.bioc_version = ${bioc_version} and d.package = k.package
         order by d.decided_at desc, d.id desc limit 1),
       'jobs', (select coalesce(jsonb_agg(jsonb_build_object('config', j.config, 'version', j.version, 'r', j.r,
           'check', j."check", 'time_s', j.time_s, 'job', j.job, 'commit', r.commit) order by j.config), '[]')

@@ -165,22 +165,21 @@ app.openapi(createRoute({
 
 const Doc = z.object({}).passthrough();
 
-// Four literal paths rather than one with a slash-bearing parameter, so the document lists
-// each repository as it is addressed.
-for (const repo of REPOS)
-  app.openapi(createRoute({
-    method: "get", path: `/api/v1/packages/{bioc_version}/${repo}/{package}`,
-    summary: `One package in ${repo}: its current publication, history, latest gate decisions and its checks.json entry`,
-    request: { params: z.object({ bioc_version: VERSION, package: z.string().regex(/^[A-Za-z][A-Za-z0-9.]*$/) }) },
-    responses: { 200: json(Doc, "The package"), 404: json(Err, "Never published, gated or built here") },
-  }), async (c) => {
-    const { bioc_version, package: pkg } = c.req.valid("param");
-    const sql = c.get("sql");
-    const v = await resolve(sql, bioc_version);
-    const doc = v.bioc_version && await packageDoc(sql, v.bioc_version, repo, pkg);
-    if (!doc) return c.json({ error: "not found" }, 404);
-    return c.json(doc, 200);
-  });
+// A package is addressed by version and name; its repository is an attribute, and a filter on
+// the routes that list (#259).
+app.openapi(createRoute({
+  method: "get", path: "/api/v1/packages/{bioc_version}/{package}",
+  summary: "One package: its repository, current publication, history, latest gate decisions and its checks.json entry",
+  request: { params: z.object({ bioc_version: VERSION, package: z.string().regex(/^[A-Za-z][A-Za-z0-9.]*$/) }) },
+  responses: { 200: json(Doc, "The package"), 404: json(Err, "Never published, gated or built in this version") },
+}), async (c) => {
+  const { bioc_version, package: pkg } = c.req.valid("param");
+  const sql = c.get("sql");
+  const v = await resolve(sql, bioc_version);
+  const doc = v.bioc_version && await packageDoc(sql, v.bioc_version, pkg);
+  if (!doc) return c.json({ error: "not found" }, 404);
+  return c.json(doc, 200);
+});
 
 // ---------- revisions and projections (ADR 0015) ----------
 
@@ -196,54 +195,59 @@ const PackageRecord = z.object({
   ...fields(["hasREADME", "hasNEWS", "hasINSTALL", "hasLICENSE"], z.boolean()),
 }).catchall(z.string()).openapi("PackageRecord");
 
-const Change = z.object({ package: z.string(), version: z.string(), revision: z.number() });
-for (const repo of REPOS) {
-  app.openapi(createRoute({
-    method: "get", path: `/api/v1/changes/{bioc_version}/${repo}`,
-    summary: `The current publications in ${repo} whose revision is above since, and the repository's revision to resume from`,
-    request: {
-      params: z.object({ bioc_version: VERSION }),
-      query: z.object({ since: z.string().regex(/^\d{1,15}$/).default("0")
-        .openapi({ description: "The revision last seen; 0 for every current package", example: "0" }) }),
-    },
-    responses: {
-      200: json(z.object({ revision: z.number(), since: z.number(), packages: z.array(Change) }),
-        "Changed packages, in revision order"),
-      400: json(Err, "since is not a non-negative integer"),
-      404: json(Err, "A role no version holds"),
-    },
-  }), async (c) => {
-    const sql = c.get("sql");
-    const since = Number(c.req.valid("query").since);
-    const v = await resolve(sql, c.req.valid("param").bioc_version);
-    if (!v.bioc_version) return c.json({ error: "not found" }, 404);
-    const { revision, packages } = await changedSince(sql, v.bioc_version, repo, since);
-    return c.json({ revision, since, packages }, 200);
-  });
+const REPO = z.enum(REPOS).optional().openapi({ description: "Only this repository's packages", example: "bioc" });
+const Change = z.object({ package: z.string(), repo: z.string(), version: z.string(), revision: z.number() });
+app.openapi(createRoute({
+  method: "get", path: "/api/v1/changes/{bioc_version}",
+  summary: "The version's current publications whose revision is above since, and the version's revision to resume from",
+  request: {
+    params: z.object({ bioc_version: VERSION }),
+    query: z.object({
+      since: z.string().regex(/^\d{1,15}$/).default("0")
+        .openapi({ description: "The revision last seen; 0 for every current package", example: "0" }),
+      repo: REPO,
+    }),
+  },
+  responses: {
+    200: json(z.object({ revision: z.number(), since: z.number(), packages: z.array(Change) }),
+      "Changed packages, in revision order"),
+    400: json(Err, "since is not a non-negative integer, or repo is not a repository"),
+    404: json(Err, "A role no version holds"),
+  },
+}), async (c) => {
+  const sql = c.get("sql");
+  const q = c.req.valid("query");
+  const since = Number(q.since);
+  const v = await resolve(sql, c.req.valid("param").bioc_version);
+  if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+  const { revision, packages } = await changedSince(sql, v.bioc_version, since, q.repo);
+  return c.json({ revision, since, packages }, 200);
+});
 
-  // Under metadata/, not packages/: a package name can contain a dot, so packages.json there
-  // would be ambiguous.
-  app.openapi(createRoute({
-    method: "get", path: `/api/v1/metadata/{bioc_version}/${repo}/packages.json`,
-    summary: `packages.json for ${repo}, the landing pages' metadata, rendered from the current publications`,
-    request: { params: z.object({ bioc_version: VERSION }) },
-    responses: {
-      200: json(z.record(z.string(), PackageRecord), "Keyed by package name"),
-      404: json(Err, "A role no version holds"),
-    },
-  }), async (c) => {
-    const sql = c.get("sql");
-    const v = await resolve(sql, c.req.valid("param").bioc_version);
-    if (!v.bioc_version) return c.json({ error: "not found" }, 404);
-    // Reverse dependencies cross repositories (a data package depends on a bioc one), so the
-    // graph is every repository of the version.
-    const all = await Promise.all(REPOS.map((r) => repoRows(sql, v.bioc_version!, r)));
-    // The renderer builds records key by key, so its type is looser than the schema; the
-    // metadata tests hold it to the same shape.
-    const doc = packagesJson(all[REPOS.indexOf(repo)], all.flat()) as Record<string, z.infer<typeof PackageRecord>>;
-    return c.json(doc, 200);
-  });
-}
+// Under metadata/, not packages/: a package name can contain a dot, so packages.json there
+// would be ambiguous.
+app.openapi(createRoute({
+  method: "get", path: "/api/v1/metadata/{bioc_version}/packages.json",
+  summary: "packages.json, the landing pages' metadata, rendered from the current publications",
+  request: { params: z.object({ bioc_version: VERSION }), query: z.object({ repo: REPO }) },
+  responses: {
+    200: json(z.record(z.string(), PackageRecord), "Keyed by package name"),
+    400: json(Err, "repo is not a repository"),
+    404: json(Err, "A role no version holds"),
+  },
+}), async (c) => {
+  const sql = c.get("sql");
+  const { repo } = c.req.valid("query");
+  const v = await resolve(sql, c.req.valid("param").bioc_version);
+  if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+  // Reverse dependencies cross repositories (a data package depends on a bioc one), so the
+  // graph is every repository of the version.
+  const all = await repoRows(sql, v.bioc_version);
+  // The renderer builds records key by key, so its type is looser than the schema; the
+  // metadata tests hold it to the same shape.
+  const doc = packagesJson(repo ? all.filter((r) => r.repo === repo) : all, all) as Record<string, z.infer<typeof PackageRecord>>;
+  return c.json(doc, 200);
+});
 
 app.openapi(createRoute({
   method: "get", path: "/api/v1/cas/{sha256}",
