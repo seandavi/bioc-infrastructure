@@ -59,7 +59,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 |---|---|
 | `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version. |
-| `GET /api/v1/changes/{bioc_version}?since=N&repo=` | The version's current publications whose revision is above `N` (default 0), in revision order, of one repository with `repo`: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns, the version's whatever the filter. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer or a `repo` that is not one of the five. |
+| `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
@@ -150,9 +150,9 @@ or moves the row to another repository, take the next one in their own transacti
 publication with it; a no-op or refused publish takes none. The increment holds the version's row
 until commit, so changes commit in revision order and the numbers have no gaps: a reader that has
 seen revision N has seen everything up to N, and `GET /api/v1/changes/…?since=N` hands it the
-rest. `repo=` filters the packages, not the revision. Publications from before revisions existed
-are revision 1. Nothing withdraws a publication yet; when something does, the changes route will
-need to report it, as it will a package that left the repository a reader filters by.
+rest, across every repository; a move between repositories is a change like any other. Publications
+from before revisions existed are revision 1. Nothing withdraws a publication yet; when something
+does, the changes route will need to report it.
 
 ### packages.json
 

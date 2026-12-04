@@ -350,7 +350,7 @@ test("migration 0009 leaves one current row per (version, package), preferring a
 // A version of its own, so the revisions the other tests stamp do not count here.
 const rv = (src_sha256: string, origin: "r-universe" | "bioconductor" = "r-universe") =>
   ({ ...pub(src_sha256, origin), bioc_version: "3.99", repo: "workflows" });
-const changes = (since: number, repo?: string) => changedSince(sql, "3.99", since, repo);
+const changes = (since: number) => changedSince(sql, "3.99", since);
 const revision = async () => (await changes(0)).revision;
 
 test("revision: a change takes the next one, a no-op or a refusal leaves it, addBinaries bumps it", async () => {
@@ -429,8 +429,6 @@ test("revision: concurrent publishes are gap-free, and resuming from the returne
     assert.deepEqual((await changes(after.revision)).packages, []);
     const all = await changes(0);
     assert.deepEqual(all.packages.map((p) => p.package).sort(), ["rvA", "rvF", ...names].sort(), "since=0 is every current package");
-    assert.deepEqual((await changes(0, "data/experiment")).packages.map((p) => p.package).sort(),
-      names.filter((_, i) => i % 2).sort(), "repo filters, the revision stays the version's");
   } finally {
     await Promise.all(conns.map((c) => c.end()));
   }

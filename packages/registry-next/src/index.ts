@@ -197,6 +197,7 @@ const PackageRecord = z.object({
 }).catchall(z.string()).openapi("PackageRecord");
 
 const REPO = z.enum(REPOS).optional().openapi({ description: "Only this repository's packages", example: "bioc" });
+// Version-wide, with no repo filter: each entry carries its repo, so a move is a changed repo.
 const Change = z.object({ package: z.string(), repo: z.string(), version: z.string(), revision: z.number() });
 app.openapi(createRoute({
   method: "get", path: "/api/v1/changes/{bioc_version}",
@@ -206,13 +207,12 @@ app.openapi(createRoute({
     query: z.object({
       since: z.string().regex(/^\d{1,15}$/).default("0")
         .openapi({ description: "The revision last seen; 0 for every current package", example: "0" }),
-      repo: REPO,
     }),
   },
   responses: {
     200: json(z.object({ revision: z.number(), since: z.number(), packages: z.array(Change) }),
       "Changed packages, in revision order"),
-    400: json(Err, "since is not a non-negative integer, or repo is not a repository"),
+    400: json(Err, "since is not a non-negative integer"),
     404: json(Err, "A role no version holds"),
   },
 }), async (c) => {
@@ -221,7 +221,7 @@ app.openapi(createRoute({
   const since = Number(q.since);
   const v = await resolve(sql, c.req.valid("param").bioc_version);
   if (!v.bioc_version) return c.json({ error: "not found" }, 404);
-  const { revision, packages } = await changedSince(sql, v.bioc_version, since, q.repo);
+  const { revision, packages } = await changedSince(sql, v.bioc_version, since);
   return c.json({ revision, since, packages }, 200);
 });
 

@@ -350,23 +350,21 @@ export async function addBinaries(
   }) as never;
 }
 
-// The current publications of a version (of one repository, with `repo`) whose revision is
-// above `since`, and the version's revision (0 before its first publication), read in one
-// statement so both come from one snapshot. Resuming from the returned revision misses nothing:
-// changes commit in revision order (bump()).
+// The current publications of a version whose revision is above `since`, and the version's
+// revision (0 before its first publication), read in one statement so both come from one
+// snapshot. Resuming from the returned revision misses nothing: changes commit in revision order
+// (bump()). Version-wide, not per repository: a move is a row whose repo changed, which a reader
+// filtering by repository would never see leave.
 // ponytail: only current rows, because nothing withdraws a publication yet. A withdrawal path
-// must stamp the withdrawn row with a superseded_revision and return it here as a tombstone. So
-// does a move between repositories, for a reader filtering by `repo`: the package leaves its old
-// repository without a row there saying so.
-export async function changedSince(sql: Db, bioc_version: string, since: number, repo?: string): Promise<{
+// must stamp the withdrawn row with a superseded_revision and return it here as a tombstone.
+export async function changedSince(sql: Db, bioc_version: string, since: number): Promise<{
   revision: number; packages: { package: string; repo: string; version: string; revision: number }[];
 }> {
-  const one = repo ? sql`and repo = ${repo}` : sql``;
   const [row] = await sql`select
       coalesce((select revision from version_revisions where bioc_version = ${bioc_version}), 0)::float8 as revision,
       coalesce((select jsonb_agg(jsonb_build_object('package', package, 'repo', repo, 'version', version, 'revision', revision)
           order by revision, package)
-        from publications where bioc_version = ${bioc_version} ${one} and superseded_at is null
+        from publications where bioc_version = ${bioc_version} and superseded_at is null
           and revision > ${since}), '[]') as packages`;
   return { revision: row.revision, packages: row.packages };
 }

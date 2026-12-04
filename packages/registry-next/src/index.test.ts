@@ -289,7 +289,7 @@ test("a branch name is accepted wherever a version is", async () => {
   assert.equal((await body(res)).bioc_version, "3.24");
 });
 
-test("GET /api/v1/changes: resolves versions, resumes from a revision, filters by repo, 400s a bad since or repo", async () => {
+test("GET /api/v1/changes: resolves versions, resumes from a revision, 400s a bad since", async () => {
   // The fixtures publish S4Vectors, then the first test inserts limma by hand at revision 1.
   const all = await body(await app.request("/api/v1/changes/release?since=0", {}, env));
   assert.equal(all.revision, 1);
@@ -300,16 +300,24 @@ test("GET /api/v1/changes: resolves versions, resumes from a revision, filters b
   const res = await app.request("/api/v1/changes/RELEASE_3_24?since=1", {}, env);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   assert.deepEqual(await body(res), { revision: 1, since: 1, packages: [] });
-  assert.deepEqual((await body(await app.request("/api/v1/changes/3.24?repo=bioc", {}, env))).packages.length, 2, "since defaults to 0");
-  assert.deepEqual(await body(await app.request("/api/v1/changes/3.24?since=0&repo=data/experiment", {}, env)),
-    { revision: 1, since: 0, packages: [] }, "the revision is the version's");
-  for (const q of ["since=-1", "since=1.5", "since=x", "since=", "repo=cran", "repo="]) {
+  assert.deepEqual((await body(await app.request("/api/v1/changes/3.24", {}, env))).packages.length, 2, "since defaults to 0");
+  for (const q of ["since=-1", "since=1.5", "since=x", "since="]) {
     const bad = await app.request(`/api/v1/changes/3.24?${q}`, {}, env);
     assert.equal(bad.status, 400, q);
     assert.ok((await body(bad)).error);
   }
   assert.equal((await app.request("/api/v1/changes/oldrel", {}, env)).status, 400);
   assert.equal((await app.request("/api/v1/changes/3.24/bioc", {}, env)).status, 404, "the repository is not in the path");
+});
+
+test("GET /api/v1/changes: a move is a change, with the new repository and a new revision", async () => {
+  // MovePkg 2.0.0 is in 3.25's bioc, from the /gate test.
+  const before = (await body(await app.request("/api/v1/changes/3.25", {}, env))).revision;
+  await publish(db.sql, { bioc_version: "3.25", repo: "data/experiment", src_sha256: "f".repeat(64), origin: "r-universe", archs: ["linux"] });
+  const res = await body(await app.request(`/api/v1/changes/3.25?since=${before}&repo=bioc`, {}, env));
+  assert.deepEqual(res, { revision: before + 1, since: before,
+    packages: [{ package: "MovePkg", repo: "data/experiment", version: "2.0.0", revision: before + 1 }] },
+    "the feed is version-wide: repo= filters nothing");
 });
 
 test("GET /api/v1/metadata/{bioc_version}/packages.json renders the current publications, filtered by repo", async () => {
