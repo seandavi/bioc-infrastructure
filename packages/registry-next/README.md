@@ -57,6 +57,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 
 | Route | What |
 |---|---|
+| `GET /` | A landing page: what the registry is, links to the API reference, status and source, and an install example. |
 | `GET /docs` | The API reference: `/openapi.json` rendered by Scalar in the browser. |
 | `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version. |
