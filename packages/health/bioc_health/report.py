@@ -162,7 +162,20 @@ def _per_day(base: dict | None) -> dict | None:
     return scaled | {"p95": base.get("p95")}
 
 
+def _registry_next(d: dict) -> str:
+    if not d:
+        return "_no status_\n"
+    s = _table(["step", "at", "ok", "code"], [[c["step"], _short(c["at"]), c["ok"], c["code"] or ""] for c in d["cron"]])
+    s += "\n" + _table(["kind", "status", "count", "last 24 h"],
+                        [[q["kind"], q["status"], q["count"], q["last_24h"]] for q in d["capture"]["queue"]])
+    s += "\n" + _table(["role", "version", "published", "blocked", "by rule"],
+                        [[v["role"], v["bioc_version"], sum(v["publications"].values()), v["blocked"],
+                          ", ".join(f"{k} {n}" for k, n in v["blocked_by_rule"].items())] for v in d["coverage"]])
+    return s
+
+
 SECTIONS = {
+    "registry_next": _registry_next,
     "host": _host, "endpoints": _endpoints, "systemd": _systemd, "checkouts": _checkouts,
     "issues": _issues, "actions": _actions, "access_logs": _access_logs,
 }

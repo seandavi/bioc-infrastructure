@@ -33,7 +33,8 @@ from bioc_health.model import Finding, SourceResult, Status, worst  # noqa: E402
 HERE = Path(__file__).resolve().parent
 # Order is the report's section order. Modules load lazily so a narrow --only run
 # does not import duckdb.
-SOURCE_NAMES = ("issues", "actions", "systemd", "checkouts", "access_logs", "host", "endpoints")
+SOURCE_NAMES = ("issues", "actions", "systemd", "checkouts", "access_logs", "host", "endpoints",
+                "registry_next")
 REQUIRED_KEYS = (
     "owner", "repos", "experimental_repos", "failure_issue_repo", "activity_window_days",
     "systemd", "access_logs", "host", "thresholds",

@@ -312,3 +312,29 @@ def stats_month_status(downloads: dict[tuple[int, int], int], today: date, th: d
     if ratio < th["stats_month_ratio_warn"]:
         return Status.WARN, reason
     return Status.OK, reason
+
+
+# --- registry-next ------------------------------------------------------------------
+
+
+def registry_cron_status(newest_at: datetime | None, now: datetime, th: dict) -> Status:
+    """Fail when no cron step has run within registry_cron_stale_minutes."""
+    if newest_at is None or (now - newest_at).total_seconds() / 60 > th["registry_cron_stale_minutes"]:
+        return Status.FAIL
+    return Status.OK
+
+
+def capture_margin_status(margin_days: float | None, th: dict) -> Status:
+    """Days until the oldest pending capture expires upstream; None: nothing pending."""
+    if margin_days is None:
+        return Status.OK
+    if margin_days < th["capture_margin_fail_days"]:
+        return Status.FAIL
+    if margin_days < th["capture_margin_warn_days"]:
+        return Status.WARN
+    return Status.OK
+
+
+def observation_lag_status(lag_hours: float, th: dict) -> Status:
+    """Hours the newest observation has waited unprocessed (0 once processed)."""
+    return Status.WARN if lag_hours > th["observation_lag_warn_hours"] else Status.OK
