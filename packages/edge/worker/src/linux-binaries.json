@@ -1,0 +1,10 @@
+{
+  "origin": "https://bioc-registry-next.seandavi.workers.dev",
+  "versions": ["3.25"],
+  "aliases": {
+    "3.25": {
+      "bioconductor_docker_devel-amd64": "resolute-x86_64/4.7",
+      "bioconductor_docker_devel-arm64": "resolute-aarch64/4.7"
+    }
+  }
+}

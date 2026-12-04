@@ -30,6 +30,8 @@ import {
   renderIndex,
   resolveLinks,
   withLiveVersions,
+  linuxBinaryPath,
+  linuxResponseHeaders,
   LINKS_KEY,
   ROUTES_KEY,
   LATEST_KEY,
@@ -38,6 +40,7 @@ import {
   type Routes,
 } from "./keys.ts";
 import redirects from "./redirects.json";
+import linuxBinaries from "./linux-binaries.json";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent } from "cloudflare:workers";
 import {
   approvalOutcome,
@@ -169,6 +172,12 @@ export default {
     const url = new URL(req.url);
     const path = decodePath(url.pathname);
     if (path === null) return new Response("Bad Request", { status: 400 });
+
+    // ADR 0018: Linux binaries are the registry's, proxied from it. Ahead of
+    // the redirect table, which still sends 3.25's container-binaries/ to
+    // GCS, and of the mirror, which holds none.
+    const linux = linuxBinaryPath(path, linuxBinaries);
+    if (linux) return linuxBinary(req, env, ctx, linux, t0);
 
     // Stats data files and pages from R2, never the edge cache (they are not purged).
     if (statsNeedsSlash(path)) {
@@ -355,6 +364,34 @@ export default {
     return res;
   },
 };
+
+/**
+ * Pass a Linux-binary request through to the registry: status, body and the
+ * headers R and caches use. The Worker adds no caching of its own: the
+ * registry's cache-control stands. A registry that cannot be reached is a
+ * 502; for PACKAGES.gz that makes BiocManager leave the container repository
+ * out, so packages install from source.
+ */
+async function linuxBinary(req: Request, env: Env, ctx: ExecutionContext, path: string, t0: number): Promise<Response> {
+  const headers = new Headers();
+  for (const h of ["if-none-match", "range"]) {
+    const v = req.headers.get(h);
+    if (v !== null) headers.set(h, v);
+  }
+  let up: Response;
+  try {
+    up = await fetch(linuxBinaries.origin + path, { method: req.method, headers });
+  } catch {
+    log(env, ctx, req, 502, "PROXY", null, t0);
+    return new Response("Bad Gateway", { status: 502 });
+  }
+  const res = new Response(req.method === "HEAD" ? null : up.body, {
+    status: up.status,
+    headers: linuxResponseHeaders(up.headers),
+  });
+  log(env, ctx, req, res.status, "PROXY", res, t0);
+  return res;
+}
 
 // ponytail: 302 like the origin's observed answer, not a 301 -- browsers keep 301s forever.
 function slashRedirect(env: Env, ctx: ExecutionContext, req: Request, url: URL, t0: number): Response {
