@@ -47,7 +47,7 @@ const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-uni
 <Base title={`${p.package} · ${branch}`} branch={branch}>
   <div class="crumb"><a href="/">checks</a> / <a href={`/${branch}/${slug(repo)}/`}>{branch} {REPO_TITLE[repo]}</a> / package</div>
   <h1>{p.package}</h1>
-  <p class="muted">Bioconductor {version} · gating R {gating_r}<Info text={HELP.gatingR} /> · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${repo}/${p.package}`}>registry record</a></p>
+  <p class="muted">Bioconductor {version} · gating R {gating_r}<Info text={HELP.gatingR} /> · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${p.package}`}>registry record</a></p>
 
   <section class={`status ${s}`}>
     <h2>{headline}</h2>

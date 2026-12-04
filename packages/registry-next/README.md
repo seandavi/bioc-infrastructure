@@ -18,8 +18,10 @@ What differs from the current registry:
 - **R2 holds bytes and published files only**: `cas/{sha256}` for every artifact, the
   repository indexes written from the database, the r-universe snapshots (`obs/`) and the
   captured build output (`logs/`, `checks/`, `builds/`). Readers still need nothing but HTTP.
-- **Repositories are keyed by Bioconductor version and repository** (`3.24` + `bioc`), not by
-  r-universe universe name.
+- **Publications are keyed by Bioconductor version and package** (`3.24` + `limma`), not by
+  r-universe universe name. The repository (`bioc`, `data/experiment`, …) is an attribute of a
+  publication and a filter, not part of its identity
+  ([#259](https://github.com/seandavi/bioc-infrastructure/issues/259)).
 - **Package metadata is read from the source tarball** when it enters the store, so it describes
   the published version whatever a builder reports later.
 
@@ -56,9 +58,9 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | Route | What |
 |---|---|
 | `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
-| `GET /api/v1/packages/{bioc_version}/{repo}/{package}` | One package in `bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`: its current publication, history, latest gate decisions and `checks`, its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built there. |
-| `GET /api/v1/changes/{bioc_version}/{repo}?since=N` | The repository's current publications whose revision is above `N` (default 0), in revision order: `{revision, since, packages: [{package, version, revision}]}`. Resume from the `revision` it returns. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
-| `GET /api/v1/metadata/{bioc_version}/{repo}/packages.json` | The repository's `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications. Fields and omissions: [packages.json](#packagesjson). `scripts/diff-packages-json.py` diffs it against the live file. |
+| `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version. |
+| `GET /api/v1/changes/{bioc_version}?since=N&repo=` | The version's current publications whose revision is above `N` (default 0), in revision order, of one repository with `repo`: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns, the version's whatever the filter. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer or a `repo` that is not one of the five. |
+| `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
 | `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
@@ -85,7 +87,7 @@ first, so `PACKAGES` and `VIEWS` never name a file the Worker cannot resolve. Th
 by hand and never read back to decide anything.
 
 `index.json` is an object keyed by package name; each value is the package's current `RepoRow`
-(`src/store.ts`): `publication_id`, `package`, `version`, `origin`, `bioccheck`, `archs`,
+(`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
 `published_at`, `description`, `files`, `meta`, `git_url`, `git_branch`, `git_commit`,
 `git_commit_at`, `source` and `binaries` (each with `os`, `r_minor`, `arch`, `distro`,
 `filename`, `sha256`, `md5`, `size_bytes`). Fields may be added; none will be renamed.
@@ -94,7 +96,8 @@ by hand and never read back to decide anything.
 ([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)):
 `{bioc_version, repo, branch, gating_r, packages}`. `packages` is keyed by name and holds every
 package the repository publishes, has gated or has jobs for (one whose source build failed, so it
-has no tarball and is never gated, included):
+has no tarball and is never gated, included). A package is in one repository's file: its current
+publication's, else its latest gate decision's, else its jobs'. Each entry has `repo`,
 `published` (`{version, origin, published_at}` or null), `gate` (the latest decision,
 `{version, propagate, archs, reasons, decided_at}`, or null), `jobs` (the newest observation's
 verdict per config for this version: `config`, `version`, `r`, `check`, `time_s`, `job`, `commit`,
@@ -116,18 +119,40 @@ the one route that queries the database.
 Publishing over HTTP is not here yet. `publish()` in `src/store.ts` takes a per-package lock,
 re-checks the version rule against the current row, and supersedes it, all in one transaction.
 Two producers publishing the same package at once end with one current row, never a downgrade.
+A version has one current row per package whatever its repository: a new version supersedes the
+row in any repository, and the same bytes under another repository move the row.
+`src/contrib/Archive/` serves a package's superseded sources whichever repository they were in.
+
+### Repository classification
+
+`classify()` in `src/observe.ts` sets a publication's repository
+([#259](https://github.com/seandavi/bioc-infrastructure/issues/259)), and says which rule decided
+(`repo_by` in `/admin/observe`'s `published`):
+
+1. r-universe's `_bioc[0].repository`, when it is one of the five;
+2. else the top-level `biocViews` term: `Software` → `bioc` (it wins over the others),
+   `AnnotationData` → `data/annotation`, `ExperimentData` → `data/experiment`, `Workflow` →
+   `workflows`, when exactly one of these is there;
+3. else the package's current repository in that version;
+4. else `bioc`, as a fallback.
+
+A published version classified anew moves, as a top-up, and both repositories' files are
+rewritten. Migration `0009` left one current row per package where there were two, preferring the
+row that is not `bioc` (the old fallback), then the newest.
 
 ### Revisions
 
-Each repository (`3.24` + `bioc`) has a revision, in `repo_revisions`
-([ADR 0015](https://seandavi.github.io/bioc-infrastructure/adr/0015-the-registry-writes-bytes-a-publisher-writes-projections.html)).
-A `publish()` that changes something, and an `addBinaries()` that adds a binary or widens
-`archs`, take the next one in their own transaction and stamp the publication with it; a no-op or
-refused publish takes none. The increment holds the repository's row until commit, so changes
-commit in revision order and the numbers have no gaps: a reader that has seen revision N has
-seen everything up to N, and `GET /api/v1/changes/…?since=N` hands it the rest. Publications
-from before revisions existed are revision 1. Nothing withdraws a publication yet; when
-something does, the changes route will need to report it.
+Each Bioconductor version (`3.24`) has a revision, in `version_revisions`
+([ADR 0015](https://seandavi.github.io/bioc-infrastructure/adr/0015-the-registry-writes-bytes-a-publisher-writes-projections.html),
+amended by [#259](https://github.com/seandavi/bioc-infrastructure/issues/259)).
+A `publish()` that changes something, and an `addBinaries()` that adds a binary, widens `archs`
+or moves the row to another repository, take the next one in their own transaction and stamp the
+publication with it; a no-op or refused publish takes none. The increment holds the version's row
+until commit, so changes commit in revision order and the numbers have no gaps: a reader that has
+seen revision N has seen everything up to N, and `GET /api/v1/changes/…?since=N` hands it the
+rest. `repo=` filters the packages, not the revision. Publications from before revisions existed
+are revision 1. Nothing withdraws a publication yet; when something does, the changes route will
+need to report it, as it will a package that left the repository a reader filters by.
 
 ### packages.json
 
@@ -168,9 +193,9 @@ that row is reset to it, so it is planned and recorded again as the newest.
 
 `observe()` then reads the newest observation back from the bucket. Its records map to
 Bioconductor versions by branch (`RELEASE_3_24` is 3.24, `HEAD` is whatever the `bioc` universe
-builds) and to repositories by `_bioc[0].repository`. The first call on an observation records its
-jobs (below). Each call re-plans from the database, gates each version's records against its
-publications across every repository, publishes in dependency order, and tops up binaries a
+builds) and to repositories by `classify()` ([Repository classification](#repository-classification)).
+The first call on an observation records its jobs (below). Each call re-plans from the database,
+gates each version's records against its publications across every repository, publishes in dependency order, and tops up binaries a
 published version gained since. Source and binary bytes are copied from r-universe's store
 (`r2.ropensci.org/{sha256}`). Every step is safe to repeat, so the first backfill is a loop:
 
