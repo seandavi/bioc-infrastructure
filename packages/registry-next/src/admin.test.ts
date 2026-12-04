@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cron } from "./admin.ts";
+import { cron, errorCode } from "./admin.ts";
 import app from "./index.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -162,21 +162,83 @@ test("cron: a failed refresh stops neither versions.json nor observation", async
   assert.ok(o?.processed_at, "polled and observed despite the failed refresh");
 });
 
-test("cron: each step's outcome is in cron_state and GET /status", async () => {
-  const steps = await db.sql`select step, ok, detail from cron_state order by step`;
+test("cron: each step's outcome is in cron_state and the status.json GET /status serves", async () => {
+  const steps = await db.sql`select step, ok, code, counts from cron_state order by step`;
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
     ["capture", "observe/bioc", "observe/bioc-release", "poll/bioc", "poll/bioc-release", "refresh", "versions"]);
-  assert.equal(by.refresh.ok, false, "bioconductor.org was down");
-  assert.match(by.refresh.detail.error, /config\.yaml: HTTP 404/);
-  assert.equal(by["poll/bioc"].ok, false, "no bioc universe page in the fixtures");
-  assert.equal(by["poll/bioc-release"].ok, true);
-  assert.equal(by["poll/bioc-release"].detail.status, "archived");
-  assert.equal(by["observe/bioc-release"].detail.status, "processed");
-  assert.equal(typeof by["observe/bioc-release"].detail.published, "number");
-  assert.deepEqual([by.capture.ok, by.capture.detail.status], [false, "skipped"]);
+  assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
+  assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
+  assert.deepEqual([by["poll/bioc-release"].ok, by["poll/bioc-release"].code, by["poll/bioc-release"].counts], [true, null, { archived: 1 }]);
+  assert.deepEqual(Object.keys(by["observe/bioc-release"].counts), ["failed", "published", "remaining", "topped_up"]);
+  assert.deepEqual([by.capture.ok, by.capture.code, by.capture.counts], [false, "no_token", {}]);
+  const obj = store.objects.get("status.json");
+  assert.equal(obj?.httpMetadata.contentType, "application/json");
   const s = await body(await app.request("/status", {}, env));
-  assert.deepEqual(s.cron.map((c: any) => c.step), steps.map((c) => c.step));
+  assert.ok(s.generated_at);
+  assert.deepEqual(s.cron.map((c: any) => Object.keys(c)), steps.map(() => ["step", "at", "ok", "code", "counts"]));
+  assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), steps.map((c) => [c.step, c.ok, c.code, c.counts]));
+});
+
+// Runs the cron with console output silenced; with `fail`, any URL it matches throws `err`.
+async function quietCron(fail?: RegExp, err?: Error, e: typeof env = env, limit?: number) {
+  const f = globalThis.fetch, log = console.log, error = console.error;
+  if (fail) globalThis.fetch = (async (u: string, i?: RequestInit) => { if (fail.test(u)) throw err; return f(u, i); }) as typeof fetch;
+  console.log = console.error = () => {};
+  try { await cron(e, limit); } finally { globalThis.fetch = f; console.log = log; console.error = error; }
+}
+const status = async () => body(await app.request("/status", {}, env));
+const stepOf = (s: any, step: string) => s.cron.find((c: any) => c.step === step);
+
+test("cron: /status carries codes and counts, never an error's text", async () => {
+  const secret = new Error("connect to db-internal.corp.example:5432 via https://admin:hunter2@mirror.example/x?token=ghp_FAKE0123456789 failed");
+  const leaks = (text: string) => ["db-internal", "corp.example", "hunter2", "admin:", "mirror.example", "ghp_FAKE", "token="]
+    .filter((x) => text.includes(x));
+  // A step that throws: config.yaml, and both polls.
+  await db.sql`update bioc_versions set updated_at = now() - interval '2 days'`;
+  await quietCron(/config\.yaml|r-universe\.dev/, secret);
+  let s = await status();
+  assert.deepEqual([stepOf(s, "refresh").ok, stepOf(s, "refresh").code], [false, "error"]);
+  assert.deepEqual([stepOf(s, "poll/bioc-release").ok, stepOf(s, "poll/bioc-release").code], [false, "error"]);
+  assert.deepEqual(leaks(JSON.stringify(s)), []);
+  // Refresh's per-version "failed, previous names kept" and capture's stopped.error.
+  await db.sql`update bioc_versions set updated_at = now() - interval '2 days'`;
+  await db.sql`insert into capture_queue (universe, job, kind, expires_at) values ('bioc', 777, 'log', now() + interval '30 days')`;
+  await quietCron(/cloud\.r-project\.org|api\.github\.com/, secret, { ...env, GITHUB_TOKEN: "t" } as typeof env);
+  s = await status();
+  const refresh = stepOf(s, "refresh");
+  assert.deepEqual([refresh.ok, refresh.code, refresh.counts.failed_versions > 0], [false, "error", true]);
+  assert.equal(typeof refresh.counts.versions, "number");
+  assert.deepEqual([stepOf(s, "capture").ok, stepOf(s, "capture").code], [false, "error"]);
+  assert.deepEqual(Object.keys(stepOf(s, "capture").counts), ["done", "gone", "present"]);
+  assert.deepEqual(leaks(JSON.stringify(s)), []);
+  const rows = await db.sql`select row_to_json(c)::text as t from cron_state c`;
+  assert.deepEqual(leaks(rows.map((r) => r.t).join()), []);
+  await db.sql`delete from capture_queue where job = 777`;
+});
+
+test("errorCode: a fixed classification of an error", () => {
+  const pg = Object.assign(new Error("relation does not exist"), { name: "PostgresError", code: "42P01" });
+  const cases: [unknown, string][] = [
+    [new Error("https://x.example/a: HTTP 503"), "http_503"], [new Error("HTTP 429"), "rate_limited"],
+    [new Error("API rate limit exceeded for 10.0.0.1"), "rate_limited"], [pg, "database"],
+    [Object.assign(new Error("write CONNECT_TIMEOUT db:5432"), { code: "CONNECT_TIMEOUT" }), "database"],
+    [Object.assign(new Error("signal"), { name: "TimeoutError" }), "timeout"], [new Error("socket timed out"), "timeout"],
+    ["failed, previous names kept: https://x.example/PACKAGES: HTTP 500", "http_500"], [new Error("boom"), "error"],
+  ];
+  for (const [e, want] of cases) assert.equal(errorCode(e), want, String(e));
+});
+
+test("cron: observe is ok when the limit leaves work for the next tick, not ok when a package failed", async () => {
+  // A new package whose tarball is not in r-universe's store.
+  const recs = JSON.parse(pages[RU] as string).filter((p: any) => p.Package === "demo");
+  pages[RU] = JSON.stringify([...recs, { ...recs[0], Package: "demo2", _sha256: "e".repeat(64) }]);
+  await quietCron(undefined, undefined, env, 0);
+  let o = stepOf(await status(), "observe/bioc-release");
+  assert.deepEqual([o.ok, o.code, o.counts.failed, o.counts.remaining > 0], [true, null, 0, true], "partial by the limit");
+  await quietCron();
+  o = stepOf(await status(), "observe/bioc-release");
+  assert.deepEqual([o.ok, o.code, o.counts.failed], [false, "error", 1]);
 });
 
 test("cron: a failure to record a step's outcome does not stop the cron", async () => {

@@ -10,7 +10,7 @@ import { materialize, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
-import { REPOS, biocVersion, status } from "./store.ts";
+import { REPOS, biocVersion, status, statusSnapshot } from "./store.ts";
 
 const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
 
@@ -138,33 +138,45 @@ admin.get("/status", async (c) => c.json(await status(c.get("sql"))));
 
 export default admin;
 
-// ponytail: no Workflows. A 15-minute cron observing a bounded batch per tick covers steady
-// state (0 to 50 changed packages per observation) and a release roll's rebuild wave (~1,000
-// candidates in a day). 25 per universe is ~3 minutes of wall time at the measured 3.5 to 6.5 s a
-// package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
-// POST /admin/observe in a loop.
-// One cron step, run, logged and its outcome upserted into cron_state for GET /status: ok and a
-// summary, or not ok and the error. A failed step does not stop the next, and a failure to record
-// the outcome only logs.
-async function step<T>(
-  sql: Sql, name: string, run: () => Promise<T>,
-  judge: (r: T) => { ok: boolean; detail: unknown } = (r) => ({ ok: true, detail: r }),
-): Promise<void> {
-  let out: { ok: boolean; detail: unknown };
+// What /status publishes about a step's failure: a fixed classification, never the message, which
+// can name hosts, URLs or tokens. Messages go to the log only.
+export function errorCode(e: unknown): string {
+  const name = (e as { name?: string })?.name, code = (e as { code?: unknown })?.code;
+  if (name === "PostgresError" || (typeof code === "string" && /^(CONNECT|CONNECTION_)/.test(code))) return "database";
+  const m = e instanceof Error ? e.message : String(e);
+  const http = /\bHTTP (\d{3})\b/.exec(m);
+  if (http?.[1] === "429" || /rate.?limit/i.test(m)) return "rate_limited";
+  if (http) return `http_${http[1]}`;
+  if (name === "TimeoutError" || name === "AbortError" || /timed? ?out/i.test(m)) return "timeout";
+  return "error";
+}
+
+// A step's outcome as /status shows it: explicit counts, and a code when not ok.
+type Outcome = { ok: boolean; code: string | null; counts: Record<string, number> };
+const ok = (counts: Record<string, number> = {}): Outcome => ({ ok: true, code: null, counts });
+
+// One cron step, run, logged and its outcome upserted into cron_state for GET /status. A failed
+// step does not stop the next, and a failure to record the outcome only logs.
+async function step<T>(sql: Sql, name: string, run: () => Promise<T>, judge: (r: T) => Outcome): Promise<void> {
+  let out: Outcome;
   try {
     const r = await run();
     console.log(name, JSON.stringify(r));
     out = judge(r);
   } catch (e) {
-    // Public through /status, so bounded.
-    out = { ok: false, detail: { error: (e instanceof Error ? e.message : String(e)).slice(0, 500) } };
-    console.log(name, JSON.stringify(out.detail));
+    console.log(name, "error", e instanceof Error ? e.message : String(e));
+    out = { ok: false, code: errorCode(e), counts: {} };
   }
-  await sql`insert into cron_state (step, at, ok, detail) values (${name}, now(), ${out.ok}, ${sql.json(out.detail as never)})
-    on conflict (step) do update set at = excluded.at, ok = excluded.ok, detail = excluded.detail`
+  await sql`insert into cron_state (step, at, ok, code, counts) values (${name}, now(), ${out.ok}, ${out.code}, ${sql.json(out.counts)})
+    on conflict (step) do update set at = excluded.at, ok = excluded.ok, code = excluded.code, counts = excluded.counts`
     .catch((e: Error) => console.error("cron_state", name, e.message));
 }
 
+// ponytail: no Workflows. A 15-minute cron observing a bounded batch per tick covers steady
+// state (0 to 50 changed packages per observation) and a release roll's rebuild wave (~1,000
+// candidates in a day). 25 per universe is ~3 minutes of wall time at the measured 3.5 to 6.5 s a
+// package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
+// POST /admin/observe in a loop.
 export async function cron(base: Env, limit = 25): Promise<void> {
   const sql = connect(base);
   // Counted, so the drain is given what poll and observe left of the subrequest limit.
@@ -175,20 +187,38 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       from bioc_versions`;
     // Neither a failed refresh nor a failed write stops observation; versions.json is written
     // whenever it differs, so one that failed is retried on the next tick.
-    if (v.stale) await step(sql, "refresh", () => refresh(sql, { fetch: f }));
-    await step(sql, "versions", () => materializeVersions(env.BUCKET, sql), (w) => ({ ok: true, detail: { written: w.length } }));
+    if (v.stale) await step(sql, "refresh", () => refresh(sql, { fetch: f }), (r) => {
+      // A version whose names failed keeps its previous ones; the step is not ok.
+      const failed = Object.values(r.known).filter((k): k is string => typeof k === "string" && k.startsWith("failed"));
+      const counts = { versions: r.versions.length, failed_versions: failed.length };
+      return failed.length ? { ok: false, code: errorCode(failed[0]), counts } : ok(counts);
+    });
+    await step(sql, "versions", () => materializeVersions(env.BUCKET, sql), (w) => ok({ written: w.length }));
     for (const u of UNIVERSES) {
       // One universe failing must not stop the other, and a failed poll still observes what the
       // last one archived.
-      await step(sql, `poll/${u}`, () => poll(env, sql, u, f), ({ status, digest }) => ({ ok: true, detail: { status, digest } }));
-      await step(sql, `observe/${u}`, () => observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) }),
-        (r) => ({ ok: true, detail: { status: r.status, digest: r.digest, published: r.published?.length ?? 0,
-          topped_up: r.topped_up ?? 0, failed: r.failed?.length ?? 0, remaining: r.remaining ?? 0 } }));
+      await step(sql, `poll/${u}`, () => poll(env, sql, u, f), (r) => ok({ archived: r.status === "archived" ? 1 : 0 }));
+      // A package that failed is not ok; one left for the next tick by the limit is.
+      await step(sql, `observe/${u}`, () => observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) }), (r) => {
+        const counts = { published: r.published?.length ?? 0, topped_up: r.topped_up ?? 0,
+          failed: r.failed?.length ?? 0, remaining: r.remaining ?? 0 };
+        return r.failed?.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+      });
     }
     const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - m.used());
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
-    await step(sql, "capture", () => drain(base, sql, { budget }),
-      (r) => ({ ok: r.status === "drained" || r.status === "out_of_subrequests", detail: { budget, ...r } }));
+    await step(sql, "capture", () => drain(base, sql, { budget }), (r) => {
+      if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
+      const counts = { done: r.done, gone: r.gone, present: r.present };
+      return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
+    });
+    // /status serves this, so a request never runs the aggregates.
+    try {
+      await env.BUCKET.put("status.json", JSON.stringify(await statusSnapshot(sql)),
+        { httpMetadata: { contentType: "application/json" } });
+    } catch (e) {
+      console.error("status.json", e instanceof Error ? e.message : String(e));
+    }
   } finally {
     await sql.end({ timeout: 5 });
   }

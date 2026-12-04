@@ -1,25 +1,46 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import app from "./index.ts";
-import { publish, putCasObject, putPackageVersion, recordDecisions, setBiocVersions } from "./store.ts";
+import { publish, putCasObject, putPackageVersion, recordDecisions, setBiocVersions, statusSnapshot } from "./store.ts";
 import { testDb } from "./testdb.ts";
+import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
 after(() => db.close());
-const env = { HYPERDRIVE: { connectionString: db.url } };
-const get = () => app.request("/status", {}, env);
+// As the cron writes it: Dates as ISO strings.
+const snapshot = async () => {
+  const { generated_at, ...s } = JSON.parse(JSON.stringify(await statusSnapshot(db.sql)));
+  assert.ok(Date.now() - Date.parse(generated_at) < 60_000);
+  return s;
+};
 
-test("GET /status on an empty database", async () => {
-  const res = await get();
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get("access-control-allow-origin"), "*");
-  assert.equal(res.headers.get("cache-control"), "public, max-age=60");
-  assert.deepEqual(await res.json(), {
-    cron: [], capture: { queue: [], oldest_pending_expires_at: null, margin_days: null }, observations: [], coverage: [],
+test("GET /status serves the cron's snapshot without querying the database, 503 before there is one", async () => {
+  const store = testBucket();
+  // Nothing listens on port 1: any query would fail the request.
+  const env = { HYPERDRIVE: { connectionString: "postgres://nobody@127.0.0.1:1/none" }, BUCKET: store.bucket };
+  const none = await app.request("/status", {}, env);
+  assert.equal(none.status, 503);
+  assert.deepEqual(await none.json(), { error: "no status yet" });
+  const doc = JSON.stringify({ generated_at: "2026-12-04T12:00:00.000Z", cron: [] });
+  await store.bucket.put("status.json", doc, { httpMetadata: { contentType: "application/json" } });
+  for (let i = 0; i < 3; i++) {
+    const res = await app.request("/status", {}, env);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("content-type"), "application/json");
+    assert.equal(res.headers.get("access-control-allow-origin"), "*");
+    assert.equal(res.headers.get("cache-control"), "public, max-age=60");
+    assert.equal(await res.text(), doc);
+  }
+});
+
+test("the status snapshot of an empty database", async () => {
+  assert.deepEqual(await snapshot(), {
+    cron: [], capture: { queue: [], gone_total: 0, gone_last_7d: 0, oldest_pending_expires_at: null, margin_days: null },
+    observations: [], coverage: [],
   });
 });
 
-test("GET /status: cron steps, the capture queue, observations and coverage", async () => {
+test("the status snapshot: cron steps, the capture queue, observations and coverage", async () => {
   await setBiocVersions(db.sql,
     `release_version: "3.24"\ndevel_version: "3.25"\nr_ver_for_bioc_ver:\n  "3.23": "4.5"\n  "3.24": "4.6"\n  "3.25": "4.6"\n`);
   // Two current publications in 3.24 (bioc, data/experiment), one superseded, one in 3.23 (no role).
@@ -45,20 +66,24 @@ test("GET /status: cron steps, the capture queue, observations and coverage", as
     ('bioc', 1, 'check', 'pending', ${new Date(Date.now() + 30 * 864e5)}, null),
     ('bioc', 2, 'log', 'done', null, now()),
     ('bioc', 3, 'log', 'done', null, now() - interval '2 days'),
-    ('bioc', 4, 'log', 'gone', null, now())`;
+    ('bioc', 4, 'log', 'gone', null, now()),
+    ('bioc', 5, 'check', 'gone', null, now() - interval '3 days'),
+    ('bioc', 6, 'log', 'gone', null, now() - interval '8 days')`;
   await db.sql`insert into observations (universe, digest, obs_ts, r2_key, processed_at) values
     ('bioc', 'old', '2026-11-01T00:00:00Z', 'k', '2026-11-01T00:05:00Z'),
     ('bioc', 'new', '2026-11-02T00:00:00Z', 'k', null)`;
-  await db.sql`insert into cron_state values ('capture', now(), false, ${db.sql.json({ error: "HTTP 401" })})`;
+  await db.sql`insert into cron_state values ('capture', now(), false, 'http_401', ${db.sql.json({ done: 0, gone: 0, present: 0 })})`;
 
-  const s = await (await get()).json() as any;
-  assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.detail]), [["capture", false, { error: "HTTP 401" }]]);
+  const s = await snapshot();
+  assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), [["capture", false, "http_401", { done: 0, gone: 0, present: 0 }]]);
   assert.deepEqual(s.capture.queue, [
+    { kind: "check", status: "gone", count: 1, last_24h: 0 },
     { kind: "check", status: "pending", count: 1, last_24h: 0 },
     { kind: "log", status: "done", count: 2, last_24h: 1 },
-    { kind: "log", status: "gone", count: 1, last_24h: 1 },
+    { kind: "log", status: "gone", count: 2, last_24h: 1 },
     { kind: "log", status: "pending", count: 1, last_24h: 0 },
   ]);
+  assert.deepEqual([s.capture.gone_total, s.capture.gone_last_7d], [3, 2]);
   assert.equal(s.capture.oldest_pending_expires_at, soon.toISOString());
   assert.equal(s.capture.margin_days, 2.5);
   assert.deepEqual(s.observations, [{ universe: "bioc", obs_ts: "2026-11-02T00:00:00.000Z", processed_at: null }]);

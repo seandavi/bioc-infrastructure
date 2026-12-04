@@ -607,13 +607,15 @@ export async function status(sql: Db) {
   return { publications: [...publications], cas, observations: [...observations] };
 }
 
-// GET /status (#265): counts and timestamps only, one query per group.
-// ponytail: the capture group is one scan of capture_queue per call; if that table outgrows it,
+// GET /status (#265): counts and timestamps only, one query per group. The cron computes this
+// once per tick into status.json, so no request runs these aggregates.
+// ponytail: the capture group is one scan of capture_queue per tick; if that table outgrows it,
 // keep the counts in cron_state from the drain instead.
-export async function publicStatus(sql: Db) {
-  const cron = await sql`select step, at, ok, detail from cron_state order by step`;
+export async function statusSnapshot(sql: Db) {
+  const cron = await sql`select step, at, ok, code, counts from cron_state order by step`;
   const queue = await sql`select kind, status, count(*)::int as count,
       count(*) filter (where done_at > now() - interval '24 hours')::int as last_24h,
+      count(*) filter (where done_at > now() - interval '7 days')::int as last_7d,
       min(expires_at) filter (where status = 'pending') as oldest_expires_at
     from capture_queue group by 1, 2 order by 1, 2`;
   const observations = await sql`select distinct on (universe) universe, obs_ts, processed_at
@@ -634,10 +636,14 @@ export async function publicStatus(sql: Db) {
     from v order by v.role desc`;
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
+  const gone = queue.filter((q) => q.status === "gone");
   return {
+    generated_at: new Date(),
     cron: [...cron],
     capture: {
       queue: queue.map(({ kind, status, count, last_24h }) => ({ kind, status, count, last_24h })),
+      gone_total: gone.reduce((n, q) => n + q.count, 0),
+      gone_last_7d: gone.reduce((n, q) => n + q.last_7d, 0),
       oldest_pending_expires_at: oldest,
       margin_days: oldest ? Math.round((+oldest - Date.now()) / 864e4) / 10 : null,
     },

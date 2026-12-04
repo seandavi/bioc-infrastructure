@@ -249,12 +249,14 @@ create index gate_decisions_version on gate_decisions (bioc_version, package, ve
     id: "0010_cron_state",
     sql: `
 -- Each cron step's last outcome (refresh, versions, poll/{universe}, observe/{universe}, capture),
--- upserted every time the step runs, for GET /status (#265).
+-- upserted every time the step runs, for GET /status (#265). Public, so a classification and
+-- counts only, never an error message.
 create table cron_state (
   step   text primary key,
   at     timestamptz not null,
   ok     boolean not null,
-  detail jsonb not null
+  code   text,
+  counts jsonb not null
 );
 `,
   },

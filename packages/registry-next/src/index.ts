@@ -12,7 +12,7 @@ import { UNIVERSES } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson } from "./metadata.ts";
 import repo from "./repo.ts";
 import {
-  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, publicStatus, published, repoRows,
+  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, published, repoRows,
 } from "./store.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
@@ -305,19 +305,26 @@ app.openapi(createRoute({
 
 // ---------- GET /status ----------
 
-// Is the registry healthy, and is the build record keeping up (#265). Public: counts and
-// timestamps only. A contract, documented in README.md ("GET /status"); packages/health reads it.
+// Is the registry healthy, and is the build record keeping up (#265). Public: counts, timestamps and
+// fixed error codes only. The cron writes the snapshot to status.json once per tick, so a request
+// never queries the database. A contract, documented in README.md ("GET /status"); packages/health
+// reads it.
 const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
+  generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
     step: z.string().openapi({ description: "refresh, versions, poll/{universe}, observe/{universe} or capture" }),
-    at: TS, ok: z.boolean(), detail: z.object({}).passthrough().openapi({ description: "the step's summary, or {error}" }),
+    at: TS, ok: z.boolean(),
+    code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
+    counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
   })),
   capture: z.object({
     queue: z.array(z.object({
       kind: z.enum(["log", "check"]), status: z.enum(["pending", "done", "gone"]), count: z.number(),
       last_24h: z.number().openapi({ description: "settled (done_at) in the last 24 hours" }),
     })),
+    gone_total: z.number().openapi({ description: "captures that expired upstream uncaptured" }),
+    gone_last_7d: z.number().openapi({ description: "of those, settled gone in the last 7 days" }),
     oldest_pending_expires_at: TS.nullable(),
     margin_days: z.number().nullable().openapi({ description: "days until the oldest pending capture expires upstream" }),
   }),
@@ -332,12 +339,13 @@ const Status = z.object({
 
 app.openapi(createRoute({
   method: "get", path: "/status",
-  summary: "The cron's last run per step, the capture queue, observation lag and coverage. A minute of cache.",
-  responses: { 200: json(Status, "Counts and timestamps") },
+  summary: "The cron's last run per step, the capture queue, observation lag and coverage, as of the last tick. A minute of cache.",
+  responses: { 200: json(Status, "Counts and timestamps"), 503: json(Err, "No snapshot yet: the cron has not run") },
 }), async (c) => {
-  // The rows carry Dates, which c.json() serializes as the schema's strings.
-  const doc = await publicStatus(c.get("sql")) as unknown as z.infer<typeof Status>;
-  return c.json(doc, 200, { "cache-control": "public, max-age=60" });
+  const obj = await c.env.BUCKET.get("status.json");
+  if (!obj) return c.json({ error: "no status yet" }, 503);
+  // Streamed as stored: the cron wrote it from this schema's shape.
+  return c.body(obj.body, 200, { "content-type": "application/json", "cache-control": "public, max-age=60" }) as never;
 });
 
 // The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe and capture.
