@@ -33,6 +33,10 @@ log_globs = ["/data/davsean/bioc-ops/bioc-infrastructure/packages/edge/sync-*.lo
 [published_stats]
 url = "https://bioconductor.org/packages/stats/bioc/bioc_{year}_stats.tab"
 
+# bioc-registry-next's public status (its README, "GET /status").
+[registry_next]
+url = "https://bioc-registry-next.seandavi.workers.dev/status"
+
 [[endpoints]]
 name = "homepage"
 url = "https://bioconductor.org/"
@@ -112,3 +116,7 @@ disk_free_fail_pct = 5
 log_files_warn = 2000           # sync.sh keeps 14 days, about 1,050 files at steady state
 log_bytes_warn = 2147483648
 endpoint_slow_ms = 5000
+registry_cron_stale_minutes = 45    # the cron runs every 15 minutes
+capture_margin_warn_days = 14       # days before the oldest pending capture expires upstream
+capture_margin_fail_days = 3
+observation_lag_warn_hours = 2      # the newest observation unprocessed this long

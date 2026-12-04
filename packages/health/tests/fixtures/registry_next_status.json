@@ -1,0 +1,29 @@
+{
+  "cron": [
+    {"step": "capture", "at": "2026-12-04T11:50:00.000Z", "ok": true,
+     "detail": {"budget": 9100, "status": "drained", "done": 50, "gone": 0, "present": 0}},
+    {"step": "observe/bioc", "at": "2026-12-04T11:48:00.000Z", "ok": true,
+     "detail": {"status": "processed", "digest": "d1", "published": 3, "topped_up": 0, "failed": 0, "remaining": 0}},
+    {"step": "poll/bioc", "at": "2026-12-04T11:47:00.000Z", "ok": true, "detail": {"status": "archived", "digest": "d1"}}
+  ],
+  "capture": {
+    "queue": [
+      {"kind": "check", "status": "pending", "count": 40, "last_24h": 0},
+      {"kind": "log", "status": "done", "count": 9000, "last_24h": 4800},
+      {"kind": "log", "status": "gone", "count": 12, "last_24h": 0},
+      {"kind": "log", "status": "pending", "count": 120, "last_24h": 0}
+    ],
+    "oldest_pending_expires_at": "2027-01-13T12:00:00.000Z",
+    "margin_days": 40
+  },
+  "observations": [
+    {"universe": "bioc", "obs_ts": "2026-12-04T11:47:00.000Z", "processed_at": "2026-12-04T11:48:00.000Z"},
+    {"universe": "bioc-release", "obs_ts": "2026-12-04T11:47:00.000Z", "processed_at": null}
+  ],
+  "coverage": [
+    {"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300, "data/experiment": 430},
+     "blocked": 12, "blocked_by_rule": {"families": 9, "deps": 4}},
+    {"role": "devel", "bioc_version": "3.25", "publications": {"bioc": 2350}, "blocked": 30,
+     "blocked_by_rule": {"build-status": 30}}
+  ]
+}

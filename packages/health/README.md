@@ -1,7 +1,7 @@
 # bioc-health
 
 On-demand, read-only health check of the bioc-* stack: bioc-edge (sync, R2, Worker),
-bioc-traffic (Logpush → hourly Parquet → rollups and download stats), bioc-registry,
+bioc-traffic (Logpush → hourly Parquet → rollups and download stats), bioc-registry, bioc-registry-next,
 the site builder (seandavi/bioconductor.org, branch `astro`) and the seandavi/bioc-* repos. The collector gathers every signal into `bundle.json` and
 `report.md`; the `bioc-health` agent skill (`.agents/skills/bioc-health/`) runs it
 and turns the report into a triaged assessment. Nothing is posted, filed or restarted.
@@ -40,6 +40,7 @@ broke), fail, warn, info, ok.
 | `access_logs` | Hourly Parquet freshness and gaps; per-hour volume against the median of the same hour on earlier days; 24 h 5xx share, hit ratio, 404 share and p95 latency against that baseline, with top 5xx/404 paths; rollup and download-stats freshness. Aggregates and paths only, never per-client columns. |
 | `host` | Free space on `disk_paths`; accumulated sync logs. |
 | `endpoints` | The bioc-edge `health.yml` probes of bioconductor.org, plus BiocManager's `config.yaml`, `BiocInstaller.dcf` and the bioc-registry release `PACKAGES`: status, body check, latency. The live `bioc_<year>_stats.tab`: this month's downloads against last month's, pro-rated to the complete days so far (#114). |
+| `registry_next` | bioc-registry-next's public `GET /status` (`[registry_next] url`; its shape is documented in that package's README). Fail when no cron step ran in `registry_cron_stale_minutes`; warn per step not ok, with its error; the oldest pending capture's days before it expires upstream (warn under `capture_margin_warn_days`, fail under `capture_margin_fail_days`); warn when captures went `gone` in the last 24 h; warn when a universe's newest observation has waited unprocessed past `observation_lag_warn_hours`. Info: publications and blocked packages by failing rule for release and devel. An unreachable `/status` is a fail. (#265) |
 
 Cross-references (`bioc_health/crossref.py`) compare `<unit> is failing` issues filed by
 `bioc-notify@` in `failure_issue_repo` with live unit state: an issue whose unit has
