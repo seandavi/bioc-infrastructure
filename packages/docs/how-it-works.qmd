@@ -71,22 +71,30 @@ minute. Pinning `build` to an older sha is the rollback.
 ### Request order
 
 The Worker handles a request in this order (`packages/edge/worker/src/index.ts` on `main`,
-checked 2026-12-01):
+checked 2026-12-04):
 
 1. Anything other than `GET` or `HEAD` gets `405`.
-2. `/packages/stats/...`: the `.tab` files, the HTML pages and `static/barchart.js` are read
+2. Linux binaries ([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)):
+   `/packages/<v>/<repo>/bin/linux/...`, for the versions listed in `worker/src/linux-binaries.json`
+   (3.25), is proxied to registry-next with its status, body and caching and range headers.
+   `/packages/<v>/container-binaries/<name>/src/contrib/...` is proxied the same way when that
+   file has an alias row for the name (`bioconductor_docker_devel-amd64` and `-arm64` for 3.25),
+   rewritten to `bioc/bin/linux/<distro>-<arch>/<R minor>/src/contrib/...`. Other versions and
+   names go on to the redirect table below, which sends `container-binaries` to GCS. Not cached
+   by the Worker.
+3. `/packages/stats/...`: the `.tab` files, the HTML pages and `static/barchart.js` are read
    from R2, where [bioc-traffic](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/traffic) uploads them daily.
    A key missing from R2 is a 404 ([download stats](download-stats.qmd)).
-3. On `bioc-dev.cancerdatasci.org` only, `/_pr/<n>/...` serves that PR's preview and
+4. On `bioc-dev.cancerdatasci.org` only, `/_pr/<n>/...` serves that PR's preview and
    `/_latest/...` serves the latest build; other hosts answer both with a `404`.
    Paths the preview lacks fall back to production. Neither is cached, and links in the HTML
    are rewritten to stay under the prefix.
-4. The redirect table (`redirects.json`, generated from master's `.htaccess` of 2026-07-30)
+5. The redirect table (`redirects.json`, generated from master's `.htaccess` of 2026-07-30)
    answers with one `301`.
-5. Book short URLs (`/books/<name>`) get a `302` to the release or devel book.
-6. Edge cache lookup (see [Caching](#caching)).
-7. R2: build keys, then mirror keys, with symlinks resolved through the symlink map.
-8. On a miss: a generated directory listing for a few prefixes, or a `302` for a package
+6. Book short URLs (`/books/<name>`) get a `302` to the release or devel book.
+7. Edge cache lookup (see [Caching](#caching)).
+8. R2: build keys, then mirror keys, with symlinks resolved through the symlink map.
+9. On a miss: a generated directory listing for a few prefixes, or a `302` for a package
    short URL (`/packages/<name>`), or a `404` whose body is the site's 404 page
    (`help/404/index.html`, since 2026-09-29).
 

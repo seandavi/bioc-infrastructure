@@ -3,6 +3,10 @@
   "name": "bioc-site",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-27",
+  // The Linux binaries come from registry-next on *.workers.dev (ADR 0018).
+  // Without this flag a fetch from one Worker to another on the same account's
+  // workers.dev subdomain answers 404.
+  "compatibility_flags": ["global_fetch_strictly_public"],
   "observability": { "enabled": true },
 
   // Trace events -- and with them the access record this Worker console.logs --

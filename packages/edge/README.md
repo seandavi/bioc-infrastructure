@@ -105,6 +105,16 @@ which it writes from `config.yaml` (`withLiveVersions()` in `worker/src/keys.ts`
 package aliases flip with `site/latest`, together with the build's package pages, not when
 master's symlinks do. The `checkResults/` and `books/` aliases still come from master.
 
+## Linux binaries come from the registry
+
+For the versions in `worker/src/linux-binaries.json` (3.25), `/packages/<v>/<repo>/bin/linux/`
+is not in R2: the Worker proxies it to registry-next, which owns those files
+([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)).
+BiocManager's container repository, `/packages/<v>/container-binaries/<name>/src/contrib/`, is
+an alias row in the same file, rewritten to `bioc/bin/linux/<distro>-<arch>/<R minor>/`. Both
+run before the redirect table, so 3.24 and earlier, and names without a row, keep their GCS
+redirect. Adding a version or an image name is an edit to that file and a deploy.
+
 ## The API
 
 `/api/v1/manifest/` — a published file list, so anyone can mirror with **no credentials**.
