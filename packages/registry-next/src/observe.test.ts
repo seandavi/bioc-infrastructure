@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DB_SOCKETS, connect } from "./db.ts";
-import { COPIES, branchVersion, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
+import { COPIES, branchVersion, classify, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
 import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
 import { biocVersions, knownExternal, setBiocVersions } from "./store.ts";
@@ -118,22 +118,44 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
   // Only versions the version rule let in are recorded: steady and broken sit at their published
   // version (broken failing another rule too); failing is a new version that fails.
   assert.deepEqual(plan.decisions.map((d) => [d.package, d.propagate]), [["new", true], ["failing", false]]);
-  assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "bioc", package: "late", publication_id: 7, archs: ["linux", "win"], widened: true,
+  assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "bioc", package: "late", publication_id: 7, archs: ["linux", "win"], widened: true, moved: false,
     binaries: [{ os: "win", r_minor: "4.6", arch: "", distro: "", filename: "late_1.0.zip", sha256: "4".repeat(64) }] }]);
 });
 
-test("planWave: the version rule compares with the candidate's own repository, deps with all of them", () => {
+test("planWave: one current row per package, whatever its repository, for the version rule and deps", () => {
   const [plan] = planWave([
-    r("moved", "1.0", { repository: "books" }),       // was in bioc: a first publication in books
-    r("twice", "1.5", { repository: "books" }),       // bioc has 2.0, books 1.0
-    r("needs", "1.0", { imports: ["twice"] }),        // twice is published, in some repository
-  ], VERSIONS, { "3.24": [
-    pub("bioc", "moved", "1.0"), pub("bioc", "twice", "2.0"), pub("books", "twice", "1.0"),
-  ] }, {});
-  assert.deepEqual(plan.approved.map((c) => [c.repo, c.package]), [["books", "moved"], ["books", "twice"], ["bioc", "needs"]]);
-  const [rev] = planWave([r("twice", "1.5", { repository: "books" })], VERSIONS,
-    { "3.24": [pub("books", "twice", "2.0"), pub("bioc", "twice", "1.0")] }, {});
-  assert.deepEqual(rev.approved, [], "1.5 is not > books' 2.0, whatever bioc holds");
+    r("moved", "1.1", { repository: "books" }),      // was in bioc: supersedes that row
+    r("stale", "0.9", { repository: "books" }),      // bioc has 1.0: not newer, wherever it goes
+    r("needs", "1.0", { imports: ["moved"] }),
+  ], VERSIONS, { "3.24": [pub("bioc", "moved", "1.0"), pub("bioc", "stale", "1.0")] }, {});
+  assert.deepEqual(plan.approved.map((c) => [c.repo, c.package]), [["books", "moved"], ["bioc", "needs"]]);
+});
+
+test("planWave: a published version classified anew moves, as a top-up", () => {
+  const [plan] = planWave([
+    r("exp", "1.0", { biocViews: "ExperimentData, Homo_sapiens" }),   // published under the bioc fallback
+    r("kept", "1.0", { biocViews: "AnnotationData, ExperimentData" }), // ambiguous: stays where it was
+  ], VERSIONS, { "3.24": [pub("bioc", "exp", "1.0", { publication_id: 3 }), pub("data/annotation", "kept", "1.0")] }, {});
+  assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "data/experiment", package: "exp", publication_id: 3,
+    binaries: [], archs: ["linux"], widened: false, moved: true }]);
+});
+
+test("classify: r-universe, then the top-level biocViews term, then the previous repository, then bioc", () => {
+  const c = (o: Partial<ObsRecord>, previous?: string) => classify({ Package: "p", ...o }, previous);
+  assert.deepEqual(c({ _bioc: [{ repository: "books" }], biocViews: "Software" }), { repo: "books", by: "r-universe" });
+  assert.deepEqual(c({ _bioc: [{ repository: "cran" }], biocViews: "Workflow" }), { repo: "workflows", by: "biocViews" },
+    "a repository r-universe names that is not one of ours is no answer");
+  assert.deepEqual(c({ biocViews: "AnnotationData,\n  Homo_sapiens" }, "bioc"), { repo: "data/annotation", by: "biocViews" });
+  assert.deepEqual(c({ biocViews: "ExperimentData Cancer" }), { repo: "data/experiment", by: "biocViews" });
+  assert.deepEqual(c({ biocViews: "Workflow, GeneExpression" }), { repo: "workflows", by: "biocViews" });
+  assert.deepEqual(c({ biocViews: "Software, Microarray" }), { repo: "bioc", by: "biocViews" });
+  assert.deepEqual(c({ biocViews: "Workflow, Software" }, "workflows"), { repo: "bioc", by: "biocViews" }, "Software wins");
+  assert.deepEqual(c({ biocViews: "ExperimentData, Software" }), { repo: "bioc", by: "biocViews" });
+  assert.deepEqual(c({ biocViews: "AnnotationData, ExperimentData" }, "data/experiment"), { repo: "data/experiment", by: "previous" });
+  assert.deepEqual(c({ biocViews: "AnnotationData, ExperimentData" }), { repo: "bioc", by: "fallback" });
+  assert.deepEqual(c({ biocViews: "Homo_sapiens" }, "data/annotation"), { repo: "data/annotation", by: "previous" });
+  assert.deepEqual(c({}), { repo: "bioc", by: "fallback" });
+  assert.deepEqual(c({ biocViews: "SoftwareX, Softwares" }), { repo: "bioc", by: "fallback" }, "terms match whole");
 });
 
 test("planWave: a bad commit time is no time, not an error", () => {
@@ -311,6 +333,22 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
     [["Ax", "{linux,win}", "x86_64", (await db.sql`select sha256 from published_artifacts where filename = 'Ax_1.0.zip'`)[0].sha256],
      ["Bx", "{linux,win}", "x86_64", winB]]);
   assert.notEqual(bins[0][3], winA);
+});
+
+test("observe: a new version in another repository supersedes, a reclassified version moves, both repositories rewritten", async () => {
+  const [{ src_sha256: bx }] = await db.sql`select src_sha256 from publications
+    where bioc_version = '3.24' and package = 'Bx' and superseded_at is null`;
+  await observed("bioc-release", [
+    await source("bioc-release", "Ax", "1.1", { repository: "data/experiment" }),
+    { ...r("Bx", "1.0", { imports: ["Ax"], biocViews: "Workflow, GeneExpression" }), _sha256: bx },
+  ]);
+  const res = await observe(env, sql, "bioc-release", { limit: 10, fetch: noNetwork });
+  assert.deepEqual(res.published?.map((p) => [p.package, p.repo, p.repo_by]), [["Ax", "data/experiment", "r-universe"]]);
+  assert.equal(res.topped_up, 1);
+  assert.deepEqual(res.touched?.map((t) => t.join("/")).sort(), ["3.24/bioc", "3.24/data/experiment", "3.24/workflows"]);
+  assert.deepEqual((await current("3.24")).filter((x) => /\/(Ax|Bx)@/.test(x)), ["data/experiment/Ax@1.1", "workflows/Bx@1.0"]);
+  const [{ repo }] = await db.sql`select repo from jobs where universe = 'bioc-release' and package = 'Bx' limit 1`;
+  assert.equal(repo, "workflows", "jobs carry the same classification");
 });
 
 test("database sockets and concurrent copies leave a write its connection", () => {

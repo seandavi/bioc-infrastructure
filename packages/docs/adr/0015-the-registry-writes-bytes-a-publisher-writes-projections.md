@@ -4,6 +4,9 @@
 - **Date:** 2026-12-03
 - **Revisits:** the "derived files are emitted when database state changes" line of the registry v2
   design ([#213](https://github.com/seandavi/bioc-infrastructure/issues/213))
+- **Amended:** 2026-12-03 ([#259](https://github.com/seandavi/bioc-infrastructure/issues/259)): the
+  revision is per Bioconductor version, not per `(bioc_version, repo)`, because a publication's
+  repository is an attribute of it, not part of its identity
 
 ## Context
 
@@ -33,8 +36,11 @@ Split writes by whether they can change.
 - **A publisher writes every mutable projection** of the database to the public bucket: the repository
   indexes, `packages.json`, `tree.json` and the package landing pages. It purges the edge cache for
   what it changed.
-- **Publication is revisioned.** Each `(bioc_version, repo)` carries an integer revision. `publish()`
-  increments it in the same transaction that changes the publication, and stamps the row with it.
+- **Publication is revisioned.** Each Bioconductor version carries an integer revision (amended by
+  [#259](https://github.com/seandavi/bioc-infrastructure/issues/259); first written as one per
+  `(bioc_version, repo)`). `publish()` increments it in the same transaction that changes the
+  publication, and stamps the row with it. A repository is a filter on what changed, not a
+  sequence of its own.
   The publisher asks the registry for "everything changed since revision N", renders those packages
   and the pages that depend on them, writes them, and records the revision it wrote through. A
   change that lands mid-run leaves the numbers unequal, so the next run picks it up.

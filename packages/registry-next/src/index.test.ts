@@ -39,15 +39,16 @@ test("an unset maintenance key closes the admin routes", async () => {
   assert.equal(res.status, 403);
 });
 
-test("one current publication per package and repository", async () => {
+test("one current publication per package, whatever its repository", async () => {
   const sha = "a".repeat(64);
   await db.sql`insert into cas_objects (sha256, size_bytes) values (${sha}, 1)`;
   await db.sql`insert into package_versions (src_sha256, package, version, description)
     values (${sha}, 'limma', '4.0.0', '{}')`;
-  const pub = () => db.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, revision)
-    values ('3.24', 'bioc', 'limma', '4.0.0', ${sha}, 'r-universe', 1)`;
-  await pub();
-  await assert.rejects(pub(), /publications_current/);
+  const pub = (repo: string) => db.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, revision)
+    values ('3.24', ${repo}, 'limma', '4.0.0', ${sha}, 'r-universe', 1)`;
+  await pub("bioc");
+  await assert.rejects(pub("bioc"), /publications_current/);
+  await assert.rejects(pub("workflows"), /publications_current/);
 });
 
 // Response bodies are JSON whose shape the assertions check.
@@ -80,6 +81,22 @@ test("POST /gate: 400 for a malformed body, and for an unknown version without g
   assert.match((await body(unknown)).error, /unknown bioc_version 3.99/);
   const given = await gateReq({ bioc_version: "3.99", repo: "bioc", candidates: c, config: { gating_r: "4.6" } });
   assert.equal((await body(given)).decisions.a.propagate, true);
+});
+
+test("POST /gate decides against every repository of the version, not only the one named", async () => {
+  // In 3.25, so the 3.24 revision the changes test counts is untouched.
+  const sha = "f".repeat(64);
+  await putCasObject(db.sql, { sha256: sha, size_bytes: 1 });
+  await putPackageVersion(db.sql, { src_sha256: sha, package: "MovePkg", version: "2.0.0",
+    description: { Package: "MovePkg", Version: "2.0.0", License: "MIT" } });
+  await publish(db.sql, { bioc_version: "3.25", repo: "bioc", src_sha256: sha, origin: "r-universe", archs: ["linux"] });
+  const out = await body(await gateReq({ bioc_version: "3.25", repo: "data/experiment", candidates: [
+    { package: "MovePkg", version: "1.0.0", jobs: LINUX_OK },
+    { package: "UsesMove", version: "1.0.0", jobs: LINUX_OK, desc: { Imports: "MovePkg (>= 2.0.0)" } },
+  ] }));
+  assert.equal(out.decisions.MovePkg.propagate, false);
+  assert.match(out.decisions.MovePkg.reasons.find((r: { rule: string }) => r.rule === "version-gate").detail, /1.0.0 is not > 2.0.0/);
+  assert.equal(out.decisions.UsesMove.propagate, true, "a dependency in another repository is published");
 });
 
 test("POST /gate takes null where the current registry does, and refuses a name twice or not a package name", async () => {
@@ -117,14 +134,17 @@ test("errors are {error} JSON with CORS; a 500 says nothing of its cause", async
 });
 
 test("GET /api/v1/packages resolves release, and 404s what was never published", async () => {
-  const res = await app.request("/api/v1/packages/release/bioc/S4Vectors", {}, env);
+  const res = await app.request("/api/v1/packages/release/S4Vectors", {}, env);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   const doc = await body(res);
   assert.equal(doc.bioc_version, "3.24");
+  assert.equal(doc.repo, "bioc");
+  assert.equal(doc.current.repo, "bioc");
   assert.equal(doc.current.source.md5, "c".repeat(32));
-  assert.equal((await app.request("/api/v1/packages/3.24/data/annotation/S4Vectors", {}, env)).status, 404);
-  assert.equal((await app.request("/api/v1/packages/oldrel/bioc/S4Vectors", {}, env)).status, 400);
+  assert.equal((await app.request("/api/v1/packages/3.25/S4Vectors", {}, env)).status, 404);
+  assert.equal((await app.request("/api/v1/packages/3.24/bioc/S4Vectors", {}, env)).status, 404, "the repository is not in the path");
+  assert.equal((await app.request("/api/v1/packages/oldrel/S4Vectors", {}, env)).status, 400);
 });
 
 test("GET /api/v1/cas/{sha256}", async () => {
@@ -137,22 +157,10 @@ test("GET /openapi.json is generated from the routes", async () => {
   const doc = await body(await app.request("/openapi.json", {}, env));
   assert.deepEqual(Object.keys(doc.paths).sort(), [
     "/api/v1/cas/{sha256}",
-    "/api/v1/changes/{bioc_version}/bioc",
-    "/api/v1/changes/{bioc_version}/books",
-    "/api/v1/changes/{bioc_version}/data/annotation",
-    "/api/v1/changes/{bioc_version}/data/experiment",
-    "/api/v1/changes/{bioc_version}/workflows",
+    "/api/v1/changes/{bioc_version}",
     "/api/v1/jobs/{job}",
-    "/api/v1/metadata/{bioc_version}/bioc/packages.json",
-    "/api/v1/metadata/{bioc_version}/books/packages.json",
-    "/api/v1/metadata/{bioc_version}/data/annotation/packages.json",
-    "/api/v1/metadata/{bioc_version}/data/experiment/packages.json",
-    "/api/v1/metadata/{bioc_version}/workflows/packages.json",
-    "/api/v1/packages/{bioc_version}/bioc/{package}",
-    "/api/v1/packages/{bioc_version}/books/{package}",
-    "/api/v1/packages/{bioc_version}/data/annotation/{package}",
-    "/api/v1/packages/{bioc_version}/data/experiment/{package}",
-    "/api/v1/packages/{bioc_version}/workflows/{package}",
+    "/api/v1/metadata/{bioc_version}/packages.json",
+    "/api/v1/packages/{bioc_version}/{package}",
     "/builds/{job}",
     "/checks/{job}",
     "/gate",
@@ -165,7 +173,7 @@ test("GET /openapi.json is generated from the routes", async () => {
   assert.deepEqual(rec.properties.dependsOnMe, { type: "array", items: { type: "string" } });
   assert.deepEqual(rec.properties.hasNEWS, { type: "boolean" });
   assert.deepEqual(rec.properties.Title, { type: "string" });
-  assert.deepEqual(doc.paths["/api/v1/metadata/{bioc_version}/bioc/packages.json"].get.responses["200"]
+  assert.deepEqual(doc.paths["/api/v1/metadata/{bioc_version}/packages.json"].get.responses["200"]
     .content["application/json"].schema, { type: "object", additionalProperties: { $ref: "#/components/schemas/PackageRecord" } });
 });
 
@@ -247,16 +255,17 @@ test("checks.json: every published or gated package, its gate, its newest verdic
 
 test("GET /api/v1/packages answers for a package gated or built but never published, with why", async () => {
   // BiocSet is only gated and Broken only built, by the checks.json test's fixtures.
-  const gated = await body(await app.request("/api/v1/packages/3.24/bioc/BiocSet", {}, env));
+  const gated = await body(await app.request("/api/v1/packages/3.24/BiocSet", {}, env));
   assert.equal(gated.current, null);
   assert.deepEqual(gated.history, []);
   assert.equal(gated.checks.package, "BiocSet");
+  assert.equal(gated.repo, "bioc", "from its gate decision");
   assert.ok(gated.checks.gate);
-  const built = await body(await app.request("/api/v1/packages/3.24/bioc/Broken", {}, env));
+  const built = await body(await app.request("/api/v1/packages/3.24/Broken", {}, env));
   assert.deepEqual(built.checks.jobs.map((j: { check: string }) => j.check), ["ERROR"]);
-  const s4 = await body(await app.request("/api/v1/packages/3.24/bioc/S4Vectors", {}, env));
+  const s4 = await body(await app.request("/api/v1/packages/3.24/S4Vectors", {}, env));
   assert.equal(s4.checks.published.version, "0.50.1");
-  assert.equal((await app.request("/api/v1/packages/3.24/bioc/NeverSeen", {}, env)).status, 404);
+  assert.equal((await app.request("/api/v1/packages/3.24/NeverSeen", {}, env)).status, 404);
 });
 
 test("GET /api/v1/jobs/{job}: the job, its branch, its siblings, the last passing job and its captures", async () => {
@@ -275,41 +284,50 @@ test("GET /api/v1/jobs/{job}: the job, its branch, its siblings, the last passin
 });
 
 test("a branch name is accepted wherever a version is", async () => {
-  const res = await app.request("/api/v1/packages/RELEASE_3_24/bioc/S4Vectors", {}, env);
+  const res = await app.request("/api/v1/packages/RELEASE_3_24/S4Vectors", {}, env);
   assert.equal(res.status, 200);
   assert.equal((await body(res)).bioc_version, "3.24");
 });
 
 test("GET /api/v1/changes: resolves versions, resumes from a revision, 400s a bad since", async () => {
   // The fixtures publish S4Vectors, then the first test inserts limma by hand at revision 1.
-  const all = await body(await app.request("/api/v1/changes/release/bioc?since=0", {}, env));
+  const all = await body(await app.request("/api/v1/changes/release?since=0", {}, env));
   assert.equal(all.revision, 1);
   assert.equal(all.since, 0);
   assert.deepEqual(all.packages.map((p: { package: string }) => p.package).sort(), ["S4Vectors", "limma"]);
   assert.deepEqual(all.packages.find((p: { package: string }) => p.package === "S4Vectors"),
-    { package: "S4Vectors", version: "0.50.1", revision: 1 });
-  const res = await app.request("/api/v1/changes/RELEASE_3_24/bioc?since=1", {}, env);
+    { package: "S4Vectors", repo: "bioc", version: "0.50.1", revision: 1 });
+  const res = await app.request("/api/v1/changes/RELEASE_3_24?since=1", {}, env);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   assert.deepEqual(await body(res), { revision: 1, since: 1, packages: [] });
-  assert.deepEqual((await body(await app.request("/api/v1/changes/3.24/bioc", {}, env))).packages.length, 2, "since defaults to 0");
-  assert.deepEqual(await body(await app.request("/api/v1/changes/3.24/data/experiment?since=0", {}, env)),
-    { revision: 0, since: 0, packages: [] });
-  for (const since of ["-1", "1.5", "x", ""]) {
-    const bad = await app.request(`/api/v1/changes/3.24/bioc?since=${since}`, {}, env);
-    assert.equal(bad.status, 400, since);
+  assert.deepEqual((await body(await app.request("/api/v1/changes/3.24", {}, env))).packages.length, 2, "since defaults to 0");
+  for (const q of ["since=-1", "since=1.5", "since=x", "since="]) {
+    const bad = await app.request(`/api/v1/changes/3.24?${q}`, {}, env);
+    assert.equal(bad.status, 400, q);
     assert.ok((await body(bad)).error);
   }
-  assert.equal((await app.request("/api/v1/changes/oldrel/bioc", {}, env)).status, 400);
+  assert.equal((await app.request("/api/v1/changes/oldrel", {}, env)).status, 400);
+  assert.equal((await app.request("/api/v1/changes/3.24/bioc", {}, env)).status, 404, "the repository is not in the path");
 });
 
-test("GET /api/v1/metadata/{bioc_version}/{repo}/packages.json renders the current publications", async () => {
+test("GET /api/v1/changes: a move is a change, with the new repository and a new revision", async () => {
+  // MovePkg 2.0.0 is in 3.25's bioc, from the /gate test.
+  const before = (await body(await app.request("/api/v1/changes/3.25", {}, env))).revision;
+  await publish(db.sql, { bioc_version: "3.25", repo: "data/experiment", src_sha256: "f".repeat(64), origin: "r-universe", archs: ["linux"] });
+  const res = await body(await app.request(`/api/v1/changes/3.25?since=${before}&repo=bioc`, {}, env));
+  assert.deepEqual(res, { revision: before + 1, since: before,
+    packages: [{ package: "MovePkg", repo: "data/experiment", version: "2.0.0", revision: before + 1 }] },
+    "the feed is version-wide: repo= filters nothing");
+});
+
+test("GET /api/v1/metadata/{bioc_version}/packages.json renders the current publications, filtered by repo", async () => {
   // A data/annotation package that depends on S4Vectors: a reverse edge across repositories.
   const org = "e".repeat(64);
   await putCasObject(db.sql, { sha256: org, size_bytes: 1 });
   await putPackageVersion(db.sql, { src_sha256: org, package: "org.Hs.eg.db", version: "3.22.0",
     description: { Package: "org.Hs.eg.db", Version: "3.22.0", License: "Artistic-2.0", Depends: "S4Vectors" } });
   await publish(db.sql, { bioc_version: "3.24", repo: "data/annotation", src_sha256: org, origin: "r-universe", archs: ["linux"] });
-  const res = await app.request("/api/v1/metadata/release/bioc/packages.json", {}, env);
+  const res = await app.request("/api/v1/metadata/release/packages.json?repo=bioc", {}, env);
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("access-control-allow-origin"), "*");
   const doc = await body(res);
@@ -317,8 +335,11 @@ test("GET /api/v1/metadata/{bioc_version}/{repo}/packages.json renders the curre
   assert.deepEqual(Object.keys(doc), ["S4Vectors"]);
   assert.deepEqual(doc.S4Vectors, { Package: "S4Vectors", Version: "0.50.1", License: "Artistic-2.0",
     "source.ver": "src/contrib/S4Vectors_0.50.1.tar.gz", dependsOnMe: ["org.Hs.eg.db"] });
-  assert.deepEqual(Object.keys(await body(await app.request("/api/v1/metadata/3.24/data/annotation/packages.json", {}, env))),
+  assert.deepEqual(Object.keys(await body(await app.request("/api/v1/metadata/3.24/packages.json?repo=data/annotation", {}, env))),
     ["org.Hs.eg.db"]);
-  assert.deepEqual(await body(await app.request("/api/v1/metadata/3.24/books/packages.json", {}, env)), {});
-  assert.equal((await app.request("/api/v1/metadata/3.24/cran/packages.json", {}, env)).status, 404);
+  assert.deepEqual(Object.keys(await body(await app.request("/api/v1/metadata/3.24/packages.json", {}, env))).sort(),
+    ["S4Vectors", "org.Hs.eg.db"], "no repo: every repository");
+  assert.deepEqual(await body(await app.request("/api/v1/metadata/3.24/packages.json?repo=books", {}, env)), {});
+  assert.equal((await app.request("/api/v1/metadata/3.24/packages.json?repo=cran", {}, env)).status, 400);
+  assert.equal((await app.request("/api/v1/metadata/3.24/bioc/packages.json", {}, env)).status, 404);
 });

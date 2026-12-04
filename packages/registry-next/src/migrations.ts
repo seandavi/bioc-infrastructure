@@ -206,21 +206,43 @@ alter table jobs add column repo text;
   },
   {
     id: "0008_revisions",
+    // Amended before it was first applied anywhere (#259): revisions are per version, not per
+    // (version, repository), since a repository is an attribute of a publication.
     sql: `
--- Each repository's publication revision (ADR 0015): publish() and addBinaries() increment it in
--- the transaction that changes a publication and stamp that row with it, so "changed since N" is
--- the current rows with revision > N. Everything published before this is revision 1.
-create table repo_revisions (
-  bioc_version text not null,
-  repo         text not null,
-  revision     bigint not null,
-  primary key (bioc_version, repo)
+-- Each version's publication revision (ADR 0015): publish() and addBinaries() increment it in the
+-- transaction that changes a publication and stamp that row with it, so "changed since N" is the
+-- current rows with revision > N. Everything published before this is revision 1.
+create table version_revisions (
+  bioc_version text primary key,
+  revision     bigint not null
 );
-insert into repo_revisions (bioc_version, repo, revision)
-  select distinct bioc_version, repo, 1 from publications;
+insert into version_revisions (bioc_version, revision)
+  select distinct bioc_version, 1 from publications;
 alter table publications add column revision bigint not null default 1;
 alter table publications alter column revision drop default;
-create index publications_revision on publications (bioc_version, repo, revision) where superseded_at is null;
+create index publications_revision on publications (bioc_version, revision) where superseded_at is null;
+`,
+  },
+  {
+    id: "0009_repo_is_an_attribute",
+    sql: `
+-- A publication's identity is (bioc_version, package); repo is an attribute of it (#259). Where
+-- one package has two current rows, keep one: not the bioc row when another exists (bioc was the
+-- fallback for a record r-universe did not classify), then the newest.
+update publications set superseded_at = now() where id in (
+  select id from (select id, row_number() over (partition by bioc_version, package
+      order by repo = 'bioc', published_at desc, id desc) as n
+    from publications where superseded_at is null) x
+  where n > 1);
+drop index publications_current;
+create unique index publications_current on publications (bioc_version, package) where superseded_at is null;
+drop index publications_history;
+create index publications_history on publications (bioc_version, package, published_at desc);
+-- A package's latest decision, whatever repository it was decided under.
+drop index gate_decisions_latest;
+create index gate_decisions_latest on gate_decisions (bioc_version, package, decided_at desc, id desc);
+drop index gate_decisions_version;
+create index gate_decisions_version on gate_decisions (bioc_version, package, version, decided_at desc, id desc);
 `,
   },
 ];

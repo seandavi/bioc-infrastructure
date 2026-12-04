@@ -177,6 +177,28 @@ test("publish: concurrent publishes of one package never downgrade and leave one
   }
 });
 
+test("publish: one current row per (version, package), whatever the repository", async () => {
+  const a1 = await source("moving", "1.0.0"), a2 = await source("moving", "2.0.0");
+  const first = await publish(sql, pub(a1));
+  // The same bytes classified anew: the row moves, keeping its id and binaries, at a new revision.
+  const rev = async () => (await changedSince(sql, "3.24", 0)).revision;
+  const before = await rev();
+  const moved = await publish(sql, { ...pub(a1), repo: "data/experiment" });
+  assert.deepEqual(moved, { changed: true, publication_id: first.publication_id });
+  assert.equal(await rev(), before + 1, "a move takes the next revision");
+  assert.deepEqual((await publish(sql, { ...pub(a1), repo: "data/experiment" })).changed, false);
+  // A new version under another repository supersedes it there.
+  const up = await publish(sql, { ...pub(a2), repo: "bioc" });
+  assert.equal(up.superseded, first.publication_id);
+  assert.deepEqual([...await db.sql`select repo, version from publications where package = 'moving' and superseded_at is null`],
+    [{ repo: "bioc", version: "2.0.0" }]);
+  await assert.rejects(publish(sql, { ...pub(a1), repo: "data/experiment" }), PublishRefused, "the version rule spans repositories");
+  // addBinaries moves a row too.
+  assert.ok(await addBinaries(sql, up.publication_id, [], [], "workflows"));
+  assert.deepEqual((await repoRows(sql, "3.24", "workflows")).map((r) => r.package), ["moving"]);
+  assert.equal((await packageDoc(sql, "3.24", "moving"))!.repo, "workflows");
+});
+
 test("addBinaries fills empty slots only, widens archs, and ignores a superseded publication", async () => {
   const v1 = await source("SparseArray", "1.13.3");
   const w1 = await blob("sa-w1"), w2 = await blob("sa-w2"), m1 = await blob("sa-m1");
@@ -211,7 +233,7 @@ test("published, repoRows, packageDoc and casDoc read the current state", async 
   await putCasObject(sql, { sha256: w, size_bytes: 10, md5: "c".repeat(32) });
   await publish(sql, { ...pub(sha), bioccheck: "OK",
     binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: "S4Vectors_0.50.1.zip", sha256: w }] });
-  const p = await published(sql, "3.24", "bioc");
+  const p = await published(sql, "3.24");
   assert.deepEqual(p.S4Vectors, { version: "0.50.1", origin: "r-universe", desc: { Imports: "stats", License: "MIT" } });
 
   const row = (await repoRows(sql, "3.24", "bioc")).find((r) => r.package === "S4Vectors")!;
@@ -219,11 +241,11 @@ test("published, repoRows, packageDoc and casDoc read the current state", async 
   assert.deepEqual(row.binaries, [{ os: "win", r_minor: "4.6", arch: "x86_64", distro: "", filename: "S4Vectors_0.50.1.zip", sha256: w, md5: "c".repeat(32), size_bytes: 10 }]);
   assert.deepEqual(row.archs, ["linux"]);
   assert.equal(typeof row.publication_id, "number");
-  assert.equal(await packageDoc(sql, "3.24", "bioc", "nope"), null);
+  assert.equal(await packageDoc(sql, "3.24", "nope"), null);
 
   await recordDecisions(sql, [{ bioc_version: "3.24", repo: "bioc", package: "limma", version: "3.62.0",
     origin: "r-universe", propagate: false, archs: [], reasons: [{ rule: "families", ok: false }] }]);
-  const doc = (await packageDoc(sql, "3.24", "bioc", "limma"))!;
+  const doc = (await packageDoc(sql, "3.24", "limma"))!;
   assert.equal(doc.current?.version, "3.61.0");
   assert.deepEqual(doc.history.map((h: { version: string }) => h.version), ["3.61.0", "3.60.0"]);
   assert.ok(doc.history[1].superseded_at);
@@ -279,32 +301,60 @@ test("recordDecisions: a package version given twice keeps its last, and concurr
   }
 });
 
-test("migration 0008 puts every existing publication and repository at revision 1", async () => {
+test("migration 0008 puts every existing publication and version at revision 1", async () => {
   const old = await testDb({ migrate: false });
   try {
     for (const m of MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.id === "0008_revisions")))
       await old.sql.unsafe(m.sql);
     await old.sql`insert into cas_objects (sha256, size_bytes) values (${hex("m")}, 1)`;
     await old.sql`insert into package_versions (src_sha256, package, version, description) values (${hex("m")}, 'm', '1.0', '{}')`;
-    for (const [repo, superseded] of [["bioc", "2026-01-01T00:00:00Z"], ["bioc", null], ["books", null]])
+    for (const [v, repo, superseded] of [["3.24", "bioc", "2026-01-01T00:00:00Z"], ["3.24", "bioc", null], ["3.25", "books", null]])
       await old.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, superseded_at)
-        values ('3.24', ${repo}, 'm', '1.0', ${hex("m")}, 'r-universe', ${superseded})`;
+        values (${v}, ${repo}, 'm', '1.0', ${hex("m")}, 'r-universe', ${superseded})`;
     await old.sql.unsafe(MIGRATIONS.find((m) => m.id === "0008_revisions")!.sql);
-    assert.deepEqual((await old.sql`select repo, revision::int from repo_revisions order by repo`).map((r) => [r.repo, r.revision]),
-      [["bioc", 1], ["books", 1]]);
+    assert.deepEqual((await old.sql`select bioc_version, revision::int from version_revisions order by 1`)
+      .map((r) => [r.bioc_version, r.revision]), [["3.24", 1], ["3.25", 1]]);
     assert.deepEqual((await old.sql`select distinct revision::int from publications`).map((r) => r.revision), [1]);
   } finally {
     await old.close();
   }
 });
 
-// A repository of its own, so the revisions the other tests stamp do not count here.
+test("migration 0009 leaves one current row per (version, package), preferring a classified one", async () => {
+  const old = await testDb({ migrate: false });
+  try {
+    for (const m of MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.id === "0009_repo_is_an_attribute")))
+      await old.sql.unsafe(m.sql);
+    await old.sql`insert into cas_objects (sha256, size_bytes) values (${hex("d")}, 1)`;
+    await old.sql`insert into package_versions (src_sha256, package, version, description) values (${hex("d")}, 'd', '1.0', '{}')`;
+    const rows: [string, string, string][] = [
+      ["exp", "bioc", "2026-03-01"], ["exp", "data/experiment", "2026-01-01"],   // bioc fallback loses, though newer
+      ["two", "workflows", "2026-01-01"], ["two", "books", "2026-02-01"],         // neither bioc: the newest
+      ["three", "bioc", "2026-01-01"], ["three", "workflows", "2026-01-02"], ["three", "data/annotation", "2026-01-03"],
+      ["lone", "bioc", "2026-01-01"],
+    ];
+    for (const [pkg, repo, at] of rows)
+      await old.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, published_at, revision)
+        values ('3.24', ${repo}, ${pkg}, '1.0', ${hex("d")}, 'r-universe', ${at}, 1)`;
+    await old.sql.unsafe(MIGRATIONS.find((m) => m.id === "0009_repo_is_an_attribute")!.sql);
+    assert.deepEqual((await old.sql`select package, repo from publications where superseded_at is null order by 1`)
+      .map((r) => [r.package, r.repo]),
+      [["exp", "data/experiment"], ["lone", "bioc"], ["three", "data/annotation"], ["two", "books"]]);
+    await assert.rejects(old.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, revision)
+      values ('3.24', 'workflows', 'lone', '1.0', ${hex("d")}, 'r-universe', 1)`, /publications_current/);
+  } finally {
+    await old.close();
+  }
+});
+
+// A version of its own, so the revisions the other tests stamp do not count here.
 const rv = (src_sha256: string, origin: "r-universe" | "bioconductor" = "r-universe") =>
-  ({ ...pub(src_sha256, origin), repo: "workflows" });
-const revision = async () => (await changedSince(sql, "3.24", "workflows", 0)).revision;
+  ({ ...pub(src_sha256, origin), bioc_version: "3.99", repo: "workflows" });
+const changes = (since: number) => changedSince(sql, "3.99", since);
+const revision = async () => (await changes(0)).revision;
 
 test("revision: a change takes the next one, a no-op or a refusal leaves it, addBinaries bumps it", async () => {
-  assert.deepEqual(await changedSince(sql, "3.24", "workflows", 0), { revision: 0, packages: [] });
+  assert.deepEqual(await changes(0), { revision: 0, packages: [] });
   const a1 = await source("rvA", "1.0.0"), a2 = await source("rvA", "2.0.0");
   const { publication_id } = await publish(sql, rv(a1));
   assert.equal(await revision(), 1);
@@ -317,8 +367,8 @@ test("revision: a change takes the next one, a no-op or a refusal leaves it, add
   const bin = { os: "win", r_minor: "4.6", arch: "x86_64", filename: "rvA_1.0.0.zip", sha256: w };
   // The publication itself is stamped, so a reader resuming from the old revision sees it.
   const stamped = async (since: number, rev: number) =>
-    assert.deepEqual(await changedSince(sql, "3.24", "workflows", since),
-      { revision: rev, packages: [{ package: "rvA", version: "1.0.0", revision: rev }] });
+    assert.deepEqual(await changes(since),
+      { revision: rev, packages: [{ package: "rvA", repo: "workflows", version: "1.0.0", revision: rev }] });
   assert.equal((await addBinaries(sql, publication_id, [bin], []))!.added, 1);
   await stamped(1, 2);
   assert.equal((await addBinaries(sql, publication_id, [bin], ["linux"]))!.added, 0);
@@ -326,8 +376,8 @@ test("revision: a change takes the next one, a no-op or a refusal leaves it, add
   await addBinaries(sql, publication_id, [], ["win"]);
   await stamped(2, 3);
   await publish(sql, rv(a2));
-  assert.deepEqual(await changedSince(sql, "3.24", "workflows", 0),
-    { revision: 4, packages: [{ package: "rvA", version: "2.0.0", revision: 4 }] });
+  assert.deepEqual(await changes(0),
+    { revision: 4, packages: [{ package: "rvA", repo: "workflows", version: "2.0.0", revision: 4 }] });
   assert.equal(await addBinaries(sql, publication_id, [bin], ["mac"]), null);
   assert.equal(await revision(), 4, "a superseded publication");
 });
@@ -342,12 +392,12 @@ test("revision: a publish that fails after taking its revision rolls it back", a
   assert.equal(await revision(), before);
   assert.deepEqual([...await current("rvF")], [{ version: "1.0.0", origin: "r-universe" }]);
   await publish(sql, rv(f2));
-  assert.deepEqual((await changedSince(sql, "3.24", "workflows", before)).packages,
-    [{ package: "rvF", version: "2.0.0", revision: before + 1 }]);
+  assert.deepEqual((await changes(before)).packages,
+    [{ package: "rvF", repo: "workflows", version: "2.0.0", revision: before + 1 }]);
 });
 
 test("revision: concurrent publishes are gap-free, and resuming from the returned revision misses nothing", async () => {
-  const before = await changedSince(sql, "3.24", "workflows", 0);
+  const before = await changes(0);
   const conns = [open(), open(), open(), open()];
   try {
     const names = Array.from({ length: 24 }, (_, i) => `rvC${i}`);
@@ -358,7 +408,7 @@ test("revision: concurrent publishes are gap-free, and resuming from the returne
     let done = false;
     const reader = (async () => {
       while (!done) {
-        const c = await changedSince(sql, "3.24", "workflows", seen);
+        const c = await changes(seen);
         for (const p of c.packages) {
           assert.ok(p.revision > seen && p.revision <= c.revision);
           got.set(p.package, p.revision);
@@ -366,24 +416,46 @@ test("revision: concurrent publishes are gap-free, and resuming from the returne
         seen = c.revision;
       }
     })();
-    await Promise.all(shas.map((s, i) => publish(conns[i % conns.length], rv(s))));
+    // Two repositories, one version: one sequence.
+    await Promise.all(shas.map((s, i) => publish(conns[i % conns.length], { ...rv(s), repo: i % 2 ? "data/experiment" : "workflows" })));
     done = true;
     await reader;
-    const after = await changedSince(sql, "3.24", "workflows", before.revision);
+    const after = await changes(before.revision);
     assert.equal(after.revision, before.revision + names.length);
     assert.deepEqual(after.packages.map((p) => p.revision),
       names.map((_, i) => before.revision + i + 1), "one revision each, no gaps");
-    for (const p of (await changedSince(sql, "3.24", "workflows", seen)).packages) got.set(p.package, p.revision);
+    for (const p of (await changes(seen)).packages) got.set(p.package, p.revision);
     assert.deepEqual([...got.keys()].sort(), [...names].sort(), "the reader missed nothing");
-    assert.deepEqual((await changedSince(sql, "3.24", "workflows", after.revision)).packages, []);
-    const all = await changedSince(sql, "3.24", "workflows", 0);
+    assert.deepEqual((await changes(after.revision)).packages, []);
+    const all = await changes(0);
     assert.deepEqual(all.packages.map((p) => p.package).sort(), ["rvA", "rvF", ...names].sort(), "since=0 is every current package");
   } finally {
     await Promise.all(conns.map((c) => c.end()));
   }
 });
 
+// publish()'s move and addBinaries() both lock the publication and then version_revisions; in
+// the other order, one waits on the other's publication while holding the revision: 40P01.
+test("revision: a move and a top-up of one publication, concurrently, never deadlock", async () => {
+  const a = open(), b = open();
+  try {
+    const src = await source("rvM", "1.0.0");
+    const { publication_id } = await publish(sql, rv(src));
+    for (let i = 0; i < 20; i++) {
+      const bin = { os: "win", r_minor: `4.${i}`, arch: "x86_64", filename: "rvM_1.0.0.zip", sha256: await blob(`rvM-${i}`) };
+      const before = await revision();
+      await Promise.all([
+        publish(a, { ...rv(src), repo: i % 2 ? "workflows" : "books" }),
+        addBinaries(b, publication_id, [bin], []),
+      ]);
+      assert.equal(await revision(), before + 2, `round ${i}`);
+    }
+  } finally {
+    await a.end(); await b.end();
+  }
+});
+
 test("the latest decision of a package version is one index probe", async () => {
   const [ix] = await db.sql`select indexdef from pg_indexes where indexname = 'gate_decisions_version'`;
-  assert.match(ix?.indexdef ?? "", /\(bioc_version, repo, package, version, decided_at DESC, id DESC\)/);
+  assert.match(ix?.indexdef ?? "", /\(bioc_version, package, version, decided_at DESC, id DESC\)/);
 });

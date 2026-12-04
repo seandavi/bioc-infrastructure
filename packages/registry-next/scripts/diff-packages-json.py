@@ -3,7 +3,7 @@
     python3 scripts/diff-packages-json.py https://<worker> 3.24 bioc
     python3 scripts/diff-packages-json.py https://<worker> 3.23 data/experiment --examples 5
 
-Fetches {registry}/api/v1/metadata/{version}/{repo}/packages.json and
+Fetches {registry}/api/v1/metadata/{version}/packages.json?repo={repo} and
 https://bioconductor.org/packages/json/{version}/{repo}/packages.json, then reports packages on
 one side only and, per field over the packages on both, how many records lack it on our side,
 have it only on ours, differ only in list order, or differ in value, with a few examples each.
@@ -39,7 +39,7 @@ def main():
     ap.add_argument("--examples", type=int, default=3, help="examples per field and kind (default 3)")
     a = ap.parse_args()
 
-    ours = fetch(f"{a.registry.rstrip('/')}/api/v1/metadata/{a.version}/{a.repo}/packages.json")
+    ours = fetch(f"{a.registry.rstrip('/')}/api/v1/metadata/{a.version}/packages.json?repo={a.repo}")
     live = fetch(LIVE.format(version=a.version, repo=a.repo))
     print(f"packages: ours {len(ours)}, live {len(live)}")
     for label, names in (("only live", sorted(live.keys() - ours.keys())), ("only ours", sorted(ours.keys() - live.keys()))):

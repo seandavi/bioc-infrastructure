@@ -4,7 +4,7 @@ import { packagesJson } from "./metadata.ts";
 import type { RepoRow } from "./store.ts";
 
 const row = (pkg: string, version: string, o: Partial<RepoRow> = {}): RepoRow => ({
-  publication_id: 1, package: pkg, version, origin: "r-universe", bioccheck: null, archs: ["linux"],
+  publication_id: 1, repo: "bioc", package: pkg, version, origin: "r-universe", bioccheck: null, archs: ["linux"],
   published_at: "2026-11-23T00:00:00Z",
   description: { Package: pkg, Version: version, Title: "T", License: "MIT" },
   files: {}, meta: {}, git_url: null, git_branch: "RELEASE_3_24", git_commit: null, git_commit_at: null,
