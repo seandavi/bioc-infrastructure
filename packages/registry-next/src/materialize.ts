@@ -2,7 +2,9 @@
 // touch, and nothing ever reads them back to make a decision.
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
-import { MAC_X86_DIR, macArmDir, packagesDcf, packagesFields, packagesRecords, parseRepoDir, rMinor, viewsDcf } from "./dcf.ts";
+import {
+  LINUX_ARCHS, MAC_X86_DIR, linuxDir, macArmDir, packagesDcf, packagesFields, packagesRecords, parseRepoDir, rMinor, viewsDcf,
+} from "./dcf.ts";
 import { packagesRds } from "./rds.ts";
 import { gateFamily } from "./gate.ts";
 import { biocVersion, biocVersions, branchOf, checkRows, repoRows } from "./store.ts";
@@ -24,13 +26,14 @@ async function put(bucket: R2Bucket, key: string, body: string | Uint8Array, con
   written.push(key);
 }
 
-// The binary directories a row's binaries land in. An arch-less mac binary serves both; one
-// with no R version has no directory.
+// The binary directories a row's binaries land in. An arch-less mac or Linux binary serves
+// both arches; one with no R version, or a Linux one with no distro, has no directory.
 function binaryDirs(r: RepoRow): string[] {
   return r.binaries.flatMap((b) => {
     const v = rMinor(b.r_minor);
     if (!v) return [];
     if (b.os === "win") return [`bin/windows/contrib/${v}`];
+    if (b.os === "linux") return b.distro ? (b.arch ? [b.arch] : LINUX_ARCHS).map((a) => linuxDir(b.distro, a, v)) : [];
     if (b.os !== "mac") return [];
     const arm = `bin/macosx/${macArmDir(v)}/contrib/${v}`, x86 = `bin/macosx/${MAC_X86_DIR}/contrib/${v}`;
     return !b.arch ? [arm, x86] : /arm64|aarch64/.test(b.arch) ? [arm] : [x86];

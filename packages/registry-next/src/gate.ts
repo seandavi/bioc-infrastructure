@@ -16,6 +16,8 @@ export type Published = Record<string, { version: string; origin: Origin; desc: 
 export type Artifact = {
   os: string; r: string; sha256: string;
   arch?: string; distro?: string; file?: string;
+  // r-universe's record of the build: its check verdict, when and where it ran.
+  check?: string | null; built_at?: string | null; build_url?: string | null;
 };
 
 // r-universe binary filenames are not in its API, so we name them ourselves; the name only has
@@ -60,7 +62,7 @@ export function passingFamilies(jobs: GateJob[], rMinor: string): Family[] {
 
 export type ObsBinary = {
   os: string; r?: string; version?: string; fileid?: string; status?: string;
-  arch?: string; distro?: string;
+  arch?: string; distro?: string; check?: string; date?: string; buildurl?: string;
 };
 
 // The binaries of one observed build that may ride with `version`: built successfully, of that
@@ -75,7 +77,14 @@ export function binaryArtifacts(
       os: b.os, r: b.r ?? "", sha256: b.fileid!.split("/").pop()!,
       arch: b.arch, distro: b.distro,
       file: `${pkg}_${version}.${PKG_EXT[b.os] ?? "tar.gz"}`,
+      check: b.check || null, built_at: isoOrNull(b.date), build_url: b.buildurl || null,
     }));
+}
+
+// One record's bad date must not abort a publication.
+export function isoOrNull(s: string | undefined): string | null {
+  const d = new Date(s ?? NaN);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
 const DEP_ROLES = ["Depends", "Imports", "LinkingTo", "Suggests", "Enhances"] as const;

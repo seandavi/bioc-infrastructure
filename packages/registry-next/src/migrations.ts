@@ -260,6 +260,33 @@ create table cron_state (
 );
 `,
   },
+  {
+    id: "0011_linux_binaries",
+    sql: `
+-- Linux binaries in the ADR 0018 layout (#271). A Linux binary's slot names its distribution, so
+-- a second one is a new slot, not a replacement.
+alter table published_artifacts drop constraint published_artifacts_pkey;
+alter table published_artifacts add primary key (publication_id, os, r_minor, arch, distro);
+-- r-universe's record of the binary: its check verdict (OK, NOTE, WARNING, ERROR, FAIL), when it
+-- was built and the GitHub Actions run. Null for binaries stored before this migration.
+alter table published_artifacts add column "check" text, add column built_at timestamptz,
+  add column build_url text;
+
+-- Did a binary install and load in an image (ADR 0018: a compiled Linux binary is listed only
+-- after it loads in the bioconductor_docker image of its version and architecture). One row per
+-- (binary, image digest), replaced when checked again.
+create table binary_checks (
+  sha256     text not null references cas_objects,
+  image      text not null,              -- 'bioconductor/bioconductor_docker@sha256:<digest>'
+  image_tag  text,                       -- 'devel', as the checker pulled it
+  arch       text,                       -- CRAN's spelling: x86_64, arm64
+  ok         boolean not null,
+  detail     text,                       -- the tail of the error, at most 2000 characters
+  checked_at timestamptz not null default now(),
+  primary key (sha256, image)
+);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

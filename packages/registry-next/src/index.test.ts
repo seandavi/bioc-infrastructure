@@ -1,5 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import app from "./index.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { checksDoc } from "./materialize.ts";
@@ -170,6 +171,7 @@ test("GET /docs renders /openapi.json with Scalar", async () => {
 test("GET /openapi.json is generated from the routes", async () => {
   const doc = await body(await app.request("/openapi.json", {}, env));
   assert.deepEqual(Object.keys(doc.paths).sort(), [
+    "/api/v1/binary-checks/pending",
     "/api/v1/cas/{sha256}",
     "/api/v1/changes/{bioc_version}",
     "/api/v1/jobs/{job}",
@@ -359,4 +361,62 @@ test("GET /api/v1/metadata/{bioc_version}/packages.json renders the current publ
   assert.deepEqual(await body(await app.request("/api/v1/metadata/3.24/packages.json?repo=books", {}, env)), {});
   assert.equal((await app.request("/api/v1/metadata/3.24/packages.json?repo=cran", {}, env)).status, 400);
   assert.equal((await app.request("/api/v1/metadata/3.24/bioc/packages.json", {}, env)).status, 404);
+});
+
+test("GET /api/v1/binary-checks/pending, then POST /admin/binary-checks lists what loaded", async () => {
+  const { bucket } = testBucket();
+  const benv = { ...env, BUCKET: bucket };
+  const IMG = `bioconductor/bioconductor_docker@sha256:${"9".repeat(64)}`;
+  const at = { bioc_version: "3.25", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const put = async (pkg: string, desc: Record<string, string>, arch: string) => {
+    const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+    const src = hash(`${pkg}-src`), bin = hash(`${pkg}-linux`);
+    for (const sha of [src, bin]) await putCasObject(db.sql, { sha256: sha, size_bytes: 1 });
+    await putPackageVersion(db.sql, { src_sha256: src, package: pkg, version: "1.0",
+      description: { Package: pkg, Version: "1.0", License: "MIT", NeedsCompilation: "yes", ...desc } });
+    await publish(db.sql, { ...at, src_sha256: src, binaries: [{ os: "linux", r_minor: "4.6", arch, distro: "resolute",
+      filename: `${pkg}_1.0.tar.gz`, sha256: bin }] });
+    return bin;
+  };
+  // Dependencies first, else by name: zz before aa, and both before mm, which needs aa.
+  const zz = await put("zz", {}, "arm64");
+  const aa = await put("aa", { Imports: "zz" }, "arm64");
+  const mm = await put("mm", { LinkingTo: "aa (>= 1.0)" }, "arm64");
+  await put("x86only", {}, "x86_64");
+  const pending = (q: string) => app.request(`/api/v1/binary-checks/pending?${q}`, {}, benv);
+  const q = `bioc_version=devel&arch=aarch64&image=${IMG}`;
+  const res = await pending(q);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  const doc = await body(res);
+  assert.deepEqual({ ...doc, binaries: doc.binaries.map((b: any) => b.package) },
+    { bioc_version: "3.25", r_minor: "4.6", arch: "aarch64", image: IMG, binaries: ["zz", "aa", "mm"] });
+  assert.deepEqual(doc.binaries[0], { package: "zz", version: "1.0", sha256: zz, repo: "bioc",
+    path: "/packages/3.25/bioc/bin/linux/resolute-aarch64/4.6/src/contrib/zz_1.0.tar.gz" });
+  assert.deepEqual((await body(await pending(`${q}&limit=2`))).binaries.map((b: any) => b.package), ["zz", "aa"]);
+  for (const bad of ["arch=arm64", "limit=0", "limit=501", "limit=x", "image=bioconductor_docker:devel"])
+    assert.equal((await pending(`${q}&${bad}`)).status, 400, bad);
+  assert.equal((await pending(`bioc_version=3.25&image=${IMG}`)).status, 400, "arch is required");
+  assert.equal((await pending(`bioc_version=9.99&arch=aarch64&image=${IMG}`)).status, 404);
+
+  const post = (b: unknown, key = "k") => app.request("/admin/binary-checks", {
+    method: "POST", headers: { "x-maint-key": key, "content-type": "application/json" }, body: JSON.stringify(b),
+  }, benv);
+  const ok = { image: IMG, image_tag: "devel", arch: "aarch64", results: [{ sha256: zz, ok: true }, { sha256: aa, ok: false, detail: "E".repeat(1990) + "the end" + "!".repeat(10) }] };
+  assert.equal((await post(ok, "wrong")).status, 403);
+  for (const b of [{}, { ...ok, arch: "arm64" }, { ...ok, image: "x" }, { ...ok, results: [] },
+    { ...ok, results: [{ sha256: zz, ok: true }, { sha256: zz, ok: false }] }, { ...ok, results: [{ sha256: "z", ok: true }] }])
+    assert.equal((await post(b)).status, 400, JSON.stringify(b).slice(0, 80));
+  const unknown = await post({ ...ok, results: [{ sha256: "0".repeat(64), ok: true }] });
+  assert.equal(unknown.status, 400);
+  assert.match((await body(unknown)).error, /not a published Linux binary: 0{64}/);
+
+  assert.deepEqual(await body(await post(ok)), { recorded: 2, materialized: ["3.25/bioc"] });
+  const [row] = await db.sql`select arch, detail from binary_checks where sha256 = ${aa}`;
+  assert.equal(row.arch, "arm64", "stored in CRAN's spelling");
+  assert.equal(row.detail.length, 2000);
+  assert.ok(row.detail.endsWith("the end" + "!".repeat(10)), "a long detail keeps its end");
+  const listed = (await bucket.get("packages/3.25/bioc/bin/linux/resolute-aarch64/4.6/src/contrib/PACKAGES"))!;
+  assert.deepEqual([...(await listed.text()).matchAll(/^Package: (.+)$/gm)].map((m) => m[1]), ["zz"]);
+  assert.deepEqual((await body(await pending(q))).binaries.map((b: any) => [b.package, b.sha256]), [["mm", mm]]);
 });

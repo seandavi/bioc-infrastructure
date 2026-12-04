@@ -185,3 +185,41 @@ test("index.json: one load per key at a time", async () => {
   assert.deepEqual(rs.map((r) => r.status), [200, 200, 200, 200, 200]);
   assert.equal(gets, 1);
 });
+
+test("Linux binaries: index files and every binary at its ADR 0018 path, listed in PACKAGES or not", async () => {
+  const at = { bioc_version: "3.26", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const put = async (pkg: string, NeedsCompilation: string) => {
+    const sha = hex(`${pkg}-src`);
+    await putCasObject(sql, { sha256: sha, md5: sha.slice(0, 32), size_bytes: BYTES.length });
+    await putPackageVersion(sql, { src_sha256: sha, package: pkg, version: "1.0", description: { Package: pkg, Version: "1.0", License: "MIT", NeedsCompilation } });
+    await t.bucket.put(`cas/${sha}`, BYTES);
+    return sha;
+  };
+  const bin = async (name: string, arch: string) => {
+    const sha = hex(name);
+    await putCasObject(sql, { sha256: sha, md5: sha.slice(0, 32), size_bytes: 3 });
+    await t.bucket.put(`cas/${sha}`, name.slice(0, 3));
+    return { os: "linux", r_minor: "4.7", arch, distro: "resolute", filename: `${name.split("-")[0]}_1.0.tar.gz`, sha256: sha };
+  };
+  await publish(sql, { ...at, src_sha256: await put("cmp", "yes"), binaries: [await bin("cmp-x86", "x86_64"), await bin("cmp-arm", "arm64")] });
+  await publish(sql, { ...at, src_sha256: await put("pure", "no"), binaries: [await bin("pure-any", "")] });
+  await materialize(bucket, sql, "3.26", "bioc");
+
+  const L = "/packages/3.26/bioc/bin/linux/";
+  const idx = await get(`${L}resolute-x86_64/4.7/src/contrib/PACKAGES`);
+  assert.equal(idx.status, 200);
+  assert.doesNotMatch(await idx.text(), /cmp/, "not loaded yet, so not listed");
+  assert.equal((await get(`${L}resolute-aarch64/4.7/src/contrib/PACKAGES.gz`)).headers.get("content-type"), "application/gzip");
+  // Served all the same, for the checker; each arch its own bytes.
+  assert.equal(await (await get(`${L}resolute-x86_64/4.7/src/contrib/cmp_1.0.tar.gz`)).text(), "cmp");
+  const arm = await get(`${L}resolute-aarch64/4.7/src/contrib/cmp_1.0.tar.gz`);
+  assert.equal(arm.status, 200);
+  assert.equal(arm.headers.get("etag"), `"${createHash("md5").update("cmp").digest("hex")}"`);
+  // Pure R: one file under either arch.
+  for (const a of ["x86_64", "aarch64"])
+    assert.equal(await (await get(`${L}resolute-${a}/4.7/src/contrib/pure_1.0.tar.gz`)).text(), "pur", a);
+  for (const p of ["resolute-x86_64/4.6/src/contrib/cmp_1.0.tar.gz", "noble-x86_64/4.7/src/contrib/cmp_1.0.tar.gz",
+    "resolute-arm64/4.7/src/contrib/cmp_1.0.tar.gz", "resolute-x86_64/4.7/src/contrib/cmp_2.0.tar.gz",
+    "resolute-x86_64/4.7/src/contrib/PACKAGES.bz2"])
+    assert.equal((await get(L + p)).status, 404, p);
+});

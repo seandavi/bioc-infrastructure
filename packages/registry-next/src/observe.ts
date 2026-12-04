@@ -5,7 +5,7 @@
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
 import {
-  GATE_FAMILIES, binaryArtifacts, depConstraints, describe, gate, packageNames, passingFamilies,
+  GATE_FAMILIES, binaryArtifacts, depConstraints, describe, gate, isoOrNull, packageNames, passingFamilies,
   waveGateConfig,
 } from "./gate.ts";
 import type { Desc, Family, GateInput, GateJob, ObsBinary, Published } from "./gate.ts";
@@ -73,8 +73,8 @@ export function branchVersion(ref: string | undefined, versions: BiocVersion[]):
   return undefined;
 }
 
-// One binary per (os, R minor, arch), as published_artifacts keys it.
-const slot = (b: BinaryIn) => `${b.os}|${b.r_minor}|${b.arch}`;
+// One binary per (os, R minor, arch, distro), as published_artifacts keys it.
+const slot = (b: BinaryIn) => `${b.os}|${b.r_minor}|${b.arch}|${b.distro}`;
 
 // What the tarball cannot say about itself.
 function metaOf(r: ObsRecord): Record<string, unknown> {
@@ -90,10 +90,10 @@ function metaOf(r: ObsRecord): Record<string, unknown> {
 
 // gate() orders approvals by dependency only for names it checks; with no known names for a
 // version, a fellow candidate's dependency goes unchecked and can come out after the package
-// that needs it. Order them here.
-function depOrder(cands: Candidate[]): Candidate[] {
+// that needs it. Order them here. Ready packages keep their input order.
+export function depOrder<T extends { package: string; desc: Desc }>(cands: T[]): T[] {
   const left = new Map(cands.map((c) => [c.package, c]));
-  const out: Candidate[] = [];
+  const out: T[] = [];
   while (left.size) {
     const ready = [...left.values()].filter((c) =>
       !depConstraints(c.desc).some((d) => d.pkg !== c.package && left.has(d.pkg)));
@@ -226,12 +226,6 @@ export async function storeBinaries(
   }
   return bins.filter((_, i) => found[i]);
 }
-
-// One record's bad date must not abort the whole observation either.
-const isoOrNull = (s: string | undefined) => {
-  const d = new Date(s ?? NaN);
-  return Number.isNaN(d.getTime()) ? null : d.toISOString();
-};
 
 // Every job an observation shows, once each: the last build's jobs of each record, and a newer
 // commit's failed build, which r-universe reports only in _failure (its tarball, build time and

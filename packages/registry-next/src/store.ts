@@ -5,7 +5,7 @@
 // results unparsed, and bigints arrive as strings. JSON is typed the same either way.
 import type { Sql, TransactionSql } from "postgres";
 import { normArch, rMinor } from "./dcf.ts";
-import { R_VER, verGt, versionGate } from "./gate.ts";
+import { GATE_BAD, R_VER, verGt, versionGate } from "./gate.ts";
 import type { Desc, Origin, Published } from "./gate.ts";
 
 type Db = Sql | TransactionSql;
@@ -16,9 +16,12 @@ export const REPOS = ["bioc", "data/annotation", "data/experiment", "workflows",
 export type Binary = {
   os: string; r_minor: string; arch: string; distro: string;
   filename: string; sha256: string; md5: string | null; size_bytes: number;
+  check?: string | null;     // r-universe's check verdict of the binary; null when not known
+  load_ok?: boolean | null;  // its newest binary_checks row's ok; null when never checked
 };
 export type BinaryIn = Pick<Binary, "os" | "filename" | "sha256"> &
-  Partial<Pick<Binary, "r_minor" | "arch" | "distro">>;
+  Partial<Pick<Binary, "r_minor" | "arch" | "distro" | "check">> &
+  { built_at?: string | null; build_url?: string | null };
 
 // One current publication, with everything the repository indexes and a package page read.
 export type RepoRow = {
@@ -172,7 +175,7 @@ export type CurrentPub = {
 export async function currentPublications(sql: Db, bioc_version: string): Promise<CurrentPub[]> {
   const rows = await sql`select p.repo, p.package, p.version, p.origin, v.description,
       p.id::float8 as publication_id, to_jsonb(p.archs) as archs,
-      coalesce((select jsonb_agg(a.os || '|' || a.r_minor || '|' || a.arch)
+      coalesce((select jsonb_agg(a.os || '|' || a.r_minor || '|' || a.arch || '|' || a.distro)
         from published_artifacts a where a.publication_id = p.id), '[]') as slots
     from publications p join package_versions v on v.src_sha256 = p.src_sha256
     where p.bioc_version = ${bioc_version} and p.superseded_at is null`;
@@ -213,8 +216,10 @@ async function rowsWhere(sql: Db, where: ReturnType<Db>): Promise<RepoRow[]> {
         'sha256', c.sha256, 'md5', c.md5, 'size_bytes', c.size_bytes),
       'binaries', coalesce((select jsonb_agg(jsonb_build_object(
           'os', a.os, 'r_minor', a.r_minor, 'arch', a.arch, 'distro', a.distro,
-          'filename', a.filename, 'sha256', a.sha256, 'md5', b.md5, 'size_bytes', b.size_bytes)
-          order by a.os, a.r_minor, a.arch)
+          'filename', a.filename, 'sha256', a.sha256, 'md5', b.md5, 'size_bytes', b.size_bytes,
+          'check', a."check", 'load_ok', (select k.ok from binary_checks k where k.sha256 = a.sha256
+            order by k.checked_at desc limit 1))
+          order by a.os, a.r_minor, a.arch, a.distro)
         from published_artifacts a join cas_objects b on b.sha256 = a.sha256
         where a.publication_id = p.id), '[]')) as r
     from publications p
@@ -258,11 +263,13 @@ export type PublishInput = {
 async function insertBinaries(sql: Db, publication_id: number, binaries: BinaryIn[]): Promise<number> {
   if (!binaries.length) return 0;
   binaries = binaries.map((b) => ({ ...b, r_minor: rMinor(b.r_minor ?? ""), arch: normArch(b.arch ?? "") }));
-  const added = await sql`insert into published_artifacts (publication_id, os, r_minor, arch, distro, filename, sha256)
+  const added = await sql`insert into published_artifacts
+      (publication_id, os, r_minor, arch, distro, filename, sha256, "check", built_at, build_url)
     select ${publication_id}, x.os, coalesce(x.r_minor, ''), coalesce(x.arch, ''), coalesce(x.distro, ''),
-      x.filename, x.sha256
+      x.filename, x.sha256, x."check", x.built_at, x.build_url
     from jsonb_to_recordset(${sql.json(binaries)})
-      as x(os text, r_minor text, arch text, distro text, filename text, sha256 text)
+      as x(os text, r_minor text, arch text, distro text, filename text, sha256 text, "check" text,
+        built_at timestamptz, build_url text)
     on conflict do nothing returning 1`;
   return added.length;
 }
@@ -396,6 +403,63 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
         order by d.decided_at desc, d.id desc limit 1) l
       where l.repo = x.repo and l.propagate = x.propagate and to_jsonb(l.archs) = x.archs and l.reasons = x.reasons)
     returning 1`).length;
+  }) as never;
+}
+
+// ---------- Linux binary load checks (ADR 0018) ----------
+
+// The compiled Linux binaries of a version's current publications still to be load-checked in
+// `image`: one R minor, arch (CRAN's spelling) and distro, a DESCRIPTION captured (the Worker
+// serves nothing else), r-universe's check not failed, and no row for that image yet. By package
+// name; the caller orders them by dependency.
+export type PendingBinary = { package: string; version: string; repo: string; sha256: string; filename: string; desc: Desc };
+export async function pendingBinaryChecks(sql: Db, q: {
+  bioc_version: string; r_minor: string; arch: string; distro: string; image: string;
+}): Promise<PendingBinary[]> {
+  const rows = await sql`select p.package, p.version, p.repo, a.sha256, a.filename,
+      jsonb_strip_nulls(jsonb_build_object('Depends', v.description->>'Depends', 'Imports', v.description->>'Imports',
+        'LinkingTo', v.description->>'LinkingTo')) as "desc"
+    from publications p
+    join package_versions v on v.src_sha256 = p.src_sha256
+    join published_artifacts a on a.publication_id = p.id
+    where p.bioc_version = ${q.bioc_version} and p.superseded_at is null
+      and a.os = 'linux' and a.r_minor = ${q.r_minor} and a.arch = ${q.arch} and a.distro = ${q.distro}
+      and coalesce(v.description->>'NeedsCompilation', '') <> 'no'
+      and coalesce(a."check", '') not in (select jsonb_array_elements_text(${sql.json([...GATE_BAD])}))
+      and exists (select 1 from jsonb_each_text(v.description) e
+        where e.key not in ('Package', 'Version') and e.value ~ '[^[:space:]]')
+      and not exists (select 1 from binary_checks k where k.sha256 = a.sha256 and k.image = ${q.image})
+    order by p.package`;
+  return rows as unknown as PendingBinary[];
+}
+
+// An image named by its digest, as the checker reports it: bioconductor/bioconductor_docker@sha256:….
+export const IMAGE_BY_DIGEST = /^[a-z0-9][a-z0-9._\/-]*@sha256:[0-9a-f]{64}$/;
+
+export type BinaryCheck = { sha256: string; ok: boolean; detail: string | null };
+
+// Upserts one image's load checks and returns the (version, repository) pairs whose current
+// publications hold those binaries, for the caller to re-materialize. Throws UnknownBinaries,
+// writing nothing, when a sha256 is not a published Linux binary.
+export class UnknownBinaries extends Error {}
+export async function recordBinaryChecks(sql: Sql, image: string, image_tag: string | null, arch: string,
+  results: BinaryCheck[]): Promise<[string, string][]> {
+  return sql.begin(async (tx) => {
+    const shas = tx.json(results.map((r) => r.sha256));
+    const [{ unknown }] = await tx`select coalesce(jsonb_agg(s), '[]') as unknown
+      from jsonb_array_elements_text(${shas}) as s
+      where not exists (select 1 from published_artifacts a where a.sha256 = s and a.os = 'linux')`;
+    if (unknown.length) throw new UnknownBinaries(`not a published Linux binary: ${unknown.join(", ")}`);
+    await tx`insert into binary_checks (sha256, image, image_tag, arch, ok, detail)
+      select x.sha256, ${image}, ${image_tag}, ${arch}, x.ok, x.detail
+      from jsonb_to_recordset(${tx.json(results)}) as x(sha256 text, ok boolean, detail text)
+      on conflict (sha256, image) do update set image_tag = excluded.image_tag, arch = excluded.arch,
+        ok = excluded.ok, detail = excluded.detail, checked_at = now()`;
+    const touched = await tx`select distinct p.bioc_version, p.repo from publications p
+      join published_artifacts a on a.publication_id = p.id
+      where p.superseded_at is null and a.sha256 in (select jsonb_array_elements_text(${shas}))
+      order by 1, 2`;
+    return touched.map((t): [string, string] => [t.bioc_version, t.repo]);
   }) as never;
 }
 
