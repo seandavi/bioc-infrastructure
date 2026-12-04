@@ -153,6 +153,13 @@ test("GET /api/v1/cas/{sha256}", async () => {
   assert.equal((await app.request(`/api/v1/cas/${"0".repeat(64)}`, {}, env)).status, 404);
 });
 
+test("GET /docs renders /openapi.json with Scalar", async () => {
+  const res = await app.request("/docs", {}, env);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /text\/html/);
+  assert.match(await res.text(), /url: '\/openapi.json'/);
+});
+
 test("GET /openapi.json is generated from the routes", async () => {
   const doc = await body(await app.request("/openapi.json", {}, env));
   assert.deepEqual(Object.keys(doc.paths).sort(), [

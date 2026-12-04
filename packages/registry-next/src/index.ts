@@ -61,7 +61,25 @@ app.onError((err, c) => {
   return c.json({ error: "internal server error" }, 500);
 });
 
-app.get("/", (c) => c.json({ service: "bioc-registry-next", status: "shadow" }));
+app.get("/", (c) => c.json({ service: "bioc-registry-next", status: "shadow", docs: "/docs" }));
+
+// The API reference: Scalar, from its CDN, rendering /openapi.json in the browser.
+// ponytail: unpinned CDN script, as the current registry's /docs; pin a version if it ever breaks.
+const DOCS = `<!doctype html>
+<html>
+  <head>
+    <title>bioc-registry-next API</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
+    <script>Scalar.createApiReference('#app', { url: '/openapi.json', theme: 'default' })</script>
+  </body>
+</html>
+`;
+app.get("/docs", (c) => c.html(DOCS));
 
 app.route("/admin", admin);
 
@@ -70,7 +88,20 @@ app.route("/", repo);
 
 app.doc("/openapi.json", {
   openapi: "3.0.0",
-  info: { title: "bioc-registry-next", version: "0", description: "The shadow Bioconductor registry (#213)." },
+  info: { title: "bioc-registry-next", version: "0", description: [
+    "The Bioconductor package registry (shadow; replaces bioc-registry). It watches r-universe's",
+    "Bioconductor builds, gates them, and publishes what passes. Public routes need no key.",
+    "",
+    "- **Packages:** `/api/v1/packages/{version}/{package}` (one package: publication, history, gate decisions, checks)",
+    "  and `/api/v1/metadata/{version}/packages.json?repo=` (every package, in the shape bioconductor.org's pages use).",
+    "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
+    "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
+    "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
+    "",
+    "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
+    "`data/experiment`, `workflows` or `books`. Install with",
+    "`install.packages(pkg, repos = \"https://bioc-registry-next.seandavi.workers.dev/packages/3.24/bioc\")`.",
+  ].join("\n") },
 });
 
 const VERSION = z.string().regex(/^(\d+\.\d+|release|devel|RELEASE_\d+_\d+)$/)
