@@ -83,6 +83,22 @@ test("POST /gate: 400 for a malformed body, and for an unknown version without g
   assert.equal((await body(given)).decisions.a.propagate, true);
 });
 
+test("POST /gate decides against every repository of the version, not only the one named", async () => {
+  // In 3.25, so the 3.24 revision the changes test counts is untouched.
+  const sha = "f".repeat(64);
+  await putCasObject(db.sql, { sha256: sha, size_bytes: 1 });
+  await putPackageVersion(db.sql, { src_sha256: sha, package: "MovePkg", version: "2.0.0",
+    description: { Package: "MovePkg", Version: "2.0.0", License: "MIT" } });
+  await publish(db.sql, { bioc_version: "3.25", repo: "bioc", src_sha256: sha, origin: "r-universe", archs: ["linux"] });
+  const out = await body(await gateReq({ bioc_version: "3.25", repo: "data/experiment", candidates: [
+    { package: "MovePkg", version: "1.0.0", jobs: LINUX_OK },
+    { package: "UsesMove", version: "1.0.0", jobs: LINUX_OK, desc: { Imports: "MovePkg (>= 2.0.0)" } },
+  ] }));
+  assert.equal(out.decisions.MovePkg.propagate, false);
+  assert.match(out.decisions.MovePkg.reasons.find((r: { rule: string }) => r.rule === "version-gate").detail, /1.0.0 is not > 2.0.0/);
+  assert.equal(out.decisions.UsesMove.propagate, true, "a dependency in another repository is published");
+});
+
 test("POST /gate takes null where the current registry does, and refuses a name twice or not a package name", async () => {
   const ok = await gateReq({ bioc_version: "3.24", repo: "bioc", candidates: [{ package: "nulls", version: "1.0",
     jobs: [...LINUX_OK, { config: "bioc-checks", r: null, check: null }], source_git_url: null, stream: null }] });

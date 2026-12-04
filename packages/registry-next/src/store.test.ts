@@ -230,7 +230,7 @@ test("published, repoRows, packageDoc and casDoc read the current state", async 
   await putCasObject(sql, { sha256: w, size_bytes: 10, md5: "c".repeat(32) });
   await publish(sql, { ...pub(sha), bioccheck: "OK",
     binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: "S4Vectors_0.50.1.zip", sha256: w }] });
-  const p = await published(sql, "3.24", "bioc");
+  const p = await published(sql, "3.24");
   assert.deepEqual(p.S4Vectors, { version: "0.50.1", origin: "r-universe", desc: { Imports: "stats", License: "MIT" } });
 
   const row = (await repoRows(sql, "3.24", "bioc")).find((r) => r.package === "S4Vectors")!;

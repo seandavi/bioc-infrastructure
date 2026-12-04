@@ -148,10 +148,11 @@ const DESC_FIELDS = [
   "License", "OS_type", "NeedsCompilation",
 ] as const;
 
-export async function published(sql: Db, bioc_version: string, repo: string): Promise<Published> {
+// Every repository's: the version rule and the dependencies span them, as publish() checks them.
+export async function published(sql: Db, bioc_version: string): Promise<Published> {
   const rows = await sql`select p.package, p.version, p.origin, v.description
     from publications p join package_versions v on v.src_sha256 = p.src_sha256
-    where p.bioc_version = ${bioc_version} and p.repo = ${repo} and p.superseded_at is null`;
+    where p.bioc_version = ${bioc_version} and p.superseded_at is null`;
   const out: Published = {};
   for (const r of rows) {
     const desc: Desc = {};

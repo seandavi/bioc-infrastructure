@@ -9,7 +9,7 @@ export type Desc = Partial<Record<
 
 export type Origin = "r-universe" | "bioconductor" | "bioc-build";
 
-// What the gate reads about the current publications of one repository.
+// What the gate reads about the current publications of a version, across its repositories.
 export type Published = Record<string, { version: string; origin: Origin; desc: Desc }>;
 
 // arch/distro are carried so a binary can be placed in a CRAN binary path.

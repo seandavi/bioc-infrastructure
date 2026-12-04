@@ -121,7 +121,8 @@ app.openapi(createRoute({
       content: {
         "application/json": {
           schema: z.object({
-            bioc_version: VERSION, repo: z.enum(REPOS),
+            bioc_version: VERSION,
+            repo: z.enum(REPOS).openapi({ description: "The candidates' repository. The version rule and dependencies are checked against every repository's publications" }),
             // Decisions are keyed by package, so a name given twice would get two contradictory ones.
             candidates: z.array(Candidate).min(1).max(500)
               .refine((cs) => new Set(cs.map((c) => c.package)).size === cs.length, "duplicate package in candidates"),
@@ -156,7 +157,7 @@ app.openapi(createRoute({
     bioccheck: body.config?.bioccheck ?? "advisory",
     replace_seed: body.config?.replace_seed ?? true,
   };
-  const result = gate(body.candidates, config, await published(sql, v.bioc_version, body.repo),
+  const result = gate(body.candidates, config, await published(sql, v.bioc_version),
     await knownExternal(sql, v.bioc_version));
   return c.json({ config, ...result }, 200);
 });
