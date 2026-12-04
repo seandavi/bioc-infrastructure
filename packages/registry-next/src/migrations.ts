@@ -245,6 +245,19 @@ drop index gate_decisions_version;
 create index gate_decisions_version on gate_decisions (bioc_version, package, version, decided_at desc, id desc);
 `,
   },
+  {
+    id: "0010_cron_state",
+    sql: `
+-- Each cron step's last outcome (refresh, versions, poll/{universe}, observe/{universe}, capture),
+-- upserted every time the step runs, for GET /status (#265).
+create table cron_state (
+  step   text primary key,
+  at     timestamptz not null,
+  ok     boolean not null,
+  detail jsonb not null
+);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

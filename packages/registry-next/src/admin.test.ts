@@ -161,3 +161,30 @@ test("cron: a failed refresh stops neither versions.json nor observation", async
   const [o] = await db.sql`select processed_at from observations where digest = ${d2}`;
   assert.ok(o?.processed_at, "polled and observed despite the failed refresh");
 });
+
+test("cron: each step's outcome is in cron_state and GET /status", async () => {
+  const steps = await db.sql`select step, ok, detail from cron_state order by step`;
+  const by = Object.fromEntries(steps.map((s) => [s.step, s]));
+  assert.deepEqual(Object.keys(by),
+    ["capture", "observe/bioc", "observe/bioc-release", "poll/bioc", "poll/bioc-release", "refresh", "versions"]);
+  assert.equal(by.refresh.ok, false, "bioconductor.org was down");
+  assert.match(by.refresh.detail.error, /config\.yaml: HTTP 404/);
+  assert.equal(by["poll/bioc"].ok, false, "no bioc universe page in the fixtures");
+  assert.equal(by["poll/bioc-release"].ok, true);
+  assert.equal(by["poll/bioc-release"].detail.status, "archived");
+  assert.equal(by["observe/bioc-release"].detail.status, "processed");
+  assert.equal(typeof by["observe/bioc-release"].detail.published, "number");
+  assert.deepEqual([by.capture.ok, by.capture.detail.status], [false, "skipped"]);
+  const s = await body(await app.request("/status", {}, env));
+  assert.deepEqual(s.cron.map((c: any) => c.step), steps.map((c) => c.step));
+});
+
+test("cron: a failure to record a step's outcome does not stop the cron", async () => {
+  await db.sql`alter table cron_state rename to cron_state_away`;
+  const log = console.log, err = console.error;
+  console.log = console.error = () => {};
+  try { await cron(env); } finally {
+    console.log = log; console.error = err;
+    await db.sql`alter table cron_state_away rename to cron_state`;
+  }
+});

@@ -143,6 +143,28 @@ export default admin;
 // candidates in a day). 25 per universe is ~3 minutes of wall time at the measured 3.5 to 6.5 s a
 // package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
 // POST /admin/observe in a loop.
+// One cron step, run, logged and its outcome upserted into cron_state for GET /status: ok and a
+// summary, or not ok and the error. A failed step does not stop the next, and a failure to record
+// the outcome only logs.
+async function step<T>(
+  sql: Sql, name: string, run: () => Promise<T>,
+  judge: (r: T) => { ok: boolean; detail: unknown } = (r) => ({ ok: true, detail: r }),
+): Promise<void> {
+  let out: { ok: boolean; detail: unknown };
+  try {
+    const r = await run();
+    console.log(name, JSON.stringify(r));
+    out = judge(r);
+  } catch (e) {
+    // Public through /status, so bounded.
+    out = { ok: false, detail: { error: (e instanceof Error ? e.message : String(e)).slice(0, 500) } };
+    console.log(name, JSON.stringify(out.detail));
+  }
+  await sql`insert into cron_state (step, at, ok, detail) values (${name}, now(), ${out.ok}, ${sql.json(out.detail as never)})
+    on conflict (step) do update set at = excluded.at, ok = excluded.ok, detail = excluded.detail`
+    .catch((e: Error) => console.error("cron_state", name, e.message));
+}
+
 export async function cron(base: Env, limit = 25): Promise<void> {
   const sql = connect(base);
   // Counted, so the drain is given what poll and observe left of the subrequest limit.
@@ -153,19 +175,20 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       from bioc_versions`;
     // Neither a failed refresh nor a failed write stops observation; versions.json is written
     // whenever it differs, so one that failed is retried on the next tick.
-    if (v.stale)
-      console.log("refresh", JSON.stringify(await refresh(sql, { fetch: f }).catch((e: Error) => ({ error: e.message }))));
-    console.log("versions", JSON.stringify(await materializeVersions(env.BUCKET, sql).catch((e: Error) => ({ error: e.message }))));
+    if (v.stale) await step(sql, "refresh", () => refresh(sql, { fetch: f }));
+    await step(sql, "versions", () => materializeVersions(env.BUCKET, sql), (w) => ({ ok: true, detail: { written: w.length } }));
     for (const u of UNIVERSES) {
       // One universe failing must not stop the other, and a failed poll still observes what the
       // last one archived.
-      console.log("poll", u, JSON.stringify(await poll(env, sql, u, f).catch((e: Error) => ({ error: e.message }))));
-      const r = await observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) })
-        .catch((e: Error) => ({ error: e.message }));
-      console.log("observe", u, JSON.stringify(r));
+      await step(sql, `poll/${u}`, () => poll(env, sql, u, f), ({ status, digest }) => ({ ok: true, detail: { status, digest } }));
+      await step(sql, `observe/${u}`, () => observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) }),
+        (r) => ({ ok: true, detail: { status: r.status, digest: r.digest, published: r.published?.length ?? 0,
+          topped_up: r.topped_up ?? 0, failed: r.failed?.length ?? 0, remaining: r.remaining ?? 0 } }));
     }
     const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - m.used());
-    console.log("capture", budget, JSON.stringify(await drain(base, sql, { budget }).catch((e: Error) => ({ error: e.message }))));
+    // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
+    await step(sql, "capture", () => drain(base, sql, { budget }),
+      (r) => ({ ok: r.status === "drained" || r.status === "out_of_subrequests", detail: { budget, ...r } }));
   } finally {
     await sql.end({ timeout: 5 });
   }

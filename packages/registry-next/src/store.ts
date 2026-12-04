@@ -606,3 +606,42 @@ export async function status(sql: Db) {
     from observations order by universe, obs_ts desc, seen_at desc`;
   return { publications: [...publications], cas, observations: [...observations] };
 }
+
+// GET /status (#265): counts and timestamps only, one query per group.
+// ponytail: the capture group is one scan of capture_queue per call; if that table outgrows it,
+// keep the counts in cron_state from the drain instead.
+export async function publicStatus(sql: Db) {
+  const cron = await sql`select step, at, ok, detail from cron_state order by step`;
+  const queue = await sql`select kind, status, count(*)::int as count,
+      count(*) filter (where done_at > now() - interval '24 hours')::int as last_24h,
+      min(expires_at) filter (where status = 'pending') as oldest_expires_at
+    from capture_queue group by 1, 2 order by 1, 2`;
+  const observations = await sql`select distinct on (universe) universe, obs_ts, processed_at
+    from observations order by universe, obs_ts desc, seen_at desc`;
+  // A package is blocked when its latest decision in the version does not propagate; it counts
+  // under each rule that failed.
+  const coverage = await sql`with v as (select bioc_version, role from bioc_versions where role is not null),
+      latest as (select distinct on (d.bioc_version, d.package) d.bioc_version, d.propagate, d.reasons
+        from gate_decisions d join v using (bioc_version)
+        order by d.bioc_version, d.package, d.decided_at desc, d.id desc)
+    select v.role, v.bioc_version,
+      (select coalesce(jsonb_object_agg(repo, n), '{}') from (select repo, count(*)::int as n from publications p
+        where p.bioc_version = v.bioc_version and p.superseded_at is null group by repo) x) as publications,
+      (select count(*)::int from latest l where l.bioc_version = v.bioc_version and not l.propagate) as blocked,
+      (select coalesce(jsonb_object_agg(rule, n), '{}') from (select r->>'rule' as rule, count(*)::int as n
+        from latest l, jsonb_array_elements(l.reasons) r
+        where l.bioc_version = v.bioc_version and not l.propagate and not (r->>'ok')::boolean group by 1) x) as blocked_by_rule
+    from v order by v.role desc`;
+  const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
+  const oldest = pending.length ? new Date(Math.min(...pending)) : null;
+  return {
+    cron: [...cron],
+    capture: {
+      queue: queue.map(({ kind, status, count, last_24h }) => ({ kind, status, count, last_24h })),
+      oldest_pending_expires_at: oldest,
+      margin_days: oldest ? Math.round((+oldest - Date.now()) / 864e4) / 10 : null,
+    },
+    observations: [...observations],
+    coverage: [...coverage],
+  };
+}

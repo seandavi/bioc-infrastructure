@@ -66,6 +66,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
+| `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage. Counts and timestamps only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
@@ -74,6 +75,44 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Rewrites one repository's files from the database. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered. |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
+
+### GET /status
+
+What `packages/health` reads (its `registry-next` source), so its shape is a contract: fields may
+be added, none renamed or removed without changing that source in the same pull request.
+`/openapi.json` has the schema (`Status`). Timestamps are ISO 8601 UTC.
+
+```json
+{
+  "cron": [{"step": "capture", "at": "…", "ok": true, "detail": {"budget": 9100, "status": "drained", "done": 50, "gone": 0, "present": 0}}],
+  "capture": {
+    "queue": [{"kind": "log", "status": "pending", "count": 120, "last_24h": 0}],
+    "oldest_pending_expires_at": "…",
+    "margin_days": 41.3
+  },
+  "observations": [{"universe": "bioc", "obs_ts": "…", "processed_at": "…"}],
+  "coverage": [{"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300}, "blocked": 12,
+                "blocked_by_rule": {"families": 9, "deps": 4}}]
+}
+```
+
+- `cron`: one row per step, upserted each time the step runs (`cron_state`): `refresh` (only when
+  `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}` and `capture`.
+  `at` is when the step finished. `ok` false with `detail.error` (at most 500 characters) when it
+  threw; `capture` is also not ok when the drain `stopped` on an error or was `skipped` (no
+  token). Otherwise `detail` is a summary: `poll` `{status, digest}`, `observe` `{status, digest,
+  published, topped_up, failed, remaining}` as counts, `capture` the drain's result and its
+  `budget`. The newest `at` is when the cron last ran.
+- `capture.queue`: `capture_queue` rows by `kind` and `status`, with `last_24h` the ones settled
+  (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
+  pending row, and `margin_days` the days left until it (negative once passed); both null with
+  nothing pending.
+- `observations`: each universe's newest observation; `processed_at` null while `observe` has not
+  finished it.
+- `coverage`: the versions holding the `release` and `devel` roles: current publications by
+  repository, and `blocked`, the packages whose latest gate decision in that version does not
+  propagate, also counted by each rule that failed (`blocked_by_rule`; one package can fail
+  several).
 
 ### Repository files
 
@@ -215,7 +254,8 @@ depends on it waits), so watch `failed` rather than loop blindly.
 The cron refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
 state and a release roll's rebuild wave), and drains the capture queue. A failed step is logged and does not stop the next; a failed poll still
-observes what the last one archived.
+observes what the last one archived. Each step's outcome is kept in `cron_state` and served by
+[`GET /status`](#get-status); failing to record it does not stop the cron either.
 
 Seeding from bioconductor.org was removed (#233). The publications it made (`origin:
 "bioconductor"`) stay, and an r-universe build of that version or a newer one still replaces one.

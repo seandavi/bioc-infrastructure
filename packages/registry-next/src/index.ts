@@ -12,7 +12,7 @@ import { UNIVERSES } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson } from "./metadata.ts";
 import repo from "./repo.ts";
 import {
-  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, published, repoRows,
+  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, publicStatus, published, repoRows,
 } from "./store.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
@@ -51,7 +51,7 @@ app.use("/admin/*", async (c, next) => {
 });
 
 // The public routes are readable from any page.
-for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*"]) app.use(path, cors());
+for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status"]) app.use(path, cors());
 
 // Every error is {error}, as a schema failure is (a malformed JSON body never reaches the
 // schema). A 500's message can name internals, so it goes to the log, not the caller.
@@ -301,6 +301,43 @@ app.openapi(createRoute({
   if (!doc) return c.json({ error: "not found" }, 404);
   // Recent jobs still gain captures and siblings; five minutes is fresh enough for a page.
   return c.json(doc, 200, { "cache-control": "public, max-age=300" });
+});
+
+// ---------- GET /status ----------
+
+// Is the registry healthy, and is the build record keeping up (#265). Public: counts and
+// timestamps only. A contract, documented in README.md ("GET /status"); packages/health reads it.
+const TS = z.string().openapi({ format: "date-time" });
+const Status = z.object({
+  cron: z.array(z.object({
+    step: z.string().openapi({ description: "refresh, versions, poll/{universe}, observe/{universe} or capture" }),
+    at: TS, ok: z.boolean(), detail: z.object({}).passthrough().openapi({ description: "the step's summary, or {error}" }),
+  })),
+  capture: z.object({
+    queue: z.array(z.object({
+      kind: z.enum(["log", "check"]), status: z.enum(["pending", "done", "gone"]), count: z.number(),
+      last_24h: z.number().openapi({ description: "settled (done_at) in the last 24 hours" }),
+    })),
+    oldest_pending_expires_at: TS.nullable(),
+    margin_days: z.number().nullable().openapi({ description: "days until the oldest pending capture expires upstream" }),
+  }),
+  observations: z.array(z.object({ universe: z.string(), obs_ts: TS, processed_at: TS.nullable() })),
+  coverage: z.array(z.object({
+    role: z.enum(["release", "devel"]), bioc_version: z.string(),
+    publications: z.record(z.string(), z.number()).openapi({ description: "current publications by repository" }),
+    blocked: z.number().openapi({ description: "packages whose latest gate decision does not propagate" }),
+    blocked_by_rule: z.record(z.string(), z.number()).openapi({ description: "blocked packages by failing rule; one can fail several" }),
+  })),
+}).openapi("Status");
+
+app.openapi(createRoute({
+  method: "get", path: "/status",
+  summary: "The cron's last run per step, the capture queue, observation lag and coverage. A minute of cache.",
+  responses: { 200: json(Status, "Counts and timestamps") },
+}), async (c) => {
+  // The rows carry Dates, which c.json() serializes as the schema's strings.
+  const doc = await publicStatus(c.get("sql")) as unknown as z.infer<typeof Status>;
+  return c.json(doc, 200, { "cache-control": "public, max-age=60" });
 });
 
 // The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe and capture.
