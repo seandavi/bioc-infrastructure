@@ -10,7 +10,10 @@ import { materialize, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
-import { REPOS, biocVersion, status, statusSnapshot } from "./store.ts";
+import { normArch } from "./dcf.ts";
+import {
+  IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, recordBinaryChecks, status, statusSnapshot,
+} from "./store.ts";
 
 const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
 
@@ -132,6 +135,34 @@ admin.post("/materialize", async (c) => {
   if (!v || !(REPOS as readonly string[]).includes(repo))
     return c.json({ error: `bioc_version must be known and repo one of ${REPOS.join(", ")}` }, 400);
   return c.json({ written: await materialize(c.env.BUCKET, c.get("sql"), v.bioc_version, repo) });
+});
+
+// The load checker's results (ADR 0018), one image and arch per call: recorded, then every
+// repository holding one of those binaries is rewritten, so a binary that loaded is listed.
+// A detail longer than 2000 characters keeps its end, where an error says what failed.
+const CheckBody = z.object({
+  image: z.string().regex(IMAGE_BY_DIGEST), image_tag: z.string().max(200).nullish().transform((v) => v ?? null),
+  arch: z.enum(["x86_64", "aarch64"]),
+  results: z.array(z.object({
+    sha256: z.string().regex(/^[0-9a-f]{64}$/), ok: z.boolean(),
+    detail: z.string().nullish().transform((v) => (v == null ? null : v.slice(-2000))),
+  })).min(1).max(500)
+    .refine((rs) => new Set(rs.map((r) => r.sha256)).size === rs.length, "a sha256 appears twice"),
+});
+admin.post("/binary-checks", async (c) => {
+  const parsed = CheckBody.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success)
+    return c.json({ error: parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ") }, 400);
+  const { image, image_tag, arch, results } = parsed.data, sql = c.get("sql");
+  let touched: [string, string][];
+  try {
+    touched = await recordBinaryChecks(sql, image, image_tag, normArch(arch), results);
+  } catch (e) {
+    if (e instanceof UnknownBinaries) return c.json({ error: e.message }, 400);
+    throw e;
+  }
+  await write(c.env, sql, touched);
+  return c.json({ recorded: results.length, materialized: touched.map(([v, repo]) => `${v}/${repo}`) });
 });
 
 admin.get("/status", async (c) => c.json(await status(c.get("sql"))));

@@ -8,11 +8,13 @@ import type { Env } from "./db.ts";
 import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
-import { UNIVERSES } from "./observe.ts";
+import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson } from "./metadata.ts";
+import { linuxDir, normArch } from "./dcf.ts";
 import repo from "./repo.ts";
 import {
-  REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, published, repoRows,
+  IMAGE_BY_DIGEST, REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
+  published, repoRows,
 } from "./store.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
@@ -133,6 +135,7 @@ app.doc("/openapi.json", {
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
     "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
+    "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
     "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
     "`data/experiment`, `workflows` or `books`. Install with",
@@ -326,6 +329,56 @@ app.openapi(createRoute({
   const doc = await casDoc(c.get("sql"), c.req.valid("param").sha256);
   if (!doc) return c.json({ error: "not found" }, 404);
   return c.json(doc, 200);
+});
+
+// ---------- Linux binary load checks (ADR 0018) ----------
+
+// What the load checker (a GitHub Actions job in the bioconductor_docker image) asks for: compiled
+// Linux binaries of a version not yet checked in its image. It downloads each from `path` and
+// reports through POST /admin/binary-checks.
+// ponytail: one distro, the one r-universe and bioconductor_docker build on; a query parameter
+// when there is a second.
+const CHECK_DISTRO = "resolute";
+const IMAGE = z.string().regex(IMAGE_BY_DIGEST)
+  .openapi({ description: "The image by digest", example: `bioconductor/bioconductor_docker@sha256:${"0".repeat(64)}` });
+const PendingBinary = z.object({
+  package: z.string(), version: z.string(), sha256: z.string(), repo: z.string(),
+  path: z.string().openapi({ description: "Where to download it, relative to this Worker", example: "/packages/3.25/bioc/bin/linux/resolute-x86_64/4.7/src/contrib/limma_4.1.3.tar.gz" }),
+});
+app.openapi(createRoute({
+  method: "get", path: "/api/v1/binary-checks/pending",
+  summary: "Compiled Linux binaries of a version's current publications not yet load-checked in an image, dependencies first",
+  request: {
+    query: z.object({
+      bioc_version: VERSION,
+      arch: z.enum(["x86_64", "aarch64"]).openapi({ description: "As R.version$arch spells it" }),
+      image: IMAGE,
+      limit: z.string().regex(/^\d{1,3}$/).default("100").refine((v) => Number(v) >= 1 && Number(v) <= 500, "limit must be 1..500")
+        .openapi({ description: "1..500", example: "100" }),
+    }),
+  },
+  responses: {
+    200: json(z.object({
+      bioc_version: z.string(), r_minor: z.string(), arch: z.string(), image: z.string(), binaries: z.array(PendingBinary),
+    }), "At most limit binaries, each after its pending dependencies, else by name"),
+    400: json(Err, "A malformed parameter"),
+    404: json(Err, "A version with no R line"),
+  },
+}), async (c) => {
+  const q = c.req.valid("query");
+  const sql = c.get("sql");
+  const v = await resolve(sql, q.bioc_version);
+  if (!v.bioc_version || !v.r_minor) return c.json({ error: "not found" }, 404);
+  // ponytail: every pending row is read and ordered here, then cut to limit: a version has ~1,000
+  // compiled packages, a few hundred kB.
+  const all = await pendingBinaryChecks(sql, {
+    bioc_version: v.bioc_version, r_minor: v.r_minor, arch: normArch(q.arch), distro: CHECK_DISTRO, image: q.image,
+  });
+  const binaries = depOrder(all).slice(0, Number(q.limit)).map((b) => ({
+    package: b.package, version: b.version, sha256: b.sha256, repo: b.repo,
+    path: `/packages/${v.bioc_version}/${b.repo}/${linuxDir(CHECK_DISTRO, q.arch, v.r_minor!)}/${b.filename}`,
+  }));
+  return c.json({ bioc_version: v.bioc_version, r_minor: v.r_minor, arch: q.arch, image: q.image, binaries }, 200);
 });
 
 // ---------- captured build output ----------
