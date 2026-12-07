@@ -7,7 +7,11 @@
   // Without this flag a fetch from one Worker to another on the same account's
   // workers.dev subdomain answers 404.
   "compatibility_flags": ["global_fetch_strictly_public"],
-  "observability": { "enabled": true },
+  // Workers Logs keeps 1% of invocations: enough for ad-hoc debugging in the
+  // dashboard. At 100% it billed ~174M invocations/month (~$90) for a record
+  // nothing reads; the access log of record is Logpush (ADR 0002), which is
+  // not affected by this rate (checked against Analytics Engine counts, #279).
+  "observability": { "enabled": true, "head_sampling_rate": 0.01 },
 
   // Trace events -- and with them the access record this Worker console.logs --
   // are only shipped to Logpush for Workers that opt in here. The account-wide
