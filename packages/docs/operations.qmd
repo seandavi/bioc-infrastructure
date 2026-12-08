@@ -19,6 +19,7 @@ access to the Cloudflare account, the sync host, or the credentials the sync use
 | Component | Where it runs | Operated by | How a failure is noticed |
 |---|---|---|---|
 | `bioconductor.org` DNS zone, `bioc-site` Worker, R2 bucket `bioc-site` | Cloudflare, on a personal account. Moving to a Bioconductor account is [deferred](cloudflare-account-migration.qmd) | Sean Davis | bioc-edge [`health.yml`](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml), daily, from GitHub Actions |
+| `bioconductor.org` DNS records | YAML in [Bioconductor/dns](https://github.com/Bioconductor/dns), applied to the Cloudflare zone by octoDNS when a PR merges. See [change a DNS record](#change-dns) | Bioconductor core team: lshep, vjcitn, jwokaty, seandavi (code owners; two approvals per change) | The repo's nightly drift check fails when Cloudflare and the YAML disagree |
 | Registrar and the Route53 zone kept as the DNS rollback target | AWS | Not recorded on this site | None |
 | `bioc-sync` (hourly), `bioc-reconcile` (weekly, Sunday 04:00) | systemd user units on onclappc02, running from the ops clone `/data/davsean/bioc-ops/bioc-infrastructure/packages/edge` | Sean Davis | A GitHub issue in bioc-infrastructure titled `bioc-sync.service is failing` (or `bioc-reconcile…`), opened or commented on by `bioc-notify@` |
 | `bioc-logpush-check` (daily 07:15 local) | systemd user unit on onclappc02, from `/data/davsean/bioc-ops/bioc-infrastructure/packages/traffic` | Sean Davis | The same `bioc-notify@` issue in bioc-infrastructure |
@@ -169,6 +170,25 @@ on production):
   do not run the re-upload command it prints for that key.
 - Mirrors that already synced the file keep it.
 
+### Change a DNS record {#change-dns}
+
+Since 2026-12-08, every record in the `bioconductor.org` zone is in
+`zones/bioconductor.org.yaml` in [Bioconductor/dns](https://github.com/Bioconductor/dns), managed with
+[octoDNS](https://github.com/octodns/octodns). To add, change or remove a record:
+
+1. Open a pull request in [Bioconductor/dns](https://github.com/Bioconductor/dns) that edits the YAML. The repository README has examples
+   for A, CNAME, TXT, MX and Cloudflare-proxied records.
+2. CI lints and validates the file and comments the plan: the exact creates, updates and
+   deletes Cloudflare will see.
+3. Two of the code owners approve, and the PR merges. CI applies the plan to Cloudflare.
+
+CI uses a Cloudflare API token that can edit DNS records in this zone and nothing else.
+Zone settings, Worker routes, page rules, the apex NS records and the registrar are not
+managed there. Records that Worker custom domains create (`reviewer`) are marked `ignored`.
+
+Don't edit records in the Cloudflare dashboard: the next merge reverts the edit, and the
+nightly drift check fails until the YAML matches.
+
 ### Roll back DNS {#rollback-dns}
 
 The Route53 zone and CloudFront are kept as the rollback target, and records are frozen
@@ -181,6 +201,10 @@ until 2026-10-12: change no DNS record in either zone, or make the same change i
 - **Cloudflare's DNS service is the problem:** put the Route53 nameservers back at the
   registrar. Most resolvers follow within an hour, some take a day. Steps and the four
   nameservers: [change the nameservers](dns-cutover.qmd#change-the-nameservers).
+
+A dashboard edit made during an emergency must be copied into the YAML in
+[Bioconductor/dns](https://github.com/Bioconductor/dns) right after, or the next merge
+there undoes it ([change a DNS record](#change-dns)).
 
 Both depend on master and CloudFront still running, which they will until
 [M2](roadmap.qmd).

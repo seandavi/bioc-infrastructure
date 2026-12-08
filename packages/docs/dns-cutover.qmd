@@ -15,6 +15,10 @@ team — treat every status and finding below as the reviewer's read, not a deci
 Probes were run from the open internet with no VPN/internal access, so "no response"
 below means *not reachable from outside*, not necessarily dead.
 
+Updated 2026-12-08: the zone's records are now managed as YAML in [Bioconductor/dns](https://github.com/Bioconductor/dns)
+([change a DNS record](operations.qmd#change-dns)). The zone files under `dns/` are the
+migration record, not the current zone.
+
 Updated 2026-09-17: the apex mechanism is settled — the zone's nameservers move to
 Cloudflare — and the [migration plan](#migration-plan) below was added.
 

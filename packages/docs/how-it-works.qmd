@@ -50,7 +50,8 @@ content (checked 2026-12-01: all four return build `24b633aa…-78472b7d` at `/`
 | `bioc-dev.cancerdatasci.org` | cancerdatasci.org (Worker custom domain) | PR previews at `/_pr/<n>/` and the latest build at `/_latest/`. Only this host serves them; on the others both prefixes are a `404`. |
 
 The Route53 zone is kept as the rollback target, with a record freeze until 2026-10-12
-([DNS runbook](dns-cutover.qmd)).
+([DNS runbook](dns-cutover.qmd)). The zone's records are kept as YAML in [Bioconductor/dns](https://github.com/Bioconductor/dns) and
+changed by pull request ([change a DNS record](operations.qmd#change-dns)).
 
 ### The route table: build first, then the mirror
 
