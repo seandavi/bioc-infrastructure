@@ -69,6 +69,15 @@ It's a redeploy, not a rebuild. Everything except data is declared in `wrangler.
 
 ### B. Build the zone in the new account (no user impact)
 
+::: {.callout-note}
+## Updated 2026-12-08: records are now in [Bioconductor/dns](https://github.com/Bioconductor/dns)
+The YAML there is the source of truth, and it carries each record's proxied flag.
+Steps 1 and 3 become: add the zone to the new account without uploading a file, create
+a token in the new account with DNS Write and Zone Read on that zone only, and run
+`octodns-sync --doit` with it. Then diff the zones (step 5). At the switch in C, replace
+the repository's `CLOUDFLARE_API_TOKEN` secret with the new token.
+:::
+
 1. Export the live zone from the **old** Cloudflare account:
    **DNS → Records → Import and Export → Export**, or
    `GET /zones/<id>/dns_records/export`. Cloudflare is now the source of truth, not

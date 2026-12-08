@@ -1,5 +1,10 @@
 # bioconductor.org zone copy
 
+> **Not the current zone.** Since 2026-12-08 the records are managed in
+> [Bioconductor/dns](https://github.com/Bioconductor/dns). The files here are the record of
+> the Route53 → Cloudflare move, and `verify-zone.sh` still works for comparing two
+> nameservers.
+
 Tooling and data for moving the `bioconductor.org` zone from Route53 to Cloudflare.
 The runbook is [`dns-cutover.qmd`](../dns-cutover.qmd#migration-plan).
 
