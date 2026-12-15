@@ -16,6 +16,11 @@ if [[ -z $bucket ]]; then
   echo "CHECKS_BUCKET is unset: name the bucket to publish to" >&2
   exit 2
 fi
+# A bare R2 bucket name only: a path (bioc-site/x) would slip past the check below.
+if [[ ! $bucket =~ ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$ ]]; then
+  echo "CHECKS_BUCKET must be a bare bucket name, got: $bucket" >&2
+  exit 2
+fi
 # bioc-site is production's bucket; nothing there reads checks/ and nothing here may write it.
 if [[ $bucket == bioc-site ]]; then
   echo "refusing to publish to bioc-site" >&2
