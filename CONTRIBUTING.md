@@ -37,6 +37,8 @@ No credentials are needed to contribute; deploys are manual and maintainer-only.
   current system.
 - **ADRs are immutable.** To change a decision, write a new ADR that supersedes the old one, and
   link both ways. Clearly dated amendments are fine; silent edits are not.
+- **Draft ADRs are the exception:** an ADR with status Draft may be edited in place, with each
+  edit dated in its Revisions section, until it is accepted.
 - New pages need a sidebar entry in `packages/docs/_quarto.yml`.
 
 ## Pull requests
