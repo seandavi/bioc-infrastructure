@@ -82,10 +82,9 @@
       // Previews stay off while this Worker reads a production bucket
       // (ADR 0019, "Whether previews isolate R2").
       "preview_urls": false,
-      // dev.bioconductor.org is added here once its DNS record exists in
-      // Bioconductor/dns:
-      //   { "pattern": "dev.bioconductor.org/*", "zone_name": "bioconductor.org" }
-      "routes": [],
+      // A Worker custom domain: Cloudflare creates the DNS record and certificate.
+      // Bioconductor/dns lists the name as octoDNS-ignored (Bioconductor/dns#2).
+      "routes": [{ "pattern": "dev.bioconductor.org", "custom_domain": true }],
       "triggers": { "crons": [] },
       "logpush": false,
       "r2_buckets": [
