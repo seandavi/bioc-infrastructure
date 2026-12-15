@@ -14,7 +14,9 @@ in the root `AGENTS.md`.
   (`DEST` in `.env`).
 - **Credentials:** `./make-env.sh` pulls them from Secret Manager into a gitignored `.env`.
   Never commit one, and never write a secret's value into a file or an issue.
-- **Worker deploys are manual** (`npx wrangler deploy` in `worker/`), by the maintainer.
+- **Deploys:** `bioc-site-dev` deploys by Workers Builds on merge to `main` (`--env dev`). Production
+  (`npx wrangler deploy` in `worker/`) is by hand from a clean `origin/main`, with `--tag <sha>`. See the
+  root AGENTS.md.
 - **Access-log analytics moved to `packages/traffic`.** `ANALYTICS.local.md`, if present, is a
   local, untracked note.
 - Findings about upstream bioconductor.org infrastructure go to the Bioconductor team privately

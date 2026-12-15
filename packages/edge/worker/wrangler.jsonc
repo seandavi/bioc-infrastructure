@@ -76,6 +76,7 @@
   // the release-roll clock, or put its requests in production's access log.
   "env": {
     "dev": {
+      // Deployed by Cloudflare Workers Builds on every merge to main (ADR 0019, #307).
       "name": "bioc-site-dev",
       "workers_dev": true,
       // Previews stay off while this Worker reads a production bucket

@@ -16,6 +16,11 @@ each package's own `AGENTS.md` or `README.md` covers that package. These rules a
 - **Workflows** are `.github/workflows/<package>-<name>.yml`, path-filtered to their package.
   A workflow that checks out the repository sets `defaults.run.working-directory:
   packages/<package>`; one that doesn't, mustn't.
-- **CI never deploys a Worker.** Deploys are manual, by the maintainer.
+- **Deploys follow [ADR 0019](https://seandavi.github.io/bioc-infrastructure/adr/0019-workers-builders-and-content-deploy-on-their-own.html)**
+  (draft, in use). `bioc-site-dev` deploys through Cloudflare Workers Builds on every merge to `main`.
+  Agents may deploy any dev environment without asking. Production Workers are still deployed by
+  hand, from a clean checkout of `origin/main`, with `--tag <sha>`, until production follows dev
+  (#309). Approval is still needed for migrations, Workflow class changes, DNS, buckets, credentials
+  and R2 deletions.
 - **Link ADRs by their published URL**
   (`https://seandavi.github.io/bioc-infrastructure/adr/…html`), which survives file moves.
