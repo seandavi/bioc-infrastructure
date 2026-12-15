@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 740" width="1480" height="740" role="img" aria-label="What runs where: production and dev environments of bioconductor.org">
+<title>What runs where: production and dev environments of bioconductor.org</title>
+<defs><marker id="ah-MUTED" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a9b8ca"/></marker><marker id="ah-BLUE" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4aa8e8"/></marker><marker id="ah-GREEN" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9fd05a"/></marker><marker id="ah-AMBER" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f2b441"/></marker><marker id="ah-CORAL" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#ff7a66"/></marker><marker id="ah-VIOLET" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b49cff"/></marker></defs>
+<text x="30" y="40" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#a9b8ca" font-weight="700" text-anchor="start" xml:space="preserve">SOURCES</text>
+<text x="330" y="40" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#a9b8ca" font-weight="700" text-anchor="start" xml:space="preserve">JOBS THAT WRITE</text>
+<text x="640" y="40" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#a9b8ca" font-weight="700" text-anchor="start" xml:space="preserve">R2 BUCKETS</text>
+<text x="970" y="40" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#a9b8ca" font-weight="700" text-anchor="start" xml:space="preserve">WORKERS</text>
+<text x="1250" y="40" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#a9b8ca" font-weight="700" text-anchor="start" xml:space="preserve">HOSTNAMES</text>
+<rect x="30" y="60" width="250" height="95" rx="12" fill="#f2b4411a" stroke="#f2b441" stroke-width="2"/>
+<text x="46" y="90" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">master</text>
+<text x="46" y="120" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">legacy docroot</text>
+<text x="46" y="142" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">(BBS output, nanoc)</text>
+<rect x="30" y="215" width="250" height="120" rx="12" fill="#4aa8e81a" stroke="#4aa8e8" stroke-width="2"/>
+<text x="46" y="245" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioconductor.org</text>
+<text x="46" y="275" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">repo, astro branch:</text>
+<text x="46" y="297" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">content + site</text>
+<text x="46" y="319" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">builder (Astro)</text>
+<rect x="30" y="400" width="250" height="95" rx="12" fill="#9fd05a1a" stroke="#9fd05a" stroke-width="2"/>
+<text x="46" y="430" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioc-infrastructure</text>
+<text x="46" y="460" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">packages/checks</text>
+<text x="46" y="482" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">(Astro)</text>
+<rect x="30" y="560" width="250" height="120" rx="12" fill="#b49cff1a" stroke="#b49cff" stroke-width="2"/>
+<text x="46" y="590" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">registry-next</text>
+<text x="46" y="620" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">Worker + bucket</text>
+<text x="46" y="642" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">bioc-registry,</text>
+<text x="46" y="664" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">fed by r-universe</text>
+<rect x="330" y="60" width="240" height="95" rx="12" fill="#f2b4411a" stroke="#f2b441" stroke-width="2"/>
+<text x="346" y="90" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioc-sync</text>
+<text x="346" y="120" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">hourly rsync,</text>
+<text x="346" y="142" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">operations host</text>
+<rect x="330" y="215" width="240" height="120" rx="12" fill="#4aa8e81a" stroke="#4aa8e8" stroke-width="2"/>
+<text x="346" y="245" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">astro.yml</text>
+<text x="346" y="275" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">CI on merge</text>
+<text x="346" y="297" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">to astro</text>
+<rect x="330" y="400" width="240" height="95" rx="12" fill="#9fd05a1a" stroke="#9fd05a" stroke-width="2"/>
+<text x="346" y="430" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">checks-publish</text>
+<text x="346" y="460" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">CI, hourly</text>
+<rect x="640" y="60" width="260" height="230" rx="12" fill="#4aa8e81a" stroke="#4aa8e8" stroke-width="2"/>
+<text x="656" y="90" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioc-site</text>
+<text x="656" y="120" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">mirror of master</text>
+<text x="656" y="142" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">  (root keys)</text>
+<text x="656" y="164" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">site/&lt;id&gt;/, site/latest</text>
+<text x="656" y="186" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">packages/stats/</text>
+<text x="656" y="208" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">releases &lt;= 3.22</text>
+<rect x="640" y="360" width="260" height="135" rx="12" fill="#9fd05a1a" stroke="#9fd05a" stroke-width="2"/>
+<text x="656" y="390" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioc-web</text>
+<text x="656" y="420" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">site/&lt;id&gt;/, site/dev</text>
+<text x="656" y="442" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">checks/</text>
+<text x="656" y="464" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">(new, dev only)</text>
+<rect x="970" y="110" width="220" height="110" rx="12" fill="#4aa8e81a" stroke="#4aa8e8" stroke-width="2"/>
+<text x="986" y="140" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioc-site</text>
+<text x="986" y="170" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">production</text>
+<text x="986" y="192" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">mirror fallback on</text>
+<rect x="970" y="380" width="220" height="110" rx="12" fill="#9fd05a1a" stroke="#9fd05a" stroke-width="2"/>
+<text x="986" y="410" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="20" fill="#e8eef6" font-weight="650" text-anchor="start" xml:space="preserve">bioc-site-dev</text>
+<text x="986" y="440" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">SITE_ENV=dev</text>
+<text x="986" y="462" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="15" fill="#a9b8ca" font-weight="400" text-anchor="start" xml:space="preserve">no mirror fallback</text>
+<rect x="1250" y="140" width="158.88" height="26" rx="13.0" fill="#4aa8e822" stroke="#4aa8e8"/>
+<text x="1329.44" y="157" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#4aa8e8" font-weight="600" text-anchor="middle" xml:space="preserve">bioconductor.org</text>
+<rect x="1250" y="175" width="98.12" height="26" rx="13.0" fill="#4aa8e822" stroke="#4aa8e8"/>
+<text x="1299.06" y="192" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#4aa8e8" font-weight="600" text-anchor="middle" xml:space="preserve">www, next</text>
+<rect x="1250" y="420" width="193.6" height="26" rx="13.0" fill="#9fd05a22" stroke="#9fd05a"/>
+<text x="1346.8" y="437" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#9fd05a" font-weight="600" text-anchor="middle" xml:space="preserve">dev.bioconductor.org</text>
+<path d="M280,107 L325,107" fill="none" stroke="#f2b441" stroke-width="2.2" marker-end="url(#ah-AMBER)"/>
+<path d="M570,107 L635,107" fill="none" stroke="#f2b441" stroke-width="2.2" marker-end="url(#ah-AMBER)"/>
+<path d="M280,275 L325,275" fill="none" stroke="#4aa8e8" stroke-width="2.2" marker-end="url(#ah-BLUE)"/>
+<path d="M570,255 L605,255 L605,200 L635,200" fill="none" stroke="#4aa8e8" stroke-width="2.2" marker-end="url(#ah-BLUE)"/>
+<rect x="555.73" y="215.0" width="88.54" height="26" rx="6" fill="#020617" stroke="#4aa8e8" stroke-width="1"/>
+<text x="600" y="233.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#4aa8e8" font-weight="500" text-anchor="middle" xml:space="preserve">site/&lt;id&gt;</text>
+<path d="M900,165 L965,165" fill="none" stroke="#4aa8e8" stroke-width="2.2" marker-end="url(#ah-BLUE)"/>
+<path d="M1190,160 L1245,155" fill="none" stroke="#4aa8e8" stroke-width="2.2" marker-end="url(#ah-BLUE)"/>
+<path d="M280,640 L950,640 L950,200 L965,200" fill="none" stroke="#b49cff" stroke-width="2.2" marker-end="url(#ah-VIOLET)"/>
+<rect x="611.4" y="627.0" width="177.2" height="26" rx="6" fill="#020617" stroke="#b49cff" stroke-width="1"/>
+<text x="700" y="645.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#b49cff" font-weight="500" text-anchor="middle" xml:space="preserve">Linux binaries, 3.25</text>
+<path d="M570,300 L610,300 L610,395 L635,395" fill="none" stroke="#9fd05a" stroke-width="2.2" stroke-dasharray="7 6" marker-end="url(#ah-GREEN)"/>
+<rect x="515.73" y="328.0" width="88.54" height="44" rx="6" fill="#020617" stroke="#9fd05a" stroke-width="1"/>
+<text x="560" y="346.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#9fd05a" font-weight="500" text-anchor="middle" xml:space="preserve">site/dev</text>
+<text x="560" y="364.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#9fd05a" font-weight="500" text-anchor="middle" xml:space="preserve">(planned)</text>
+<path d="M280,447 L325,447" fill="none" stroke="#9fd05a" stroke-width="2.2" marker-end="url(#ah-GREEN)"/>
+<path d="M570,447 L635,447" fill="none" stroke="#9fd05a" stroke-width="2.2" marker-end="url(#ah-GREEN)"/>
+<rect x="566.79" y="457.0" width="72.42" height="26" rx="6" fill="#020617" stroke="#9fd05a" stroke-width="1"/>
+<text x="603" y="475.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#9fd05a" font-weight="500" text-anchor="middle" xml:space="preserve">checks/</text>
+<path d="M900,430 L965,430" fill="none" stroke="#9fd05a" stroke-width="2.2" marker-end="url(#ah-GREEN)"/>
+<path d="M900,260 L935,260 L935,405 L965,405" fill="none" stroke="#9fd05a" stroke-width="2.2" marker-end="url(#ah-GREEN)"/>
+<rect x="785.4300000000001" y="313.0" width="169.14" height="44" rx="6" fill="#020617" stroke="#9fd05a" stroke-width="1"/>
+<text x="870" y="331.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#9fd05a" font-weight="500" text-anchor="middle" xml:space="preserve">archive, read-only:</text>
+<text x="870" y="349.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#9fd05a" font-weight="500" text-anchor="middle" xml:space="preserve">&lt;= 3.22</text>
+<path d="M1190,435 L1245,433" fill="none" stroke="#9fd05a" stroke-width="2.2" marker-end="url(#ah-GREEN)"/>
+<path d="M280,600 L1110,600 L1110,495" fill="none" stroke="#b49cff" stroke-width="2.2" stroke-dasharray="7 6" marker-end="url(#ah-VIOLET)"/>
+<rect x="571.1" y="587.0" width="257.8" height="26" rx="6" fill="#020617" stroke="#b49cff" stroke-width="1"/>
+<text x="700" y="605.0" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#b49cff" font-weight="500" text-anchor="middle" xml:space="preserve">package repositories (planned)</text>
+<text x="30" y="720" font-family="'JetBrains Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="14" fill="#a9b8ca" font-weight="700" text-anchor="start" xml:space="preserve">LEGEND</text>
+<line x1="120" y1="715" x2="160" y2="715" stroke="#4aa8e8" stroke-width="3"/>
+<text x="168" y="720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#e8eef6" font-weight="400" text-anchor="start" xml:space="preserve">production path</text>
+<line x1="350" y1="715" x2="390" y2="715" stroke="#9fd05a" stroke-width="3"/>
+<text x="398" y="720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#e8eef6" font-weight="400" text-anchor="start" xml:space="preserve">dev path</text>
+<line x1="580" y1="715" x2="620" y2="715" stroke="#f2b441" stroke-width="3"/>
+<text x="628" y="720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#e8eef6" font-weight="400" text-anchor="start" xml:space="preserve">legacy (master)</text>
+<line x1="810" y1="715" x2="850" y2="715" stroke="#b49cff" stroke-width="3"/>
+<text x="858" y="720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#e8eef6" font-weight="400" text-anchor="start" xml:space="preserve">registry</text>
+<line x1="1040" y1="715" x2="1080" y2="715" stroke="#a9b8ca" stroke-width="3" stroke-dasharray="7 6"/>
+<text x="1088" y="720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="14" fill="#e8eef6" font-weight="400" text-anchor="start" xml:space="preserve">planned, not running yet</text>
+</svg>
