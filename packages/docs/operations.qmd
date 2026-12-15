@@ -114,16 +114,21 @@ A failed `bioc-sync` opens (or comments on) the issue `bioc-sync.service is fail
 bioc-infrastructure, with the run's journal and log files.
 
 1. Read the issue, or `journalctl --user -u bioc-sync.service -n 100`.
-2. If rsync failed (the log says "aborting before touching R2"), nothing in R2 changed.
-   Fix the cause (the log and `.err` file say what rsync hit), then run one now:
+2. If rsync failed (the log says "aborting before touching R2") or the run was killed (the
+   journal says "start operation timed out"; the unit allows six hours), nothing in R2
+   changed, but the mirror holds whatever rsync had pulled by then. Fix the cause (the log
+   and `.err` file say what rsync hit), then run one now:
    `systemctl --user start bioc-sync.service`. Rsync exits 23 and 24 (unreadable or vanished
    files) are expected and do not fail the run.
-3. If the run failed after uploading started, the next run does not retry files it already
-   pulled. Run the checksum pass, which reports what is missing or different in R2 and
-   prints the `rclone copy` command that re-uploads it:
-   `systemctl --user start bioc-reconcile.service`. It hashes the whole local mirror and
-   takes hours (the unit allows 12); it holds the mirror lock, so hourly syncs skip while it
-   runs.
+3. The next run that reaches the upload step also uploads what the failed runs pulled: it
+   prints `replaying sync-….log` for each one. `sync.uploaded`, next to the logs, names the
+   last log whose changes reached R2, and every log after it is replayed. To replay from an
+   earlier run, write that run's log name into `sync.uploaded` before starting the sync.
+   Logs are kept for 14 days. For anything older, or if in doubt, run the checksum pass,
+   which reports what is missing or different in R2 and prints the `rclone copy` command
+   that re-uploads it: `systemctl --user start bioc-reconcile.service`. It hashes the whole
+   local mirror and takes hours (the unit allows 12); it holds the mirror lock, so hourly
+   syncs skip while it runs.
 4. If the purge step failed, the files are in R2 but the edge may still serve old copies.
    Purge the keys from the run's log ([below](#purge)).
 5. When a run succeeds (`systemctl --user status bioc-sync.service`), close the issue.

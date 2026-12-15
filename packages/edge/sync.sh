@@ -153,6 +153,30 @@ if [[ -n ${RSYNC_SRC:-} ]]; then
   awk -F'|' '$1 ~ /^>f/         {print $2}' "$log" > "$cand"
   awk -F'|' '$1 ~ /^\*deleting/ && $2 !~ /\/$/ {print $2}' "$log" > "$gone"
 
+  # A run that ends after pulling but before its uploads finish -- killed by
+  # the unit's TimeoutStartSec during a long pull, an rsync error, a failed
+  # rclone -- leaves files in the mirror that R2 lacks, and no later rsync
+  # offers them again: to rsync they are current. Two such runs in a row left
+  # 3.25 data/annotation without its PACKAGES for a day (#303).
+  #
+  # So sync.uploaded names the last log whose delta reached R2, and every log
+  # after it is replayed with this run's. A replayed log is history, not state,
+  # hence the checks against the mirror: a file it pulled may be gone since,
+  # and one it deleted may be back.
+  #
+  # No sync.uploaded (the first run with this code) replays nothing. To replay
+  # by hand, write the name of the last good run's log into it.
+  last=$(cat sync.uploaded 2>/dev/null || true)
+  for f in sync-*.log; do
+    [[ -n $last && $f > $last && $f < $log ]] || continue
+    echo "replaying $f: its delta never reached R2"
+    awk -F'|' '$1 ~ /^>f/         {print $2}' "$f" |
+      while IFS= read -r k; do [[ ! -f $DEST/$k ]] || printf '%s\n' "$k"; done >> "$cand"
+    awk -F'|' '$1 ~ /^\*deleting/ && $2 !~ /\/$/ {print $2}' "$f" |
+      while IFS= read -r k; do [[ -e $DEST/$k || -L $DEST/$k ]] || printf '%s\n' "$k"; done >> "$gone"
+  done
+  sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
+
   # So rclone is the second, precise filter. --checksum compares local MD5
   # against R2's ETag and skips the byte-identical ones. Affordable only
   # because it runs over the candidate list rather than the bucket: rsync cuts
@@ -191,6 +215,7 @@ if [[ -n ${RSYNC_SRC:-} ]]; then
     [[ -s $cand ]] && rclone copy "$DEST" "r2:$BUCKET" --files-from "$cand" \
       --no-traverse --checksum --transfers 16 --log-level INFO --log-file "$rlog"
     [[ -s $gone ]] && rclone delete "r2:$BUCKET" --files-from "$gone"
+    echo "$log" > sync.uploaded
   fi
 
   # Symlinks are upstream state, not configuration: bioc-LATEST links move

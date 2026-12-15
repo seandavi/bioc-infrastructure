@@ -14,12 +14,13 @@ Contributions are accepted under the [Apache License 2.0](LICENSE).
 git clone https://github.com/seandavi/bioc-infrastructure
 cd bioc-infrastructure/packages/edge
 ./test-itemize.sh          # sync itemize logic
+./test-sync.sh             # sync.sh end to end, rclone and curl stubbed
 ./test-cutover-diff.sh     # diff tooling
 node --test worker/test.ts # the Worker (Node 22+, native TS)
 cd worker && npm install && npm run typecheck
 ```
 
-CI runs all four. No Cloudflare credentials are needed to contribute — deploys
+CI runs all five. No Cloudflare credentials are needed to contribute — deploys
 are manual and maintainer-only, and `./make-env.sh` exists so that credentials
 never live in the repo.
 

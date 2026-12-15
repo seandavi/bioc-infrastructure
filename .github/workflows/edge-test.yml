@@ -50,6 +50,11 @@ jobs:
       - name: rsync itemize parsing and scope filter
         run: ./test-itemize.sh
 
+      # sync.sh end to end with rclone and curl stubbed: a run that pulled and
+      # never uploaded is caught up by the next one (#303).
+      - name: sync replays a run that never uploaded
+        run: ./test-sync.sh
+
       # Stubs curl: no network, no token.
       - name: cache purge (retries, batching, every host and zone)
         run: ./test-cf-purge.sh
