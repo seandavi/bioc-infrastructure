@@ -1,0 +1,49 @@
+name: checks / publish
+# Builds the checks pages from registry-next and publishes them to the checks/ prefix of
+# bioc-web, which the dev Worker serves at /checks/ (#307; key contract: bucket-keys.qmd).
+# Writing R2 from CI is a builder publish, not a Worker deploy (ADR 0019). The credential is
+# scoped to bioc-web only (R2_WEB_*), and publish.sh refuses bioc-site regardless.
+on:
+  schedule:
+    - cron: "25 * * * *" # hourly; the pages show the data as of the build
+  push:
+    branches: [main]
+    paths: ['packages/checks/**', '.github/workflows/checks-publish.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    working-directory: packages/checks
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/checks/package-lock.json
+      - run: sudo apt-get update -q && sudo apt-get install -y -q rclone
+      - run: npm ci
+      - run: npm test
+      - name: Build and publish
+        env:
+          CHECKS_BUCKET: bioc-web
+          RCLONE_CONFIG_R2_TYPE: s3
+          RCLONE_CONFIG_R2_PROVIDER: Cloudflare
+          RCLONE_CONFIG_R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          RCLONE_CONFIG_R2_ACCESS_KEY_ID: ${{ secrets.R2_WEB_ACCESS_KEY_ID }}
+          RCLONE_CONFIG_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_WEB_SECRET_ACCESS_KEY }}
+          # The token has object permissions only; skip rclone's bucket-exists check.
+          RCLONE_CONFIG_R2_NO_CHECK_BUCKET: "true"
+        run: ./publish.sh

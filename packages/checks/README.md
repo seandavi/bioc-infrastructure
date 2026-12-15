@@ -61,8 +61,9 @@ in place, and pages the build no longer has are deleted. It refuses to run when 
 is unset or is `bioc-site`, production's bucket. Without `CHECKS_BASE` the build is the one the
 `bioc-checks` Worker serves at `/`, unchanged.
 
-It runs by hand for now. A CI job that publishes needs one credential: an R2 API token with
-Object Read & Write on the dev bucket only, as an rclone S3 remote (`RCLONE_REMOTE`, default
-`r2`). No other bucket, and no Workers permission.
+CI publishes it hourly, and on every change under `packages/checks/`
+(`.github/workflows/checks-publish.yml`). The credential is the `R2_WEB_*` secrets: an R2 token
+with object read and write on `bioc-web` only, nothing else. Pages show the data as of the
+build, which the header states.
 
 [Apache License 2.0](LICENSE)
