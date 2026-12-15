@@ -1,5 +1,5 @@
 // Build-time reads from the registry, over HTTP only. Each file is fetched once per build.
-import { REGISTRY, REPOS, branchFor } from "./lib.ts";
+import { REGISTRY, REPOS, branchFor, onGatingR } from "./lib.ts";
 import type { Checks } from "./lib.ts";
 
 const base = process.env.REGISTRY ?? REGISTRY;
@@ -23,7 +23,9 @@ export async function targets(): Promise<Target[]> {
   for (const version of [v.devel, v.release])
     for (const repo of REPOS) {
       const checks = await get<Checks>(`/packages/${version}/${repo}/checks.json`).catch(() => null);
-      if (checks) out.push({ branch: branchFor(version, v.devel), version, repo, checks });
+      if (!checks) continue;
+      for (const p of Object.values(checks.packages)) p.jobs = p.jobs.filter((j) => onGatingR(j, checks.gating_r));
+      out.push({ branch: branchFor(version, v.devel), version, repo, checks });
     }
   return out;
 }

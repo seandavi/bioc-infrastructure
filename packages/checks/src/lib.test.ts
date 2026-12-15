@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSections, depsDiff, note, shortConfig, sortConfigs, standing, statusLine, tags, worst } from "./lib.ts";
+import { checkSections, depsDiff, note, onGatingR, shortConfig, sortConfigs, standing, statusLine, tags, worst } from "./lib.ts";
 import type { Job, Pkg } from "./lib.ts";
 
 const job = (config: string, check: string, o: Partial<Job> = {}): Job =>
@@ -15,6 +15,15 @@ test("configs sort BiocCheck, source, linux, macOS, windows by line and arch, th
     "bioc-checks", "source", "linux-release-x86_64", "linux-devel-x86_64", "linux-devel-arm64",
     "macos-oldrel-arm64", "windows-devel-x86_64", "wasm-release"]);
   assert.equal(shortConfig("macos-oldrel-arm64"), "mac\nold arm");
+});
+
+test("platform jobs count only on the gating R; source, BiocCheck and wasm always", () => {
+  assert.equal(onGatingR({ config: "linux-devel-x86_64", r: "4.7.0" }, "4.7"), true);
+  assert.equal(onGatingR({ config: "linux-release-x86_64", r: "4.6.2" }, "4.7"), false);
+  assert.equal(onGatingR({ config: "macos-oldrel-arm64", r: "4.5.3" }, "4.7"), false);
+  assert.equal(onGatingR({ config: "linux-release-x86_64", r: null }, "4.7"), false);
+  for (const config of ["source", "bioc-checks", "wasm-release"])
+    assert.equal(onGatingR({ config, r: "4.6.2" }, "4.7"), true);
 });
 
 test("standing: current, blocked, behind, never; tags and notes follow", () => {

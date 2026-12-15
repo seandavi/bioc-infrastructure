@@ -75,6 +75,12 @@ export function shortConfig(config: string): string {
   return { source: "src", bioccheck: "Bioc\nCheck", wasm: "wasm", other: config }[c.kind];
 }
 
+// The pages show a version's own R line only: a platform job counts when its R minor version is
+// the gating R (3.25: 4.7). Source, BiocCheck and wasm stay whatever R they ran on, since
+// r-universe runs them on one R line for every branch.
+export const onGatingR = (j: Pick<Job, "config" | "r">, gatingR: string | null) =>
+  parseConfig(j.config).kind !== "platform" || !gatingR || j.r?.split(".").slice(0, 2).join(".") === gatingR;
+
 // ---------- a package's standing ----------
 
 // The upstream version: what r-universe last built (every job of a build shares it).
@@ -185,7 +191,7 @@ export const RULE_HELP: Record<string, string> = {
 
 export const HELP = {
   gate: "Gating jobs decide whether a new version reaches users. A config gates when it decides a platform family (source and Linux x86_64, Windows x86_64, macOS arm64) and runs on this version's gating R line. Other configs are advisory.",
-  gatingR: "The R version this Bioconductor version's gate judges. Jobs on other R versions are shown but don't count.",
+  gatingR: "The R version this Bioconductor version's gate judges. Linux, macOS and Windows results are shown for this R only; source, BiocCheck and wasm are shown whatever R they ran on.",
   published: "Packages users can install from this repository now.",
   blocked: "Upstream has a newer version, the gate turned it down, so users keep an older one.",
   never: "Built by r-universe, but no version has ever passed the gate in this Bioconductor version.",
