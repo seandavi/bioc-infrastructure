@@ -1,0 +1,85 @@
+---
+title: "Bucket key contract"
+date: 2026-12-15
+---
+
+The `bioc-site` Worker answers requests from R2 keys that other jobs write: the site build, the
+mirror sync, the checks pages, the download statistics. Those keys are the interface between
+builders and the Worker ([ADR 0019](https://seandavi.github.io/bioc-infrastructure/adr/0019-workers-builders-and-content-deploy-on-their-own.html)).
+This page writes both sides down, for both buckets. A change to any key here changes the
+producer, the Worker and this page in the same pull request, in the order
+expand, migrate, contract (ADR 0019).
+
+## Two deployments, one Worker
+
+The same code in `packages/edge/worker` runs as two Workers. They differ by configuration only:
+the `SITE_ENV` variable picks a `SiteConfig` (`src/keys.ts`), and `wrangler.jsonc` picks the
+buckets.
+
+| | Production (`bioc-site`) | Dev (`bioc-site-dev`, `wrangler deploy --env dev`) |
+|---|---|---|
+| Hosts | bioconductor.org, www, next, bioc-dev.cancerdatasci.org | its workers.dev address; dev.bioconductor.org once that DNS record exists |
+| Builders' keys (binding `SITE`) | `bioc-site` | `bioc-web` |
+| Mirror and archive (binding `ARCHIVE`) | `bioc-site` | `bioc-site`, read only |
+| Build pointer | `site/latest` | `site/dev` |
+| Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
+| Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](https://seandavi.github.io/bioc-infrastructure/adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.html)) |
+| `/checks/` | a mirror path like any other | the `checks/` keys |
+| Indexing | normal | `X-Robots-Tag: noindex` on every response; `/robots.txt` disallows everything |
+| Analytics Engine dataset | `bioc_site_requests_v3` | `bioc_site_dev_requests_v1` |
+| Release-roll guard, Logpush | yes | no |
+
+Production binds one bucket as `BUCKET`; `SITE` and `ARCHIVE` both fall back to it. Which binding
+a key is read from is decided by the key itself (`inSiteBucket`): `site/`, `checks/` and
+`_routes.json` from `SITE`, everything else from `ARCHIVE`.
+
+`bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
+block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes it from
+`CHECKS_BUCKET`. The bucket doesn't exist yet: creating it is the maintainer's
+(ADR 0019, "What still needs the maintainer").
+
+## `bioc-web`: the dev bucket
+
+| Key | Written by | What the Worker does with it |
+|---|---|---|
+| `site/<id>/…` | the site build CI (`astro` branch of seandavi/bioconductor.org), once per build | Serves it. A URL path maps to `site/<id>/<path>.html`, then `site/<id>/<path>/index.html` (Astro `build.format: 'file'`); a path with an extension maps to itself. A build prefix is never rewritten. |
+| `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. |
+| `site/dev` | the site build CI, after every key of the build is written | Text: one build id; surrounding whitespace is ignored. The build that `"build": "latest"` serves. Read at most once a minute per isolate. |
+| `_routes.json` | the maintainer, to pin a build | Optional. `{"build": "<id>", "prefixes": ["/"]}` pins a build, the rollback. `"build": "latest"` follows `site/dev`. Read at most once a minute per isolate. |
+| `checks/…` | `packages/checks/publish.sh` | Served at `/checks/…`, mapped onto `checks/` as a path is onto a build. Overwritten in place on every publish (`rclone sync`), so never put in the edge cache: `Cache-Control: public, max-age=300, s-maxage=3600`. |
+
+Nothing else in this bucket is read. A request that matches no build key, is not an archived
+release and is not a Linux binary (proxied to registry-next, [ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html))
+is a 404 that can be seen
+([ADR 0016](https://seandavi.github.io/bioc-infrastructure/adr/0016-the-standalone-site-is-the-astro-branch-fed-by-the-registry.html)).
+That includes, for now, the source and Windows and macOS repository files of 3.23 and later
+(`src/contrib/PACKAGES`, tarballs), which no build holds and the archive excludes.
+
+## `bioc-site`: production's bucket, and the archive
+
+| Key | Written by | Production reads | Dev reads |
+|---|---|---|---|
+| Mirror keys: the URL path without its leading `/` (`packages/…`, `checkResults/…`, `books/…`, `help/…`) | `sync.sh` on the operations host, hourly, from master's docroot | any path the build lacks | only `packages/<v>/…` and `checkResults/<v>/…` with `<v>` up to 3.22 |
+| `archive.bioconductor.org/packages/<v>/…` | a one-time copy of the OSN archive | for versions that aren't release or devel | for `<v>` up to 3.22 |
+| `_symlinks.json` | `sync.sh` | the symlink map (release and devel aliases, R-version aliases in `contrib/`) | the same |
+| `packages/stats/…` | bioc-traffic, daily | `/packages/stats/` | the same, until bioc-traffic also writes to the dev bucket |
+| `help/404/index.html` (`NOT_FOUND_KEY`) | `sync.sh` | the body of every 404 | the same |
+| `site/<id>/…`, `site/latest` | the site build CI | the build, at the `site/latest` pointer | no |
+| `_routes.json` | the maintainer; today `{"build": "latest", "prefixes": ["/"]}` | the route table | no |
+| `preview/pr-<n>/…` | the site build CI, per pull request | `/_pr/<n>/` on the preview host | no |
+| `_ci/site-data.tar.zst` | bioc-website's pipeline, nightly | served as a mirror key | no |
+| `_ops/release-roll/…` | the release-roll Workflow ([ADR 0007](https://seandavi.github.io/bioc-infrastructure/adr/0007-cloudflare-workflows-for-the-release-roll-guard.html)) | written, not served | no |
+
+The mirror keys are the live mirror: `sync.sh` keeps them in step with master, and production
+falls back to them only while master exists. ADR 0017 copies releases up to 3.22 once into a
+read-only archive location; until that copy exists, dev reads those releases in place from the
+mirror's keys. Moving them is a key change like any other: the Worker learns the new location
+first, then the copy runs, then the Worker drops the old one.
+
+## Checked by
+
+- `packages/edge/worker/test.ts`: the key mapping for both configurations, and that the
+  production configuration maps a fixed set of paths to the same keys as before the dev
+  configuration existed.
+- `packages/checks/check-base.sh`, run by `publish.sh`: no link in a `/checks/` build escapes
+  `/checks/`.

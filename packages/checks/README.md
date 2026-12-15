@@ -27,6 +27,7 @@ depends on the registry's source. Set `REGISTRY` to build against another regist
 | `src/data.ts` | build-time reads of `versions.json` and every `checks.json` |
 | `src/pages/` | the pages above, plus a 404 |
 | `src/lib.test.ts` | `node:test` for `lib.ts` |
+| `publish.sh`, `check-base.sh` | build for `/checks/` and publish to a site bucket ([below](#publishing-to-the-site-bucket)) |
 
 ## Development
 
@@ -43,5 +44,25 @@ Manual, by the maintainer, as every Worker here: `npm run build && npx wrangler 
 (Worker `bioc-checks`, static assets only). The pages show the data as of the build, which the
 header states; rebuild to refresh. ponytail: no scheduled rebuild yet. Add one, or rebuild on
 registry events, when the pages have readers.
+
+## Publishing to the site bucket
+
+The dev environment of bioconductor.org serves these pages at `/checks/`, from the `checks/` keys
+of its bucket ([bucket key contract](https://seandavi.github.io/bioc-infrastructure/bucket-keys.html)).
+
+```bash
+CHECKS_BUCKET=bioc-web ./publish.sh     # or: npm run publish:checks
+```
+
+`publish.sh` builds with `CHECKS_BASE=/checks` (Astro `base`; every link goes through
+`import.meta.env.BASE_URL`), runs `check-base.sh` to fail on any link that escapes `/checks/`,
+then `rclone sync --checksum dist/ <remote>:$CHECKS_BUCKET/checks/`. The prefix is overwritten
+in place, and pages the build no longer has are deleted. It refuses to run when `CHECKS_BUCKET`
+is unset or is `bioc-site`, production's bucket. Without `CHECKS_BASE` the build is the one the
+`bioc-checks` Worker serves at `/`, unchanged.
+
+It runs by hand for now. A CI job that publishes needs one credential: an R2 API token with
+Object Read & Write on the dev bucket only, as an rclone S3 remote (`RCLONE_REMOTE`, default
+`r2`). No other bucket, and no Workers permission.
 
 [Apache License 2.0](LICENSE)

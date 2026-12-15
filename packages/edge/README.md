@@ -115,6 +115,16 @@ an alias row in the same file, rewritten to `bioc/bin/linux/<distro>-<arch>/<R m
 run before the redirect table, so 3.24 and earlier, and names without a row, keep their GCS
 redirect. Adding a version or an image name is an edit to that file and a deploy.
 
+## The dev environment
+
+`env.dev` in `worker/wrangler.jsonc` is a second deployment of the same code, `bioc-site-dev`
+([ADR 0019](https://seandavi.github.io/bioc-infrastructure/adr/0019-workers-builders-and-content-deploy-on-their-own.html)):
+builds from its own bucket at the `site/dev` pointer, releases up to 3.22 from `bioc-site`, no
+mirror fallback, `noindex`, and the checks pages at `/checks/`. `SITE_ENV=dev` selects that
+behaviour (`siteConfig()` in `worker/src/keys.ts`); unset is production. Both buckets' keys are on
+the [bucket key contract](https://seandavi.github.io/bioc-infrastructure/bucket-keys.html) page.
+Deploy with `npx wrangler deploy --env dev` once its bucket exists.
+
 ## The API
 
 `/api/v1/manifest/` — a published file list, so anyone can mirror with **no credentials**.

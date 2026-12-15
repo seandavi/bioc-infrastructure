@@ -6,7 +6,8 @@
   "scripts": {
     "build": "astro build",
     "dev": "astro dev",
-    "test": "node --test --experimental-strip-types src/*.test.ts"
+    "test": "node --test --experimental-strip-types src/*.test.ts",
+    "publish:checks": "./publish.sh"
   },
   "dependencies": {
     "astro": "5.18.2"

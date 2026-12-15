@@ -22,8 +22,13 @@ import {
   previewKeys,
   previewRest,
   buildKeys,
-  routedKeys,
-  cacheKeys,
+  requestKeys,
+  probeKeys,
+  checksKeys,
+  siteConfig,
+  inSiteBucket,
+  withNoindex,
+  ROBOTS_DISALLOW_ALL,
   notFoundCacheKey,
   NOT_FOUND_TTL,
   stagingPath,
@@ -34,10 +39,10 @@ import {
   linuxResponseHeaders,
   LINKS_KEY,
   ROUTES_KEY,
-  LATEST_KEY,
   type Links,
   type Redirects,
   type Routes,
+  type SiteConfig,
 } from "./keys.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
@@ -55,12 +60,24 @@ import {
 } from "./workflows/release-roll.ts";
 
 interface Env {
-  BUCKET: R2Bucket;
+  /** Production's one bucket. Dev binds SITE and ARCHIVE instead (bucketFor). */
+  BUCKET?: R2Bucket;
+  /** The builders' keys (inSiteBucket). Falls back to BUCKET. */
+  SITE?: R2Bucket;
+  /** The mirror, the frozen archive and everything else. Falls back to BUCKET. */
+  ARCHIVE?: R2Bucket;
+  /** Which SiteConfig (keys.ts). Unset is production. */
+  SITE_ENV?: string;
   LOGS?: AnalyticsEngineDataset;
   NOT_FOUND_KEY?: string;
   RELEASE_ROLL?: Workflow<ReleaseRollParams>;
   /** Where the release-roll alert posts. Unset = log only. */
   NOTIFY_URL?: string;
+}
+
+/** The binding a key is read from: see inSiteBucket. Production has only BUCKET. */
+function bucketFor(env: Env, key: string): R2Bucket {
+  return ((inSiteBucket(key) ? env.SITE : env.ARCHIVE) ?? env.BUCKET)!;
 }
 
 /**
@@ -90,7 +107,7 @@ function bucketCache<T>(key: string, parse: (o: R2ObjectBody) => Promise<T>, ttl
   return async (env: Env): Promise<T | null> => {
     if (cache && Date.now() - cache.at < ttl) return cache.v;
     try {
-      const obj = await env.BUCKET.get(key);
+      const obj = await bucketFor(env, key).get(key);
       cache = { at: Date.now(), v: obj ? await parse(obj) : null };
     } catch {
       if (cache) cache = { at: Date.now(), v: cache.v };
@@ -104,13 +121,33 @@ const symlinks = async (env: Env): Promise<Links> => (await linksMap(env)) ?? {}
 // 60s, not 300: this TTL is how long a route flip -- and more importantly a
 // rollback -- takes to reach every isolate.
 const routesTable = bucketCache(ROUTES_KEY, (o) => o.json<Routes>(), 60_000);
-const latestSha = bucketCache(LATEST_KEY, async (o) => (await o.text()).trim(), 60_000);
+/** The route table: `_routes.json`, or the config's default when the bucket has none. */
+const routesFor = async (env: Env): Promise<Routes | null> =>
+  (await routesTable(env)) ?? siteConfig(env.SITE_ENV).routes;
 
-/** The build sha the route table currently points at, or null if unset. */
+// One reader per pointer key; a deployment only ever uses its own.
+const pointers = new Map<string, (env: Env) => Promise<string | null>>();
+/** The build id this deployment's pointer (`site/latest`, `site/dev`) names. */
+function latestSha(env: Env): Promise<string | null> {
+  const k = siteConfig(env.SITE_ENV).pointerKey;
+  let read = pointers.get(k);
+  if (!read) pointers.set(k, (read = bucketCache(k, async (o) => (await o.text()).trim(), 60_000)));
+  return read(env);
+}
+
+/** The build sha the route table currently points at, or null if unset. `"latest"` follows this deployment's pointer. */
 async function buildSha(env: Env, routes: Routes | null): Promise<string | null> {
   if (!routes?.prefixes?.length) return null;
   if (routes.build && routes.build !== "latest") return routes.build;
   return latestSha(env);
+}
+
+/** Does a page exist, by probeKeys: the mirror key in production, the build (and the archive) in dev. */
+async function has(env: Env, key: string): Promise<boolean> {
+  const cfg = siteConfig(env.SITE_ENV);
+  const sha = cfg.mirrorFallback ? null : await buildSha(env, await routesFor(env));
+  for (const k of probeKeys(key, sha, cfg)) if (await bucketFor(env, k).head(k)) return true;
+  return false;
 }
 
 // A build's release/devel never change (the id is immutable), so one read per
@@ -118,7 +155,10 @@ async function buildSha(env: Env, routes: Routes | null): Promise<string | null>
 let buildLive: { sha: string; v: Promise<{ release: string | null; devel: string | null }> } | null = null;
 function liveOf(env: Env, sha: string) {
   if (buildLive?.sha !== sha) {
-    const text = async (k: string) => (await (await env.BUCKET.get(`site/${sha}/${k}`))?.text())?.trim() ?? null;
+    const text = async (k: string) => {
+      const key = `site/${sha}/${k}`;
+      return (await (await bucketFor(env, key).get(key))?.text())?.trim() ?? null;
+    };
     const v = Promise.all([text("bioc-version"), text("bioc-devel-version")]).then(([release, devel]) => ({ release, devel }));
     v.catch(() => { if (buildLive?.v === v) buildLive = null; });
     buildLive = { sha, v };
@@ -130,7 +170,7 @@ function liveOf(env: Env, sha: string) {
 let merged: { base: Links; sha: string; links: Links } | null = null;
 async function liveLinks(env: Env): Promise<Links> {
   const base = await symlinks(env);
-  const sha = await buildSha(env, await routesTable(env));
+  const sha = await buildSha(env, await routesFor(env));
   if (!sha) return base;
   if (merged?.base === base && merged.sha === sha) return merged.links;
   try {
@@ -161,209 +201,229 @@ export default {
   },
 
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const t0 = Date.now();
-    if (req.method !== "GET" && req.method !== "HEAD") {
-      return new Response("Method Not Allowed", {
-        status: 405,
-        headers: { allow: "GET, HEAD" },
-      });
+    const cfg = siteConfig(env.SITE_ENV);
+    if (!cfg.noindex) return serve(req, env, ctx, cfg);
+    if (new URL(req.url).pathname === "/robots.txt") {
+      return new Response(ROBOTS_DISALLOW_ALL, { headers: { "content-type": "text/plain; charset=utf-8" } });
     }
-
-    const url = new URL(req.url);
-    const path = decodePath(url.pathname);
-    if (path === null) return new Response("Bad Request", { status: 400 });
-
-    // ADR 0018: Linux binaries are the registry's, proxied from it. Ahead of
-    // the redirect table, which still sends 3.25's container-binaries/ to
-    // GCS, and of the mirror, which holds none.
-    const linux = linuxBinaryPath(path, linuxBinaries);
-    if (linux) return linuxBinary(req, env, ctx, linux, t0);
-
-    // Stats data files and pages from R2, never the edge cache (they are not purged).
-    if (statsNeedsSlash(path)) {
-      log(env, ctx, req, 308, "REDIRECT", null, t0);
-      return new Response(null, {
-        status: 308,
-        headers: { location: url.origin + path + "/" + url.search, "cache-control": "public, max-age=3600" },
-      });
-    }
-    const sk = statsKey(path);
-    if (sk) {
-      const { res, size } = await fromR2(req, env, [sk]);
-      if (res.status !== 404) {
-        log(env, ctx, req, res.status, "MISS", res, t0, size ?? null);
-        return res;
-      }
-    }
-
-    // Ahead of everything else: the redirect table, the short-URL rule and
-    // the edge cache would all answer these paths wrongly.
-    if (isStatsPath(path)) {
-      log(env, ctx, req, 404, "MISS", null, t0);
-      return notFound(env);
-    }
-
-    if (previewElsewhere(path, url.hostname)) {
-      log(env, ctx, req, 404, "MISS", null, t0);
-      return notFound(env);
-    }
-
-    // PR previews bypass the redirect table, the symlink map and the edge
-    // cache: the prefix is rewritten on every push to the PR, so a cached
-    // preview page is exactly the stale artifact a reviewer must never see.
-    // HTML gets its root-absolute links rewritten under /_pr/<n>/ so clicking
-    // through a preview stays in the preview (build output is unaware it is
-    // served from a subpath). JS-constructed URLs are not caught; that is the
-    // residual case wildcard-subdomain previews would close.
-    const links = await liveLinks(env);
-    let preview = previewKeys(path, links);
-    let previewPrefix = preview ? `/_pr/${/^\/_pr\/(\d+)/.exec(path)![1]}` : null;
-    // /_latest/ is the staging view of the same machinery: the build CI last
-    // published, at its final URLs, before any prefix is flipped to it. No
-    // pointer yet (site/latest unwritten) falls through to the mirror's 404.
-    if (!preview && stagingPath(path)) {
-      const sha = await latestSha(env);
-      if (sha) {
-        preview = buildKeys(previewRest(path), `site/${sha}/`, links);
-        previewPrefix = "/_latest";
-      }
-    }
-    if (preview) {
-      let { res } = await fromR2(req, env, preview);
-      // Pages the PR build does not contain — legacy mirror content, other
-      // releases, checkResults — fall through to the production resolution,
-      // so a reviewer can navigate the whole site without leaving the
-      // preview. The link rewrite below applies to that HTML too, keeping
-      // navigation inside /_pr/<n>/ either way.
-      if (res.status === 404) {
-        const fallback = candidates(previewRest(path), links);
-        ({ res } = await fromR2(req, env, fallback));
-      }
-      const headers = new Headers(res.headers);
-      headers.set("cache-control", "no-cache");
-      let out = new Response(res.body, { status: res.status, headers });
-      if (res.status === 200 && (headers.get("content-type") ?? "").includes("text/html")) {
-        const prefix = previewPrefix!;
-        const rewrite = (attr: string) => ({
-          element(el: { getAttribute(n: string): string | null; setAttribute(n: string, v: string): void }) {
-            const v = el.getAttribute(attr);
-            const next = v && previewHref(v, prefix);
-            if (next) el.setAttribute(attr, next);
-          },
-        });
-        out = new HTMLRewriter()
-          .on("a[href], link[href], area[href]", rewrite("href"))
-          .on("img[src], script[src], iframe[src], source[src]", rewrite("src"))
-          .on("form[action]", rewrite("action"))
-          // Astro islands load their code from these attributes, not src.
-          .on("astro-island[component-url]", rewrite("component-url"))
-          .on("astro-island[renderer-url]", rewrite("renderer-url"))
-          .transform(out);
-      }
-      log(env, ctx, req, res.status, "PREVIEW", res, t0);
-      return out;
-    }
-
-    // Production answers many of these with a multi-hop chain that downgrades
-    // to plaintext http along the way (MIGRATION.md, "Redirects"). One hop
-    // instead: same destination, no downgrade. worker/gen-redirects.ts is
-    // what produced redirects.json from inventory/htaccess-20260730.conf.
-    const target = redirectFor(path, redirects as Redirects);
-    if (target) {
-      log(env, ctx, req, 301, "REDIRECT", null, t0);
-      return new Response(null, {
-        status: 301,
-        headers: { location: target, "cache-control": "public, max-age=3600" },
-      });
-    }
-
-    // Ahead of the mirror: it holds wget's copies of some of these redirects'
-    // bodies (books/OSCA), which would otherwise be served in place.
-    const book = await bookRedirect(env, path, links);
-    if (book) {
-      log(env, ctx, req, 302, "REDIRECT", null, t0);
-      return book;
-    }
-
-    // Bindings bypass the edge HTTP cache entirely, so without this every
-    // request is a billed Class B op against R2. Range requests skip the
-    // cache to keep the 206 path simple.
-    const ranged = req.headers.has("range");
-    const cache = caches.default;
-    const mirror = candidates(path, links);
-
-    // The strangler route table: a flipped prefix tries the Astro build's
-    // keys first, with the mirror candidates still behind them so pages the
-    // build lacks fall through. Keys carry the sha, so moving the pointer --
-    // or rolling back -- invalidates the edge cache by construction.
-    const routes = await routesTable(env);
-    const sha = await buildSha(env, routes);
-    const routed = routes && sha ? routedKeys(path, routes, sha, links) : null;
-    const keys = routed ? [...routed, ...mirror] : mirror;
-
-    // Entries are keyed by resolved object, not request URL, so at most a
-    // couple of local lookups -- and /help/, /help and /help/index.html all
-    // land on the same one. On a routed path the build keys are matched, plus
-    // only the mirror keys no build can own (mirrorOnly): any other mirror
-    // entry cached before a build added that page would shadow it. So HTML the
-    // build lacks still skips the edge cache; package files don't (#35).
-    const lookup = cacheKeys(routed, mirror);
-    if (!ranged) {
-      for (const key of lookup) {
-        const hit = await cache.match(cacheUrl(url.origin, key));
-        if (hit) {
-          if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
-          if (notModified(req, hit)) {
-            log(env, ctx, req, 304, "HIT", null, t0);
-            return new Response(null, { status: 304, headers: hit.headers });
-          }
-          log(env, ctx, req, hit.status, "HIT", hit, t0);
-          return req.method === "HEAD"
-            ? new Response(null, { status: hit.status, headers: hit.headers })
-            : hit;
-        }
-      }
-    }
-    // After the positive lookup, so a real file cached since always wins.
-    const negUrl = cacheUrl(url.origin, notFoundCacheKey(path, sha));
-    if (!ranged) {
-      const miss = await cache.match(negUrl);
-      if (miss) {
-        log(env, ctx, req, 404, "HIT", miss, t0);
-        return req.method === "HEAD" ? new Response(null, { status: 404, headers: miss.headers }) : miss;
-      }
-    }
-
-    let { res, key, size } = await fromR2(req, env, keys);
-    if (res.status === 404) {
-      const listed = await listing(env, keys);
-      if (listed) ({ res, key } = listed);
-      else {
-        const links = await liveLinks(env);
-        const redir = (await packageRedirect(env, path, links)) ?? (await htmlDirRedirect(env, path, links));
-        if (redir) {
-          log(env, ctx, req, 302, "REDIRECT", null, t0);
-          return redir;
-        }
-      }
-    }
-
-    if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
-
-    // Only write what a later lookup can read.
-    if (key && lookup.includes(key) && res.status === 200 && req.method === "GET" && !ranged) {
-      ctx.waitUntil(cache.put(cacheUrl(url.origin, key), res.clone()));
-    }
-    // A final 404: nothing matched, no listing, no package redirect.
-    if (!key && res.status === 404 && req.method === "GET" && !ranged) {
-      res = new Response(res.body, res);
-      res.headers.set("cache-control", `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
-      ctx.waitUntil(cache.put(negUrl, res.clone()));
-    }
-    log(env, ctx, req, res.status, ranged ? "RANGE" : "MISS", res, t0, size ?? null);
-    return res;
+    return withNoindex(await serve(req, env, ctx, cfg));
   },
 };
+
+async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteConfig): Promise<Response> {
+  const t0 = Date.now();
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return new Response("Method Not Allowed", {
+      status: 405,
+      headers: { allow: "GET, HEAD" },
+    });
+  }
+
+  const url = new URL(req.url);
+  const path = decodePath(url.pathname);
+  if (path === null) return new Response("Bad Request", { status: 400 });
+
+  // ADR 0018: Linux binaries are the registry's, proxied from it. Ahead of
+  // the redirect table, which still sends 3.25's container-binaries/ to
+  // GCS, and of the mirror, which holds none.
+  const linux = linuxBinaryPath(path, linuxBinaries);
+  if (linux) return linuxBinary(req, env, ctx, linux, t0);
+
+  // The checks pages (packages/checks publishes them under checks/). Rewritten
+  // in place on every publish and never purged, so kept out of the edge cache
+  // with a TTL, as for stats.
+  const ck = cfg.checks ? checksKeys(path) : null;
+  if (ck) {
+    const { res, key, size } = await fromR2(req, env, ck);
+    if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
+    if (key) res.headers.set("cache-control", "public, max-age=300, s-maxage=3600");
+    log(env, ctx, req, res.status, "MISS", res, t0, size ?? null);
+    return res;
+  }
+
+  // Stats data files and pages from R2, never the edge cache (they are not purged).
+  if (statsNeedsSlash(path)) {
+    log(env, ctx, req, 308, "REDIRECT", null, t0);
+    return new Response(null, {
+      status: 308,
+      headers: { location: url.origin + path + "/" + url.search, "cache-control": "public, max-age=3600" },
+    });
+  }
+  const sk = statsKey(path);
+  if (sk) {
+    const { res, size } = await fromR2(req, env, [sk]);
+    if (res.status !== 404) {
+      log(env, ctx, req, res.status, "MISS", res, t0, size ?? null);
+      return res;
+    }
+  }
+
+  // Ahead of everything else: the redirect table, the short-URL rule and
+  // the edge cache would all answer these paths wrongly.
+  if (isStatsPath(path)) {
+    log(env, ctx, req, 404, "MISS", null, t0);
+    return notFound(env);
+  }
+
+  if (previewElsewhere(path, url.hostname)) {
+    log(env, ctx, req, 404, "MISS", null, t0);
+    return notFound(env);
+  }
+
+  // PR previews bypass the redirect table, the symlink map and the edge
+  // cache: the prefix is rewritten on every push to the PR, so a cached
+  // preview page is exactly the stale artifact a reviewer must never see.
+  // HTML gets its root-absolute links rewritten under /_pr/<n>/ so clicking
+  // through a preview stays in the preview (build output is unaware it is
+  // served from a subpath). JS-constructed URLs are not caught; that is the
+  // residual case wildcard-subdomain previews would close.
+  const links = await liveLinks(env);
+  let preview = previewKeys(path, links);
+  let previewPrefix = preview ? `/_pr/${/^\/_pr\/(\d+)/.exec(path)![1]}` : null;
+  // /_latest/ is the staging view of the same machinery: the build CI last
+  // published, at its final URLs, before any prefix is flipped to it. No
+  // pointer yet (site/latest unwritten) falls through to the mirror's 404.
+  if (!preview && stagingPath(path)) {
+    const sha = await latestSha(env);
+    if (sha) {
+      preview = buildKeys(previewRest(path), `site/${sha}/`, links);
+      previewPrefix = "/_latest";
+    }
+  }
+  if (preview) {
+    let { res } = await fromR2(req, env, preview);
+    // Pages the PR build does not contain — legacy mirror content, other
+    // releases, checkResults — fall through to the production resolution,
+    // so a reviewer can navigate the whole site without leaving the
+    // preview. The link rewrite below applies to that HTML too, keeping
+    // navigation inside /_pr/<n>/ either way.
+    if (res.status === 404) {
+      const fallback = candidates(previewRest(path), links);
+      ({ res } = await fromR2(req, env, fallback));
+    }
+    const headers = new Headers(res.headers);
+    headers.set("cache-control", "no-cache");
+    let out = new Response(res.body, { status: res.status, headers });
+    if (res.status === 200 && (headers.get("content-type") ?? "").includes("text/html")) {
+      const prefix = previewPrefix!;
+      const rewrite = (attr: string) => ({
+        element(el: { getAttribute(n: string): string | null; setAttribute(n: string, v: string): void }) {
+          const v = el.getAttribute(attr);
+          const next = v && previewHref(v, prefix);
+          if (next) el.setAttribute(attr, next);
+        },
+      });
+      out = new HTMLRewriter()
+        .on("a[href], link[href], area[href]", rewrite("href"))
+        .on("img[src], script[src], iframe[src], source[src]", rewrite("src"))
+        .on("form[action]", rewrite("action"))
+        // Astro islands load their code from these attributes, not src.
+        .on("astro-island[component-url]", rewrite("component-url"))
+        .on("astro-island[renderer-url]", rewrite("renderer-url"))
+        .transform(out);
+    }
+    log(env, ctx, req, res.status, "PREVIEW", res, t0);
+    return out;
+  }
+
+  // Production answers many of these with a multi-hop chain that downgrades
+  // to plaintext http along the way (MIGRATION.md, "Redirects"). One hop
+  // instead: same destination, no downgrade. worker/gen-redirects.ts is
+  // what produced redirects.json from inventory/htaccess-20260730.conf.
+  const target = redirectFor(path, redirects as Redirects);
+  if (target) {
+    log(env, ctx, req, 301, "REDIRECT", null, t0);
+    return new Response(null, {
+      status: 301,
+      headers: { location: target, "cache-control": "public, max-age=3600" },
+    });
+  }
+
+  // Ahead of the mirror: it holds wget's copies of some of these redirects'
+  // bodies (books/OSCA), which would otherwise be served in place.
+  const book = await bookRedirect(env, path, links);
+  if (book) {
+    log(env, ctx, req, 302, "REDIRECT", null, t0);
+    return book;
+  }
+
+  // Bindings bypass the edge HTTP cache entirely, so without this every
+  // request is a billed Class B op against R2. Range requests skip the
+  // cache to keep the 206 path simple.
+  const ranged = req.headers.has("range");
+  const cache = caches.default;
+
+  // The strangler route table: a flipped prefix tries the Astro build's
+  // keys first, with the mirror candidates still behind them so pages the
+  // build lacks fall through. Keys carry the sha, so moving the pointer --
+  // or rolling back -- invalidates the edge cache by construction.
+  // With the mirror fallback off (dev), the mirror candidates are only
+  // archived releases (requestKeys).
+  const routes = await routesFor(env);
+  const sha = await buildSha(env, routes);
+  const { keys, lookup } = requestKeys(path, links, routes, sha, cfg);
+
+  // Entries are keyed by resolved object, not request URL, so at most a
+  // couple of local lookups -- and /help/, /help and /help/index.html all
+  // land on the same one. On a routed path the build keys are matched, plus
+  // only the mirror keys no build can own (mirrorOnly): any other mirror
+  // entry cached before a build added that page would shadow it. So HTML the
+  // build lacks still skips the edge cache; package files don't (#35).
+  if (!ranged) {
+    for (const key of lookup) {
+      const hit = await cache.match(cacheUrl(url.origin, key));
+      if (hit) {
+        if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
+        if (notModified(req, hit)) {
+          log(env, ctx, req, 304, "HIT", null, t0);
+          return new Response(null, { status: 304, headers: hit.headers });
+        }
+        log(env, ctx, req, hit.status, "HIT", hit, t0);
+        return req.method === "HEAD"
+          ? new Response(null, { status: hit.status, headers: hit.headers })
+          : hit;
+      }
+    }
+  }
+  // After the positive lookup, so a real file cached since always wins.
+  const negUrl = cacheUrl(url.origin, notFoundCacheKey(path, sha));
+  if (!ranged) {
+    const miss = await cache.match(negUrl);
+    if (miss) {
+      log(env, ctx, req, 404, "HIT", miss, t0);
+      return req.method === "HEAD" ? new Response(null, { status: 404, headers: miss.headers }) : miss;
+    }
+  }
+
+  let { res, key, size } = await fromR2(req, env, keys);
+  if (res.status === 404) {
+    const listed = await listing(env, keys);
+    if (listed) ({ res, key } = listed);
+    else {
+      const links = await liveLinks(env);
+      const redir = (await packageRedirect(env, path, links)) ?? (await htmlDirRedirect(env, path, links));
+      if (redir) {
+        log(env, ctx, req, 302, "REDIRECT", null, t0);
+        return redir;
+      }
+    }
+  }
+
+  if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
+
+  // Only write what a later lookup can read.
+  if (key && lookup.includes(key) && res.status === 200 && req.method === "GET" && !ranged) {
+    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), res.clone()));
+  }
+  // A final 404: nothing matched, no listing, no package redirect.
+  if (!key && res.status === 404 && req.method === "GET" && !ranged) {
+    res = new Response(res.body, res);
+    res.headers.set("cache-control", `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
+    ctx.waitUntil(cache.put(negUrl, res.clone()));
+  }
+  log(env, ctx, req, res.status, ranged ? "RANGE" : "MISS", res, t0, size ?? null);
+  return res;
+}
 
 /**
  * Pass a Linux-binary request through to the registry: status, body and the
@@ -410,13 +470,13 @@ async function fromR2(
   for (const key of keys) {
     let obj: R2Object | R2ObjectBody | null;
     try {
-      obj = await env.BUCKET.get(key, { onlyIf: req.headers, range: req.headers });
+      obj = await bucketFor(env, key).get(key, { onlyIf: req.headers, range: req.headers });
     } catch (e) {
       // R2 throws on a range past the end of the object (10039); uncaught, the
       // client got a 500. Answer as Apache does (issue #28) -- typically a
       // client resuming a download it already has in full.
       if (!String(e).includes("(10039)")) throw e;
-      const head = await env.BUCKET.head(key);
+      const head = await bucketFor(env, key).head(key);
       if (!head) continue;
       return {
         res: new Response(null, {
@@ -499,7 +559,7 @@ async function listing(env: Env, keys: string[]): Promise<{ res: Response; key: 
     // avoid elsewhere. Page through instead of trusting the margin to hold.
     let cursor: string | undefined;
     do {
-      const page = await env.BUCKET.list({ prefix, delimiter: "/", cursor });
+      const page = await bucketFor(env, prefix).list({ prefix, delimiter: "/", cursor });
       for (const p of page.delimitedPrefixes) dirs.push(p.slice(prefix.length, -1));
       for (const o of page.objects) files.push({ name: o.key.slice(prefix.length), size: o.size });
       cursor = page.truncated ? page.cursor : undefined;
@@ -536,7 +596,7 @@ async function listing(env: Env, keys: string[]): Promise<{ res: Response; key: 
  * emits.
  */
 async function packageRedirect(env: Env, path: string, links: Links): Promise<Response | null> {
-  const exists = async (key: string) => !!(await env.BUCKET.head(key));
+  const exists = (key: string) => has(env, key);
   const to =
     (await packageVignetteTarget(path, links, exists)) ?? (await packageShortUrlTarget(path, links, exists));
   return to ? found(to) : null;
@@ -545,7 +605,7 @@ async function packageRedirect(env: Env, path: string, links: Links): Promise<Re
 /** x.html missing but x/ a directory: 301 to x/, like master (htmlDirTarget). */
 async function htmlDirRedirect(env: Env, path: string, links: Links): Promise<Response | null> {
   const t = htmlDirTarget(path);
-  if (!t || !(await env.BUCKET.head(resolveLinks(t.key, links)))) return null;
+  if (!t || !(await has(env, resolveLinks(t.key, links)))) return null;
   return new Response(null, { status: 301, headers: { location: t.location, "cache-control": "public, max-age=3600" } });
 }
 
@@ -555,7 +615,7 @@ async function bookRedirect(env: Env, path: string, links: Links): Promise<Respo
   const book = bookShortUrl(path);
   if (!book) return null;
   for (const v of ["release", "devel"]) {
-    if (await env.BUCKET.head(resolveLinks(`books/${v}/${book}/index.html`, links))) {
+    if (await has(env, resolveLinks(`books/${v}/${book}/index.html`, links))) {
       return found(`/books/${v}/${book}/`);
     }
   }
@@ -689,12 +749,12 @@ export class ReleaseRollWorkflow extends WorkflowEntrypoint<Env, ReleaseRollPara
       for (const prefix of p.atRiskPrefixes ?? []) {
         let cursor: string | undefined;
         do {
-          const page = await env.BUCKET.list({ prefix, cursor });
+          const page = await env.BUCKET!.list({ prefix, cursor });
           for (const o of page.objects) keys.push(o.key);
           cursor = page.truncated ? page.cursor : undefined;
         } while (cursor);
       }
-      await env.BUCKET.put(manifestKey, keys.join("\n"));
+      await env.BUCKET!.put(manifestKey, keys.join("\n"));
       return { manifestKey, count: keys.length };
     });
 
@@ -729,7 +789,7 @@ export class ReleaseRollWorkflow extends WorkflowEntrypoint<Env, ReleaseRollPara
         deletes: plan,
         approval,
       };
-      await env.BUCKET.put(key, JSON.stringify(record, null, 2), {
+      await env.BUCKET!.put(key, JSON.stringify(record, null, 2), {
         httpMetadata: { contentType: "application/json" },
       });
       return { outcome: "approved", key, reason: outcome.reason };

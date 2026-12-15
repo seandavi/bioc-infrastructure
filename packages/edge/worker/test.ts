@@ -36,6 +36,14 @@ import {
   withLiveVersions,
   linuxBinaryPath,
   linuxResponseHeaders,
+  siteConfig,
+  inSiteBucket,
+  isArchived,
+  requestKeys,
+  probeKeys,
+  checksKeys,
+  withNoindex,
+  ROBOTS_DISALLOW_ALL,
 } from "./src/keys.ts";
 import redirects from "./src/redirects.json" with { type: "json" };
 import linuxBinaries from "./src/linux-binaries.json" with { type: "json" };
@@ -972,4 +980,126 @@ test("Linux binary responses pass the registry's caching and range headers", () 
   // fetch() decoded the body, so the encoded length no longer applies.
   up.set("content-encoding", "gzip");
   assert.equal(linuxResponseHeaders(up).has("content-length"), false);
+});
+
+// The dev environment (ADR 0019). Production's route table, as in R2 today.
+const PROD_ROUTES = { build: "latest", prefixes: ["/"] };
+
+test("production config: the pointer, mirror fallback and indexing it always had", () => {
+  const prod = siteConfig();
+  assert.deepEqual(prod, siteConfig("prod"));
+  assert.equal(prod.pointerKey, "site/latest");
+  assert.equal(prod.routes, null); // no _routes.json still means nothing flipped
+  assert.equal(prod.mirrorFallback, true);
+  assert.equal(prod.noindex, false);
+  assert.equal(prod.checks, false);
+  assert.throws(() => siteConfig("prdo"), /unknown SITE_ENV/);
+  assert.throws(() => siteConfig("constructor"), /unknown SITE_ENV/);
+});
+
+test("production config produces the same keys as before the dev environment", () => {
+  const prod = siteConfig();
+  // The composition index.ts used before requestKeys, verbatim.
+  const before = (path: string, routes: { build?: string; prefixes: string[] } | null, sha: string | null) => {
+    const mirror = candidates(path, LINKS);
+    const routed = routes && sha ? routedKeys(path, routes, sha, LINKS) : null;
+    return { routed, mirror, keys: routed ? [...routed, ...mirror] : mirror, lookup: cacheKeys(routed, mirror) };
+  };
+  const paths = [
+    "/", "/help/", "/help/faq", "/about/mirrors/mirror-how-to.html", "/robots.txt", "/checks/devel/bioc/",
+    "/packages/release/bioc/html/limma.html", "/packages/3.23/bioc/bin/windows/contrib/4.7/PACKAGES",
+    "/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz", "/packages/3.24/bioc/src/contrib/Archive/",
+    "/checkResults/3.22/bioc-LATEST/", "/checkResults/release/bioc-LATEST/", "/books/3.18", "/config.yaml",
+  ];
+  for (const path of paths) {
+    for (const [routes, sha] of [[PROD_ROUTES, "abc123"], [null, null], [{ prefixes: ["/help/"] }, "abc123"]] as const) {
+      assert.deepEqual(requestKeys(path, LINKS, routes, sha, prod), before(path, routes, sha), path);
+    }
+    assert.deepEqual(probeKeys(path.slice(1), "abc123", prod), [path.slice(1)]);
+  }
+  // Literal, so this does not only compare the code with itself.
+  assert.deepEqual(requestKeys("/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz", LINKS, PROD_ROUTES, "abc123", prod).keys, [
+    "site/abc123/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz",
+    "packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz",
+    "archive.bioconductor.org/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz",
+  ]);
+  assert.deepEqual(requestKeys("/help/faq", LINKS, PROD_ROUTES, "abc123", prod).keys, [
+    "site/abc123/help/faq.html", "site/abc123/help/faq/index.html", "help/faq.html", "help/faq/index.html", "help/faq",
+  ]);
+});
+
+test("dev config: follows site/dev, routes every path to the build, no mirror fallback", () => {
+  const dev = siteConfig("dev");
+  assert.equal(dev.pointerKey, "site/dev");
+  assert.deepEqual(dev.routes, PROD_ROUTES);
+  // A current page: the build only. Not in the build is a 404, not the mirror.
+  assert.deepEqual(requestKeys("/help/faq", LINKS, dev.routes, "abc123", dev).keys, [
+    "site/abc123/help/faq.html", "site/abc123/help/faq/index.html",
+  ]);
+  assert.deepEqual(requestKeys("/packages/release/bioc/html/limma.html", LINKS, dev.routes, "abc123", dev).keys, [
+    "site/abc123/packages/3.23/bioc/html/limma.html",
+  ]);
+  // Repository files of a live release are neither build pages nor archived:
+  // nothing serves them in dev yet (only Linux binaries proxy to the registry).
+  assert.deepEqual(requestKeys("/packages/3.23/bioc/src/contrib/PACKAGES", LINKS, dev.routes, "abc123", dev).mirror, []);
+  // No pointer yet: nothing at all.
+  assert.deepEqual(requestKeys("/help/faq", LINKS, dev.routes, null, dev).keys, []);
+});
+
+test("dev config: releases up to 3.22 resolve from the archive (ADR 0017)", () => {
+  const dev = siteConfig("dev");
+  assert.deepEqual(requestKeys("/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz", LINKS, dev.routes, "abc123", dev).keys, [
+    "site/abc123/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz",
+    "packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz",
+    "archive.bioconductor.org/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz",
+  ]);
+  assert.deepEqual(requestKeys("/checkResults/3.22/bioc-LATEST/", LINKS, dev.routes, "abc123", dev).mirror, [
+    "checkResults/3.22/bioc-LATEST/index.html",
+  ]);
+  for (const k of ["packages/3.22/bioc/html/a.html", "packages/2.10/bioc/", "packages/1.8/x", "checkResults/3.9/bioc-LATEST/",
+    "archive.bioconductor.org/packages/3.0/bioc/src/contrib/a.tar.gz"]) assert.equal(isArchived(k), true, k);
+  for (const k of ["packages/3.23/bioc/html/a.html", "packages/3.100/x", "packages/4.0/x", "packages/release/bioc/",
+    "checkResults/release/bioc-LATEST/", "books/3.18/OSCA/", "packages/stats/index.html", "help/index.html", "packages/3.22"])
+    assert.equal(isArchived(k), false, k);
+  // Existence probes (short URLs, books, x.html): the build, then the archive for old releases.
+  assert.deepEqual(probeKeys("packages/3.24/bioc/html/limma.html", "abc123", dev), ["site/abc123/packages/3.24/bioc/html/limma.html"]);
+  assert.deepEqual(probeKeys("packages/3.20/bioc/html/limma.html", "abc123", dev), [
+    "site/abc123/packages/3.20/bioc/html/limma.html", "packages/3.20/bioc/html/limma.html",
+  ]);
+  assert.deepEqual(probeKeys("packages/3.24/bioc/html/limma.html", null, dev), []);
+});
+
+test("builders' keys come from SITE, the mirror and archive from ARCHIVE", () => {
+  for (const k of ["site/dev", "site/latest", "site/abc123/index.html", "_routes.json", "checks/index.html"])
+    assert.equal(inSiteBucket(k), true, k);
+  for (const k of ["_symlinks.json", "help/404/index.html", "packages/3.18/bioc/", "packages/stats/index.html",
+    "archive.bioconductor.org/packages/3.0/", "preview/pr-1/index.html", "sites/x", "checkResults/3.22/"])
+    assert.equal(inSiteBucket(k), false, k);
+});
+
+test("/checks/ maps onto the checks/ keys, directory pages first", () => {
+  assert.deepEqual(checksKeys("/checks/"), ["checks/index.html"]);
+  // Slashless: index.html is a candidate, so needsSlash redirects it.
+  assert.deepEqual(checksKeys("/checks"), ["checks/index.html"]);
+  assert.equal(needsSlash("/checks", "checks/index.html"), true);
+  assert.deepEqual(checksKeys("/checks/devel/bioc/"), ["checks/devel/bioc/index.html", "checks/devel/bioc.html"]);
+  assert.deepEqual(checksKeys("/checks/devel/package/limma"), [
+    "checks/devel/package/limma.html", "checks/devel/package/limma/index.html",
+  ]);
+  assert.deepEqual(checksKeys("/checks/_astro/index.abc.css"), ["checks/_astro/index.abc.css"]);
+  assert.equal(checksKeys("/checks/../_routes.json"), null);
+  assert.equal(checksKeys("/checkResults/"), null);
+  assert.equal(checksKeys("/checksum"), null);
+});
+
+test("dev is not indexed: X-Robots-Tag on any response, robots.txt disallows all", async () => {
+  const res = new Response("body", { status: 404, headers: { "content-type": "text/html", etag: '"x"' } });
+  const out = withNoindex(res);
+  assert.equal(out.status, 404);
+  assert.equal(out.headers.get("x-robots-tag"), "noindex");
+  assert.equal(out.headers.get("etag"), '"x"');
+  assert.equal(await out.text(), "body");
+  // A cached response's headers are immutable; withNoindex must not touch them.
+  assert.equal(res.headers.get("x-robots-tag"), null);
+  assert.equal(ROBOTS_DISALLOW_ALL, "User-agent: *\nDisallow: /\n");
 });

@@ -43,9 +43,10 @@ const headline = {
   never: p.gate ? `Not available in ${branch}: ${up ?? "this package"} has not passed the gate` : `Not published in ${branch}`,
 }[s];
 const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-universe.dev/${p.package}`;
+const base = import.meta.env.BASE_URL;
 ---
 <Base title={`${p.package} · ${branch}`} branch={branch}>
-  <div class="crumb"><a href="/">checks</a> / <a href={`/${branch}/${slug(repo)}/`}>{branch} {REPO_TITLE[repo]}</a> / package</div>
+  <div class="crumb"><a href={base}>checks</a> / <a href={`${base}${branch}/${slug(repo)}/`}>{branch} {REPO_TITLE[repo]}</a> / package</div>
   <h1>{p.package}</h1>
   <p class="muted">Bioconductor {version} · gating R {gating_r}<Info text={HELP.gatingR} /> · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${p.package}`}>registry record</a></p>
 
@@ -53,7 +54,7 @@ const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-uni
     <h2>{headline}</h2>
     {p.published && <p>{p.published.version} published {ago(p.published.published_at)} ({p.published.published_at.slice(0, 10)}).</p>}
     {p.gate && !p.gate.propagate && <p>The gate turned down {p.gate.version} {ago(p.gate.decided_at)}: {failed.map((r, i) => <span>{i ? "; " : ""}<b>{r.rule}</b>{r.detail ? ` (${r.detail})` : ""}</span>)}.</p>}
-    {p.failure && <p>A newer commit, <span class="mono">{p.failure.version}</span> ({p.failure.commit?.slice(0, 7)}), failed on <b>{p.failure.config}</b> before producing a build, so the results below are for {up}. <a href={`/job/?id=${p.failure.job}`}>Open that job →</a></p>}
+    {p.failure && <p>A newer commit, <span class="mono">{p.failure.version}</span> ({p.failure.commit?.slice(0, 7)}), failed on <b>{p.failure.config}</b> before producing a build, so the results below are for {up}. <a href={`${base}job/?id=${p.failure.job}`}>Open that job →</a></p>}
     {!p.jobs.length && <p>No builds recorded for this version.</p>}
   </section>
 
@@ -75,18 +76,18 @@ const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-uni
         {OSES.map(([os, label]) => (
           <tr><th>{label}</th>
             {LINES.map((l) => ARCHS.map((a) => { const j = at(os, l, a); return <td>{j
-              ? <a class={`cell ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`/job/?id=${j.job}`}><b>{j.check}</b><small>{j.time_s}s{j.gating ? " · gate" : ""}</small></a>
+              ? <a class={`cell ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`${base}job/?id=${j.job}`}><b>{j.check}</b><small>{j.time_s}s{j.gating ? " · gate" : ""}</small></a>
               : <span class="cell none">not built</span>}</td>; }))}
           </tr>))}
       </tbody>
     </table></div>
     <div class="extras">
       {extras.map((j) => (
-        <a class={`cell row ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`/job/?id=${j.job}`}>
+        <a class={`cell row ${cls(j.check)}${j.gating ? " gate" : ""}`} href={`${base}job/?id=${j.job}`}>
           <span>{j.config} · R {j.r}{j.gating ? " · gate" : parseConfig(j.config).kind === "bioccheck" || parseConfig(j.config).kind === "wasm" ? " · advisory" : ""}</span><b>{j.check} · {j.time_s}s</b></a>))}
     </div>
     <p class="muted small">Outlined: gating jobs, on R {gating_r}. A package propagates when every gating job of at least one family (source and Linux x86_64, Windows x86_64, macOS arm64) passes. BiocCheck<Info text={HELP.bioccheck} /> and wasm<Info text={HELP.wasm} /> never block.</p>
-    {first && <p><a class="go" href={`/job/?id=${first.job}`}>Open the {first.config} job ({first.check}) →</a></p>}
+    {first && <p><a class="go" href={`${base}job/?id=${first.job}`}>Open the {first.config} job ({first.check}) →</a></p>}
   </>}
 
   {p.gate && <>

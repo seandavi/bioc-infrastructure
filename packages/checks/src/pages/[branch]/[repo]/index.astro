@@ -39,9 +39,10 @@ const kpis = [
 const chips = [["all", "All"], ["blocked", "Stuck on an older version"], ["gatefail", "Gating job fails"],
   ["never", "Never published"], ["srcfail", "Source build fails"], ["newer", "Newer commit failed"]];
 const fmt = (n: number) => n.toLocaleString("en-US");
+const base = import.meta.env.BASE_URL;
 ---
 <Base title={`${t.branch} ${REPO_TITLE[t.repo]}`} branch={t.branch}>
-  <div class="crumb"><a href="/">checks</a> / {t.branch}</div>
+  <div class="crumb"><a href={base}>checks</a> / {t.branch}</div>
   <h1>{REPO_TITLE[t.repo]} · {t.branch}</h1>
   <p class="muted">Bioconductor {t.version} · gating R {t.checks.gating_r}<Info text={HELP.gatingR} /> · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a></p>
 
@@ -84,10 +85,10 @@ const fmt = (n: number) => n.toLocaleString("en-US");
         const up = upstream(p);
         return (
           <tr data-t={tg.join(" ")} data-n={p.package.toLowerCase()}>
-            <th class="name"><a href={`/${t.branch}/package/${p.package}/`}>{p.package}</a><small>{note(p)}</small></th>
+            <th class="name"><a href={`${base}${t.branch}/package/${p.package}/`}>{p.package}</a><small>{note(p)}</small></th>
             <td class={`ver ${s}`}>{p.published?.version ?? "—"}{up && up !== p.published?.version ? ` → ${up}` : ""}</td>
             {configs.map((c) => { const j = byConfig.get(c); return j
-              ? <td><a class={j.gating ? `${cls(j.check)} gate` : cls(j.check)} href={`/job/?id=${j.job}`}>{mark(j.check)}</a></td>
+              ? <td><a class={j.gating ? `${cls(j.check)} gate` : cls(j.check)} href={`${base}job/?id=${j.job}`}>{mark(j.check)}</a></td>
               : <td></td>; })}
           </tr>);
       })}

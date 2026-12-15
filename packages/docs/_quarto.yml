@@ -61,6 +61,8 @@ website:
             text: Edge Cache
           - href: astro-site-build.qmd
             text: Astro Site Build
+          - href: bucket-keys.qmd
+            text: Bucket Key Contract
           - href: propagation-gate.qmd
             text: Propagation Gate
       - section: Operating

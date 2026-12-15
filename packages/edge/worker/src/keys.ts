@@ -716,10 +716,124 @@ export function stagingPath(path: string): boolean {
  */
 export const ROUTES_KEY = "_routes.json";
 export const LATEST_KEY = "site/latest";
+export const DEV_KEY = "site/dev";
 
 export interface Routes {
   build?: string;
   prefixes: string[];
+}
+
+/**
+ * How one deployment of this Worker serves (ADR 0019: dev and production
+ * differ by configuration, never by branch). Picked by the `SITE_ENV` var;
+ * unset is production. The bucket key contract both read is
+ * https://seandavi.github.io/bioc-infrastructure/bucket-keys.html
+ */
+export interface SiteConfig {
+  /** The build pointer that `"build": "latest"` in the route table follows. */
+  pointerKey: string;
+  /** The route table when the bucket holds no `_routes.json`. */
+  routes: Routes | null;
+  /** Serve the mirror where the build has no file. Off: only archived releases (isArchived) are read from it. */
+  mirrorFallback: boolean;
+  /** `X-Robots-Tag: noindex` on every response and a disallow-all robots.txt. */
+  noindex: boolean;
+  /** Serve `/checks/...` from the `checks/` keys (checksKeys). */
+  checks: boolean;
+}
+
+const SITE_CONFIGS: Record<string, SiteConfig> = {
+  prod: { pointerKey: LATEST_KEY, routes: null, mirrorFallback: true, noindex: false, checks: false },
+  dev: {
+    pointerKey: DEV_KEY,
+    routes: { build: "latest", prefixes: ["/"] },
+    mirrorFallback: false,
+    noindex: true,
+    checks: true,
+  },
+};
+
+/** The config for a `SITE_ENV` value. An unknown name throws: a typo must not quietly serve as production. */
+export function siteConfig(name = "prod"): SiteConfig {
+  if (!Object.hasOwn(SITE_CONFIGS, name)) throw new Error(`unknown SITE_ENV: ${name}`);
+  return SITE_CONFIGS[name];
+}
+
+/**
+ * Keys the site's builders own: builds and their pointers, the route table,
+ * the checks pages. They are read from the SITE binding; every other key
+ * (the mirror, the archive, stats, the symlink map, the 404 page) from
+ * ARCHIVE. In production both bindings are the one `bioc-site` bucket.
+ */
+export function inSiteBucket(key: string): boolean {
+  return key === ROUTES_KEY || key.startsWith("site/") || key.startsWith("checks/");
+}
+
+/** The newest release in the frozen archive (ADR 0017): this one and every earlier one. */
+const LAST_ARCHIVED: [number, number] = [3, 22];
+
+/**
+ * True for a mirror key of an archived release (ADR 0017): its packages,
+ * its check results, and the OSN archive copy of either. With the mirror
+ * fallback off these are the only mirror keys served.
+ *
+ * ponytail: packages/ and checkResults/ only. Add books/<ver>/ if the
+ * archive is meant to cover the legacy per-release books too.
+ */
+export function isArchived(key: string): boolean {
+  const m = /^(?:archive\.bioconductor\.org\/)?(?:packages|checkResults)\/(\d+)\.(\d+)\//.exec(key);
+  if (!m) return false;
+  const [major, minor] = [Number(m[1]), Number(m[2])];
+  return major < LAST_ARCHIVED[0] || (major === LAST_ARCHIVED[0] && minor <= LAST_ARCHIVED[1]);
+}
+
+/**
+ * Every key a request may be answered from, in order, and the ones worth an
+ * edge-cache lookup (cacheKeys). Production: the build under a routed
+ * prefix, then the mirror. With the mirror fallback off, the mirror
+ * candidates shrink to archived releases.
+ */
+export function requestKeys(
+  path: string,
+  links: Links,
+  routes: Routes | null,
+  sha: string | null,
+  cfg: SiteConfig,
+): { routed: string[] | null; mirror: string[]; keys: string[]; lookup: string[] } {
+  const all = candidates(path, links);
+  const mirror = cfg.mirrorFallback ? all : all.filter(isArchived);
+  const routed = routes && sha ? routedKeys(path, routes, sha, links) : null;
+  return { routed, mirror, keys: routed ? [...routed, ...mirror] : mirror, lookup: cacheKeys(routed, mirror) };
+}
+
+/**
+ * The keys probed for "does this page exist" (the short-URL, book and
+ * x.html redirects). Production: the mirror key itself. Mirror fallback off:
+ * the key in the build, then the mirror key only for an archived release.
+ */
+export function probeKeys(key: string, sha: string | null, cfg: SiteConfig): string[] {
+  if (cfg.mirrorFallback) return [key];
+  return [...(sha ? [`site/${sha}/${key}`] : []), ...(isArchived(key) ? [key] : [])];
+}
+
+/**
+ * `/checks/...` -> keys under `checks/`, where packages/checks publishes its
+ * build (built with base `/checks/`, `build.format: "directory"`). Null for
+ * any other path.
+ */
+export function checksKeys(path: string): string[] | null {
+  const m = /^\/checks(\/.*)?$/.exec(path);
+  return m ? buildKeys(m[1] ?? "", "checks/") : null;
+}
+
+/** robots.txt for a deployment that must not be indexed. */
+export const ROBOTS_DISALLOW_ALL = "User-agent: *\nDisallow: /\n";
+
+/** The response with `X-Robots-Tag: noindex` added; status, body and other headers as they were. */
+export function withNoindex(res: Response): Response {
+  const out = new Response(res.body, res);
+  out.headers.set("x-robots-tag", "noindex");
+  return out;
 }
 
 /**

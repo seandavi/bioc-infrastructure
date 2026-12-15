@@ -62,5 +62,38 @@
     // were switched to Proxied. Rollback: switch them back to DNS only.
     { "pattern": "bioconductor.org/*", "zone_name": "bioconductor.org" },
     { "pattern": "www.bioconductor.org/*", "zone_name": "bioconductor.org" }
-  ]
+  ],
+
+  // The dev environment (ADR 0019): `wrangler deploy --env dev` deploys
+  // bioc-site-dev, which serves the end state. Builds from the `bioc-web`
+  // bucket at the `site/dev` pointer, releases up to 3.22 from `bioc-site`
+  // (ADR 0017), no mirror fallback, noindex. SITE_ENV picks the behaviour
+  // (siteConfig in src/keys.ts); the key contract is
+  // https://seandavi.github.io/bioc-infrastructure/bucket-keys.html
+  //
+  // routes, triggers and logpush are inherited from the top level unless set
+  // here, so each is set: dev must never claim a bioconductor.org route, run
+  // the release-roll clock, or put its requests in production's access log.
+  "env": {
+    "dev": {
+      "name": "bioc-site-dev",
+      "workers_dev": true,
+      // Previews stay off while this Worker reads a production bucket
+      // (ADR 0019, "Whether previews isolate R2").
+      "preview_urls": false,
+      // dev.bioconductor.org is added here once its DNS record exists in
+      // Bioconductor/dns:
+      //   { "pattern": "dev.bioconductor.org/*", "zone_name": "bioconductor.org" }
+      "routes": [],
+      "triggers": { "crons": [] },
+      "logpush": false,
+      "r2_buckets": [
+        { "binding": "SITE", "bucket_name": "bioc-web" },
+        // Read only by this Worker's code: it never writes (no RELEASE_ROLL here).
+        { "binding": "ARCHIVE", "bucket_name": "bioc-site" }
+      ],
+      "analytics_engine_datasets": [{ "binding": "LOGS", "dataset": "bioc_site_dev_requests_v1" }],
+      "vars": { "SITE_ENV": "dev", "NOT_FOUND_KEY": "help/404/index.html" }
+    }
+  }
 }
