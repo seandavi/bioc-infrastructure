@@ -113,8 +113,23 @@ test("POST /admin/capture drains the queue by hand, within limits", async () => 
   pages["https://api.github.com/repos/r-universe/bioc/actions/jobs/42/logs"] = new TextEncoder().encode("the log");
   const res = await app.request("/admin/capture?logs=5&checks=0", { method: "POST", headers: { "x-maint-key": "k" } },
     { ...env, GITHUB_TOKEN: "t" });
-  assert.deepEqual(await body(res), { status: "drained", done: 1, gone: 0, present: 0 });
+  assert.deepEqual(await body(res), { status: "drained", done: 1, gone: 0, present: 0, touched: [], written: [] });
   assert.ok(store.objects.has("logs/bioc/42.txt"));
+
+  // A failed build in bioc-release's newest observation, given 3.24 by its log: that repository's
+  // checks.json is rewritten in the same call, and lists it.
+  const commit = "a".repeat(40);
+  await db.sql`insert into job_runs (universe, job, package, version, config, "check", commit, failure, first_obs_ts, last_obs_ts)
+    select 'bioc-release', 43, 'failed', '2.0.0', 'source', 'ERROR', ${commit}, true, max(obs_ts), max(obs_ts)
+    from observations where universe = 'bioc-release' and recorded_at is not null`;
+  await db.sql`insert into capture_queue (universe, job, kind) values ('bioc-release', 43, 'log')`;
+  pages["https://api.github.com/repos/r-universe/bioc-release/actions/jobs/43/logs"] =
+    new TextEncoder().encode(`2026-12-16T12:47:00.0000000Z   ref: ${commit}\n  "UPSTREAMBRANCH": "RELEASE_3_24",\n`);
+  const attributed = await body(await app.request("/admin/capture?logs=5&checks=0",
+    { method: "POST", headers: { "x-maint-key": "k" } }, { ...env, GITHUB_TOKEN: "t" }));
+  assert.deepEqual([attributed.touched, attributed.written], [[["3.24", "bioc"]], ["packages/3.24/bioc/checks.json"]]);
+  const checks = JSON.parse(new TextDecoder().decode(store.objects.get("packages/3.24/bioc/checks.json")!.bytes));
+  assert.equal(checks.packages.failed.failure.job, 43);
 });
 
 test("POST /admin/import-jobs: job_runs widened, captures queued by what was copied, done never downgraded", async () => {

@@ -36,8 +36,23 @@ test("GET /status serves the cron's snapshot without querying the database, 503 
 test("the status snapshot of an empty database", async () => {
   assert.deepEqual(await snapshot(), {
     cron: [], capture: { queue: [], gone_total: 0, gone_last_7d: 0, oldest_pending_expires_at: null, margin_days: null },
-    observations: [], coverage: [], origin_bioconductor: [], pointers: [],
+    observations: [], coverage: [], origin_bioconductor: [], pointers: [], unresolved_failures: [],
   });
+});
+
+test("the status snapshot counts failed builds with no version in each universe's newest recorded observation", async () => {
+  await db.sql`insert into observations (universe, digest, obs_ts, r2_key, recorded_at) values
+    ('bioc-release', 'f1', '2026-12-16T13:00:00Z', 'k', now()), ('bioc-release', 'f2', '2026-12-16T14:00:00Z', 'k', now()),
+    ('bioc-release', 'f3', '2026-12-16T15:00:00Z', 'k', null)`;
+  // Counted: 1. Not: one with a version, one gone from the feed since, and a build.
+  await db.sql`insert into job_runs (universe, job, package, failure, bioc_version, first_obs_ts, last_obs_ts) values
+    ('bioc-release', 1, 'HMP2Data', true, null, '2026-12-16T14:00:00Z', '2026-12-16T14:00:00Z'),
+    ('bioc-release', 2, 'spatialLIBD', true, '3.24', '2026-12-16T14:00:00Z', '2026-12-16T14:00:00Z'),
+    ('bioc-release', 3, 'old', true, null, '2026-12-16T13:00:00Z', '2026-12-16T13:00:00Z'),
+    ('bioc-release', 4, 'built', false, null, '2026-12-16T14:00:00Z', '2026-12-16T14:00:00Z')`;
+  assert.deepEqual((await snapshot()).unresolved_failures, [{ universe: "bioc-release", count: 1 }]);
+  await db.sql`delete from job_runs`;
+  await db.sql`delete from observations`;
 });
 
 test("the status snapshot: cron steps, the capture queue, observations and coverage", async () => {

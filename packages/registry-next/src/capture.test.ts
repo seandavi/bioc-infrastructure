@@ -239,7 +239,7 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
   await bucket.put("logs/bioc-release/12.txt", "copied from the current registry");
   calls.length = 0;
   const r = await drain({ BUCKET: bucket, GITHUB_TOKEN: "t\n" }, db.sql, { fetch: github });
-  assert.deepEqual(r, { status: "drained", done: 2, gone: 2, present: 1 });
+  assert.deepEqual(r, { status: "drained", done: 2, gone: 2, present: 1, touched: [] });
   assert.ok(!calls.some((c) => c.includes("/12/")), "job 12 was not asked for");
   assert.deepEqual((await queue()).map((q) => [q.job, q.kind, q.status, q.done]), [
     [10, "check", "done", true], [10, "log", "done", true], [11, "check", "gone", true], [11, "log", "gone", true],
@@ -250,7 +250,7 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
   assert.deepEqual(Object.keys(JSON.parse(new TextDecoder().decode(objects.get("checks/bioc/10.json")!.bytes))),
     ["00check.log", "pkgdata.txt"]);
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
-    { status: "drained", done: 0, gone: 0, present: 0 }, "nothing pending");
+    { status: "drained", done: 0, gone: 0, present: 0, touched: [] }, "nothing pending");
   await db.sql`delete from capture_queue`;
 });
 
@@ -268,7 +268,7 @@ test("drain: a failed build's log, as captured, sets its version when the log's 
     gh[`${API}/bioc-release/actions/jobs/${j}/logs`] = failedLog("RELEASE_3_24");
   }
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
-    { status: "drained", done: 3, gone: 0, present: 0 });
+    { status: "drained", done: 3, gone: 0, present: 0, touched: [] });
   assert.deepEqual((await db.sql`select job::int, bioc_version from job_runs where job in (60, 61, 62) order by job`)
     .map((r) => [r.job, r.bioc_version]), [[60, "3.24"], [61, null], [62, "3.23"]], "another commit: unknown; a build: untouched");
   await db.sql`delete from capture_queue`;
@@ -286,7 +286,7 @@ test("drain: soonest expiry first; a failure stops it, backs that row off and re
   calls.length = 0;
   const env = { BUCKET: bucket, GITHUB_TOKEN: "t" };
   const r = await drain(env, db.sql, { fetch: github });
-  assert.deepEqual(r, { status: "stopped", done: 1, gone: 0, present: 0,
+  assert.deepEqual(r, { status: "stopped", done: 1, gone: 0, present: 0, touched: [],
     stopped: { universe: "bioc", job: "23", kind: "log", error: "HTTP 403" } });
   assert.deepEqual(calls, [`GET ${API}/bioc/actions/jobs/21/logs`, `GET ${API}/bioc/actions/jobs/23/logs`]);
   // Minutes until due, for what is still pending.
@@ -295,7 +295,7 @@ test("drain: soonest expiry first; a failure stops it, backs that row off and re
   ]);
   // The next drain goes on with the rest; 23 is not due yet.
   calls.length = 0;
-  assert.deepEqual(await drain(env, db.sql, { fetch: github, logs: 1 }), { status: "drained", done: 1, gone: 0, present: 0 });
+  assert.deepEqual(await drain(env, db.sql, { fetch: github, logs: 1 }), { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
   assert.deepEqual(calls, [`GET ${API}/bioc/actions/jobs/20/logs`], "a limit of one log, the soonest to expire");
   // Each further failure doubles the wait, up to a day.
   await db.sql`update capture_queue set next_attempt_at = now() where job = 23`;
@@ -309,6 +309,28 @@ test("drain: soonest expiry first; a failure stops it, backs that row off and re
   await db.sql`delete from capture_queue`;
 });
 
+test("drain: a failed build's log comes ahead of the expiry order, in the claim and in the batch", async () => {
+  const { bucket } = testBucket();
+  // A failure has no expiry, so by expiry alone it would wait behind every other log.
+  await enqueue(25, "log", { expires: "2027-01-01T00:00:00Z" });
+  await enqueue(26, "log");
+  await enqueue(27, "log", { expires: "2027-01-02T00:00:00Z" });
+  await db.sql`insert into job_runs (universe, job, package, failure, first_obs_ts, last_obs_ts)
+    values ('bioc', 26, 'HMP2Data', true, now(), now())`;
+  for (const j of [25, 26, 27]) gh[`${API}/bioc/actions/jobs/${j}/logs`] = `log ${j}`;
+  const env = { BUCKET: bucket, GITHUB_TOKEN: "t" };
+  calls.length = 0;
+  await drain(env, db.sql, { fetch: github, logs: 1 });
+  assert.deepEqual(calls, [`GET ${API}/bioc/actions/jobs/26/logs`], "a limit of one log: the failure's");
+  await db.sql`update capture_queue set status = 'pending', done_at = null, next_attempt_at = now() where job = 26`;
+  // Claimed together, the failure is still taken first (an empty bucket, so each is asked for).
+  calls.length = 0;
+  await drain({ ...env, BUCKET: testBucket().bucket }, db.sql, { fetch: github });
+  assert.deepEqual(calls.map((c) => /jobs\/(\d+)/.exec(c)![1]), ["26", "25", "27"]);
+  await db.sql`delete from capture_queue`;
+  await db.sql`delete from job_runs`;
+});
+
 test("drain: claimed rows are skipped by a concurrent drain", async () => {
   const { bucket } = testBucket();
   await enqueue(30, "log");
@@ -319,9 +341,9 @@ test("drain: claimed rows are skipped by a concurrent drain", async () => {
   const env = { BUCKET: bucket, GITHUB_TOKEN: "t" };
   const first = drain(env, db.sql, { fetch: slow });
   await new Promise((res) => setTimeout(res, 50));
-  assert.deepEqual(await drain(env, db.sql, { fetch: github }), { status: "drained", done: 0, gone: 0, present: 0 });
+  assert.deepEqual(await drain(env, db.sql, { fetch: github }), { status: "drained", done: 0, gone: 0, present: 0, touched: [] });
   release();
-  assert.deepEqual(await first, { status: "drained", done: 1, gone: 0, present: 0 });
+  assert.deepEqual(await first, { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
   await db.sql`delete from capture_queue`;
 });
 
@@ -339,7 +361,7 @@ test("drain: a drain whose lease ran out changes nothing once another drain or a
   await new Promise((res) => setTimeout(res, 50));
   // Its lease on 40 runs out; drain B takes 40 and saves it, and an import marks 41 done.
   await db.sql`update capture_queue set next_attempt_at = now() - interval '1 hour' where job = 40`;
-  assert.deepEqual(await drain(env, db.sql, { fetch: github, logs: 1 }), { status: "drained", done: 1, gone: 0, present: 0 });
+  assert.deepEqual(await drain(env, db.sql, { fetch: github, logs: 1 }), { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
   await db.sql`update capture_queue set status = 'done', done_at = now(), lease = null where job = 41`;
   release();
   assert.equal((await first).status, "stopped");
@@ -354,7 +376,7 @@ test("drain: a drain whose lease ran out changes nothing once another drain or a
   await new Promise((res) => setTimeout(res, 50));
   await db.sql`update capture_queue set status = 'gone', done_at = now(), lease = null where job = 42`;
   release();
-  assert.deepEqual(await second, { status: "drained", done: 1, gone: 0, present: 0 });
+  assert.deepEqual(await second, { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
   assert.deepEqual((await queue()).filter((q) => q.job === 42).map((q) => q.status), ["gone"]);
   assert.equal((await db.sql`select count(*)::int as n from capture_queue where lease is not null`)[0].n, 0);
   await db.sql`delete from capture_queue`;
@@ -373,7 +395,7 @@ test("drain: the subrequest budget running out releases what is left, without an
   // left to start, so 10 is two logs and not a third.
   calls.length = 0;
   assert.deepEqual(await drain(env, db.sql, { fetch: github, budget: 10 }),
-    { status: "out_of_subrequests", done: 2, gone: 0, present: 0, released: 2 });
+    { status: "out_of_subrequests", done: 2, gone: 0, present: 0, touched: [], released: 2 });
   assert.equal(calls.length, 2, "two logs fetched");
   assert.ok(!objects.has("logs/bioc/52.txt"));
   assert.deepEqual((await queue()).map((q) => [q.job, q.kind, q.status, q.attempts, q.status === "pending" ? q.wait_min : null]), [
@@ -383,7 +405,7 @@ test("drain: the subrequest budget running out releases what is left, without an
   // (1 each), HEAD (2, as a fetch that may follow a redirect), and the directory's range is past 5.
   calls.length = 0;
   assert.deepEqual(await drain(env, db.sql, { fetch: github, logs: 0, budget: 5 }),
-    { status: "out_of_subrequests", done: 0, gone: 0, present: 0, released: 1 });
+    { status: "out_of_subrequests", done: 0, gone: 0, present: 0, touched: [], released: 1 });
   assert.deepEqual(calls, [`GET ${API}/bioc/actions/artifacts/77/zip`, `HEAD ${BLOB}`]);
   assert.ok(!objects.has("checks/bioc/50.json"));
   assert.deepEqual((await queue()).filter((q) => q.kind === "check").map((q) => [q.status, q.attempts, q.wait_min]),

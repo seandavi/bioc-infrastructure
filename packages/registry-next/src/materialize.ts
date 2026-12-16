@@ -115,8 +115,17 @@ export async function materialize(
     ]);
   }));
   await put(bucket, `${base}VIEWS`, viewsDcf(rows, (await biocVersion(sql, bioc_version))?.r_minor ?? null), TEXT, written);
-  await put(bucket, `${base}checks.json`, JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);
+  written.push(...await materializeChecks(bucket, sql, bioc_version, repo));
   return written.sort();
+}
+
+// A repository's checks.json alone, for what changes only it: a failed build given its version
+// by capture.ts. Returns the key when written.
+export async function materializeChecks(bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string): Promise<string[]> {
+  const written: string[] = [];
+  await put(bucket, `packages/${bioc_version}/${repo}/checks.json`,
+    JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);
+  return written;
 }
 
 export async function materializeVersions(bucket: R2Bucket, sql: Sql): Promise<string[]> {

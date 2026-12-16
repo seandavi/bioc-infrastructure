@@ -7,7 +7,7 @@ import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQU
 import { connect } from "./db.ts";
 import type { Env } from "./db.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
-import { POINTERS_PER_CALL, materialize, materializeVersions } from "./materialize.ts";
+import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
@@ -26,6 +26,18 @@ async function write(env: Env, sql: Sql, touched: [string, string][] = []): Prom
   const written: string[] = [], budget = { pointers: POINTERS_PER_CALL };
   for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo, budget));
   return written;
+}
+
+// A drain followed by the checks.json of each repository whose failed builds it gave a version:
+// at most one per repository of the versions r-universe builds, two R2 calls each (inside the
+// cron's subrequest margin), so a failure is listed in the same tick rather than at the next
+// processed observation.
+async function capture(env: Env, sql: Sql, opts: Parameters<typeof drain>[2]) {
+  const r = await drain(env, sql, opts);
+  if (r.status === "skipped") return r;
+  const written: string[] = [];
+  for (const [v, repo] of r.touched) written.push(...await materializeChecks(env.BUCKET, sql, v, repo));
+  return { ...r, written };
 }
 
 // A limit given as digits, or the default when absent. Infinity for anything else, so that
@@ -65,7 +77,7 @@ admin.post("/capture", async (c) => {
   const budget = count(c.req.query("budget"), DRAIN_SUBREQUESTS);
   if (logs > 200 || checks > 100 || budget > BUDGET_MAX)
     return c.json({ error: `logs must be 0..200, checks 0..100 and budget 0..${BUDGET_MAX}` }, 400);
-  return c.json(await drain(c.env, c.get("sql"), { logs, checks, budget }));
+  return c.json(await capture(c.env, c.get("sql"), { logs, checks, budget }));
 });
 
 // The operator's backfill of job_runs from the current registry's history (scripts/backfill-jobs.py).
@@ -264,7 +276,7 @@ export async function cron(base: Env, limit = 25): Promise<void> {
     }
     const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - m.used());
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
-    await step(sql, "capture", () => drain(base, sql, { budget }), (r) => {
+    await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {
       if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
       const counts = { done: r.done, gone: r.gone, present: r.present };
       return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);

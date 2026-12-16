@@ -77,7 +77,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
-| `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, soonest to expire first, within `budget` (0..9500) subrequests. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, stopped?, released?}`, or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
+| `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
@@ -109,7 +109,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "coverage": [{"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300}, "blocked": 12,
                 "blocked_by_rule": {"families": 9, "deps": 4}}],
   "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}],
-  "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}]
+  "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}],
+  "unresolved_failures": [{"universe": "bioc", "count": 0}]
 }
 ```
 
@@ -154,6 +155,11 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   was (`synced_at`); both null when it has not been rewritten since pointers existed. The
   fallback in `src/repo.ts` is deleted when every row is 0
   ([#330](https://github.com/seandavi/bioc-infrastructure/issues/330)).
+- `unresolved_failures`: per universe with a recorded observation, the failed builds in its newest
+  one whose Bioconductor version is still unknown: the log is not captured yet, is gone, or does not
+  name the failure's commit and a branch ([Build record and capture](#build-record-and-capture)).
+  No `checks.json` lists them; they are only at `/api/v1/jobs/{job}`. Normally 0 after a tick
+  ([#261](https://github.com/seandavi/bioc-infrastructure/issues/261)).
 
 ### Repository files
 
@@ -183,8 +189,8 @@ renamed.
 package the repository publishes, has gated, has jobs for or has a failed build of (one whose
 source build failed, so it has no tarball and is never gated, included). A package is in one
 repository's file: its current publication's, else its latest gate decision's, else its jobs',
-else, for a failed build alone, the repository its universe's jobs are classified under, else
-`bioc`. Each entry has `repo`,
+else, for a failed build alone, the repository its universe's jobs are classified under, else its
+newest publication's in any version, else `bioc`. Each entry has `repo`,
 `published` (`{version, origin, published_at}` or null), `gate` (the latest decision,
 `{version, propagate, archs, reasons, decided_at}`, or null), `jobs` (the newest observation's
 verdict per config for this version: `config`, `version`, `r`, `check`, `time_s`, `job`, `commit`,
@@ -192,7 +198,7 @@ and `gating`, true when the config verdicts a gate family on `gating_r`) and `fa
 commit's failed build while r-universe still shows it, `{version, commit, job, config, check}`,
 or null; its log and check output are at `/logs/{job}` and `/checks/{job}`). A failed build is
 in a version's file only once its own log has named that version's branch
-([Build record and capture](#build-record-and-capture)). It is written with the other files, so it follows each processed observation. Fields may
+([Build record and capture](#build-record-and-capture)). It is written with the other files, so it follows each processed observation, and alone after a capture that gave a failed build its version. Fields may
 be added; none will be renamed.
 
 `GET`/`HEAD /packages/{version}/{repo}/…` serves them, `version` being a number or
@@ -292,7 +298,12 @@ package from source.
    `AnnotationData` → `data/annotation`, `ExperimentData` → `data/experiment`, `Workflow` →
    `workflows`, when exactly one of these is there;
 3. else the package's current repository in that version;
-4. else `bioc`, as a fallback.
+4. else, for a build job's row only (`jobs`, which places a failed build alone in `checks.json`),
+   the package's newest publication's repository in any version: a failed build's record names no
+   branch, `_bioc` or `biocViews` ([#261](https://github.com/seandavi/bioc-infrastructure/issues/261));
+5. else `bioc`, as a fallback. A package published in no version (TCGAWorkflow) lands here until
+   the manifest's declared repository is read
+   ([#301](https://github.com/seandavi/bioc-infrastructure/issues/301)).
 
 A published version classified anew moves, as a top-up, and both repositories' files are
 rewritten. Migration `0009` left one current row per package where there were two, preferring the
@@ -490,15 +501,17 @@ log, the commit (`ref:`) and the universe's `UPSTREAMBRANCH`, and sets the versi
 only when the commit is the failure's. An empty `UPSTREAMBRANCH` is devel in the `bioc` universe
 (the version it builds then, as a `HEAD` source's is) and unknown in `bioc-release`. A version the
 log does not establish stays null: the job is still at `/api/v1/jobs/{job}`, under no version.
-`GET /api/v1/packages/…` sees a version set this way at once; `checks.json`, written with each
-processed observation, at the next one.
+`GET /api/v1/packages/…` sees a version set this way at once, and the drain returns the
+`(bioc_version, repo)` pairs whose `checks.json` now lists such a failure, which the cron's capture
+step (and `/admin/capture`) rewrites right after it: one `checks.json` per repository, in the same tick.
 Migration `0013` repaired the rows recorded before this: it forgets every failed build's version,
 requeues the log of each one captured, and has each universe's newest observation recorded and
 planned again (which publishes nothing that is already published).
 `jobs` stays the newest observation's verdict per package and config.
 
 Each new job queues a `log` capture, and a `check` capture when it has an artifact, in the same
-transaction (`capture_queue`). `drain()` takes due rows, soonest `expires_at` first, and copies:
+transaction (`capture_queue`). `drain()` takes due rows, failed builds' logs first (they have no
+`expires_at`, and their version waits on them), then soonest `expires_at` first, and copies:
 
 - the GitHub Actions job log to `logs/{universe}/{job}.txt` (streamed above 16 MB), and the build
   environment read from it to `builds/{universe}/{job}.json`;

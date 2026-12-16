@@ -9,7 +9,11 @@ import { DB_SOCKETS, connect } from "./db.ts";
 import { COPIES, branchVersion, classify, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
 import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
-import { biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, setBiocVersions } from "./store.ts";
+import {
+  biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
+  statusSnapshot,
+} from "./store.ts";
+import { materialize, materializeChecks } from "./materialize.ts";
 import { drain } from "./capture.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import type { BiocVersion, CurrentPub } from "./store.ts";
@@ -621,4 +625,91 @@ test("#316 repair: BAGS and Cepo, as stored before the fix, end up under 3.24 fr
   assert.deepEqual([unres.bioc_version, unres.branch, unres.failure], [null, null, true]);
   assert.equal(await packageDoc(sql, "3.24", "Unres"), null);
   assert.ok(!(await current("3.24")).some((p) => /BAGS|Cepo|Unres/.test(p)));
+});
+
+// #261's fixtures, as r-universe reported them on 2026-12-16 (jobs, versions and branches from
+// the reconciliation; commits and the TCGAWorkflow job made up). Each is a failed build that
+// r-universe rebuilt after the files were written.
+const fail = (pkg: string, job: number, version: string, commit: string, o: Partial<ObsRecord> = {}): ObsRecord => {
+  const j = { job, time: 200, config: "source", r: "4.6.2", check: "ERROR", artifact: String(job + 1) };
+  return { _type: "failure", Package: pkg, _jobs: [j], _failure: { version, commit: { id: commit }, job: j }, ...o };
+};
+const RELEASE_FAILURES: ObsRecord[] = [
+  fail("SingleMoleculeFootprinting", 153426473087, "2.8.0", "1".repeat(40)),
+  fail("HMP2Data", 153426643868, "1.28.0", "2".repeat(40)),
+  // A retained 3.23 source beside its 3.24 commit's failure.
+  { ...fail("spatialLIBD", 153426709924, "1.26.1", "3".repeat(40)), _type: undefined, Version: "1.24.0",
+    _sha256: "f".repeat(64), _status: "failure", RemoteRef: "RELEASE_3_23", _bioc: [{ repository: "bioc" }],
+    _jobs: [{ job: 124000000001, config: "source", r: "4.6.1", check: "ERROR" }] },
+  // In the manifest's workflows, and published in no version: still bioc (#301 §5).
+  fail("TCGAWorkflow", 153426700001, "1.36.0", "4".repeat(40)),
+];
+const DEVEL_FAILURES: ObsRecord[] = [
+  fail("mosaicsExample", 153426636169, "1.53.0", "5".repeat(40)),
+  fail("shinyMethylData", 153426657524, "1.35.0", "6".repeat(40)),
+];
+
+test("#261: a failure-only package files under its newest publication's repository; capture lists it at once", async () => {
+  // Earlier publications: HMP2Data and the 3.25 two in data/experiment, SingleMoleculeFootprinting in bioc.
+  for (const [i, pkg, version, repo, v] of [[1, "HMP2Data", "1.26.0", "data/experiment", "3.23"],
+    [2, "mosaicsExample", "1.52.0", "data/experiment", "3.24"], [3, "shinyMethylData", "1.34.0", "data/experiment", "3.24"],
+    [4, "SingleMoleculeFootprinting", "2.6.0", "bioc", "3.23"]] as const) {
+    const s = String(i).repeat(2).padEnd(64, "0");
+    await putCasObject(sql, { sha256: s, size_bytes: 1 });
+    await putPackageVersion(sql, { src_sha256: s, package: pkg, version, description: { Package: pkg, Version: version } });
+    await publish(sql, { bioc_version: v, repo, src_sha256: s, origin: "bioconductor", archs: [] });
+  }
+  const write = async (t: [string, string][]) =>
+    (await Promise.all(t.map(([v, repo]) => materialize(store.bucket, sql, v, repo)))).flat();
+  const checks = (v: string, repo: string) => {
+    const o = store.objects.get(`packages/${v}/${repo}/checks.json`);
+    return o ? Object.keys(JSON.parse(new TextDecoder().decode(o.bytes)).packages) : [];
+  };
+  await observed("bioc-release", RELEASE_FAILURES);
+  await observed("bioc", DEVEL_FAILURES);
+  for (const u of ["bioc-release", "bioc"])
+    assert.equal((await observe(env, sql, u, { fetch: noNetwork, write })).status, "processed");
+  // Not yet attributed: in no checks.json, and counted unresolved.
+  assert.ok(!checks("3.24", "data/experiment").includes("HMP2Data"));
+  assert.deepEqual((await statusSnapshot(sql)).unresolved_failures,
+    [{ universe: "bioc", count: 2 }, { universe: "bioc-release", count: 4 }]);
+  // The failures' jobs rows: the newest publication's repository, else bioc.
+  assert.deepEqual(Object.fromEntries((await db.sql`select package, repo from jobs where package in
+      ('HMP2Data', 'SingleMoleculeFootprinting', 'TCGAWorkflow', 'mosaicsExample', 'shinyMethylData')`)
+    .map((x) => [x.package, x.repo])), {
+    HMP2Data: "data/experiment", SingleMoleculeFootprinting: "bioc", TCGAWorkflow: "bioc",
+    mosaicsExample: "data/experiment", shinyMethylData: "data/experiment",
+  });
+
+  // The logs, as GitHub serves them, naming each failure's own commit and branch.
+  const logs = new Map<string, string>();
+  for (const [u, recs, branch] of [["bioc-release", RELEASE_FAILURES, "RELEASE_3_24"], ["bioc", DEVEL_FAILURES, ""]] as const)
+    for (const r of recs)
+      logs.set(`https://api.github.com/repos/r-universe/${u}/actions/jobs/${r._failure!.job!.job}/logs`,
+        failedLog(r.Package!, r._failure!.commit!.id!, branch));
+  const github = (async (u: string) => {
+    const t = logs.get(u);
+    return t ? new Response(t, { headers: { "content-length": String(Buffer.byteLength(t)) } }) : new Response("", { status: 404 });
+  }) as typeof fetch;
+  const drained = await drain({ BUCKET: store.bucket, GITHUB_TOKEN: "t" }, sql, { fetch: github, logs: 200, checks: 0 });
+  assert.ok(drained.status === "drained");
+  assert.deepEqual(drained.touched.map((t) => t.join("/")).sort(), ["3.24/bioc", "3.24/data/experiment", "3.25/data/experiment"]);
+  for (const [v, repo] of drained.touched)
+    assert.deepEqual(await materializeChecks(store.bucket, sql, v, repo), [`packages/${v}/${repo}/checks.json`]);
+
+  // Listed without waiting for r-universe's feed to change, each under its repository.
+  assert.ok(checks("3.24", "data/experiment").includes("HMP2Data"));
+  assert.deepEqual(["SingleMoleculeFootprinting", "TCGAWorkflow", "spatialLIBD"].filter((p) => checks("3.24", "bioc").includes(p)),
+    ["SingleMoleculeFootprinting", "TCGAWorkflow", "spatialLIBD"]);
+  assert.deepEqual(["mosaicsExample", "shinyMethylData"].filter((p) => checks("3.25", "data/experiment").includes(p)),
+    ["mosaicsExample", "shinyMethylData"]);
+  const hmp = await packageDoc(sql, "3.24", "HMP2Data");
+  assert.deepEqual([hmp!.repo, hmp!.checks!.failure!.job, hmp!.checks!.failure!.version],
+    ["data/experiment", 153426643868, "1.28.0"]);
+  assert.deepEqual((await statusSnapshot(sql)).unresolved_failures,
+    [{ universe: "bioc", count: 0 }, { universe: "bioc-release", count: 0 }]);
+
+  // With no jobs row to say, checkRows falls back on the newest publication itself.
+  await db.sql`delete from jobs where package = 'HMP2Data'`;
+  assert.equal((await packageDoc(sql, "3.24", "HMP2Data"))!.repo, "data/experiment");
 });

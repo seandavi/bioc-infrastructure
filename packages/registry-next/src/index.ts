@@ -493,6 +493,9 @@ const Status = z.object({
     pending: z.number().nullable().openapi({ description: "package-file pointer changes the last rewrite left undone; null when not rewritten since pointers existed" }),
     synced_at: TS.nullable(),
   })).openapi({ description: "every version and repository that has published, with its pointer backfill state" }),
+  unresolved_failures: z.array(z.object({ universe: z.string(), count: z.number() })).openapi({
+    description: "per universe, failed builds in its newest recorded observation whose Bioconductor version is unknown (log not captured, gone, or not naming the failure's commit and a branch); no checks.json lists them",
+  }),
 }).openapi("Status");
 
 app.openapi(createRoute({

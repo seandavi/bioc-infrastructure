@@ -6,7 +6,7 @@ import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
 import { fixedLength } from "./ingest.ts";
 import { branchVersion } from "./observe.ts";
-import { biocVersions } from "./store.ts";
+import { biocVersions, checkRows } from "./store.ts";
 import type { BiocVersion } from "./store.ts";
 
 // GitHub allows 5,000 requests an hour per token, and the current registry spends ~2,400 of
@@ -336,7 +336,9 @@ type Claimed = {
   builder: string; universe: string; job: string; kind: "log" | "check"; artifact: string | null;
   failure: boolean;   // the job is a failed build's, whose Bioconductor version its log decides
 };
-type Counts = { done: number; gone: number; present: number };
+// touched: the (bioc_version, repo) pairs whose checks.json lists a failed build this drain gave
+// its Bioconductor version, for the caller to rewrite.
+type Counts = { done: number; gone: number; present: number; touched: [string, string][] };
 export type DrainResult =
   | { status: "skipped"; reason: string }
   | (Counts & { status: "drained" })
@@ -345,22 +347,26 @@ export type DrainResult =
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-// Due rows of one kind, soonest upstream expiry first, leased to this drain for ten minutes so a
-// concurrent drain skips them. Every later write to a row requires the drain's lease and a
-// pending status, so a drain that outlived its lease, after another drain or an import settled
-// the row, changes nothing.
+// Due rows of one kind, failed builds' logs first (a failure is listed under no version until its
+// log is read, and has no expiry), then soonest upstream expiry, leased to this drain for ten
+// minutes so a concurrent drain skips them. Every later write to a row requires the drain's lease
+// and a pending status, so a drain that outlived its lease, after another drain or an import
+// settled the row, changes nothing.
 // ponytail: a lease, not a transaction held across the GitHub calls; a drain that dies leaves
 // its rows to whichever drain runs after the lease.
 async function claim(sql: Sql, lease: string, kind: "log" | "check", n: number): Promise<Claimed[]> {
   const rows = await sql`update capture_queue q set lease = ${lease}, next_attempt_at = now() + interval '10 minutes'
     from (select builder, universe, job, kind from capture_queue
       where status = 'pending' and builder = 'r-universe' and kind = ${kind} and next_attempt_at <= now()
-      order by expires_at nulls last, next_attempt_at limit ${n} for update skip locked) c
+      order by ${kind === "log" ? sql`exists (select 1 from job_runs r where r.failure
+          and (r.builder, r.universe, r.job) = (capture_queue.builder, capture_queue.universe, capture_queue.job)) desc,` : sql``}
+        expires_at nulls last, next_attempt_at limit ${n} for update skip locked) c
     where (q.builder, q.universe, q.job, q.kind) = (c.builder, c.universe, c.job, c.kind)
     returning q.builder, q.universe, q.job::text as job, q.kind, q.artifact, q.expires_at,
       exists (select 1 from job_runs r where (r.builder, r.universe, r.job) = (q.builder, q.universe, q.job)
         and r.failure) as failure`;
-  const due = (r: { expires_at?: Date | null }) => (r.expires_at ? +r.expires_at : Infinity);
+  const due = (r: { expires_at?: Date | null; failure?: boolean }) =>
+    kind === "log" && r.failure ? -Infinity : r.expires_at ? +r.expires_at : Infinity;
   return [...rows].sort((a, b) => due(a) - due(b)) as unknown as Claimed[];
 }
 
@@ -385,6 +391,8 @@ export async function drain(
     ...await claim(sql, lease, "check", opts.checks ?? CHECKS_PER_TICK),
   ];
   const n = { done: 0, gone: 0, present: 0 };
+  const touched = new Map<string, [string, string]>();
+  const counts = () => ({ ...n, touched: [...touched.values()] });
   let versions: BiocVersion[] | undefined;
   // What this drain still holds, back to due now.
   const release = async () => (await sql`update capture_queue set lease = null, next_attempt_at = now()
@@ -393,7 +401,7 @@ export async function drain(
     const mine = sql`builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and kind = ${c.kind}
       and lease = ${lease} and status = 'pending'`;
     if (c.kind === "log" && m.left() < LOG_SUBREQUESTS)
-      return { status: "out_of_subrequests", ...n, released: await release() };
+      return { status: "out_of_subrequests", ...counts(), released: await release() };
     try {
       const key = captureKey(c.kind, c.universe, c.job);
       let log: string | null = null;
@@ -407,21 +415,27 @@ export async function drain(
         const { ref, branch } = logBuild(log, c.universe);
         versions ??= await biocVersions(sql);
         const v = branchVersion(branch ?? undefined, versions) ?? null;
-        await sql`update job_runs set bioc_version = case when commit = ${ref} then ${v}::text end
-          where builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and failure`;
+        const set = await sql`update job_runs set bioc_version = case when commit = ${ref} then ${v}::text end
+          where builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and failure
+          returning package, bioc_version`;
+        // Its repository as checkRows places it: that checks.json now lists the failure.
+        for (const { package: pkg, bioc_version } of set)
+          if (pkg && bioc_version)
+            for (const row of await checkRows(sql, bioc_version, null, pkg))
+              touched.set(`${bioc_version}\0${row.repo}`, [bioc_version, row.repo]);
       }
       await sql`update capture_queue set status = ${saved ? "done" : "gone"}, done_at = now(), last_error = null,
         lease = null where ${mine}`;
       n[saved || "gone"]++;
     } catch (e) {
-      if (e instanceof OutOfSubrequests) return { status: "out_of_subrequests", ...n, released: await release() };
+      if (e instanceof OutOfSubrequests) return { status: "out_of_subrequests", ...counts(), released: await release() };
       const error = message(e);
       await sql`update capture_queue set attempts = attempts + 1, last_error = ${error}, lease = null,
         next_attempt_at = now() + least(interval '15 minutes' * power(2, least(attempts, 7)), interval '1 day')
         where ${mine}`;
       await release();
-      return { status: "stopped", ...n, stopped: { universe: c.universe, job: c.job, kind: c.kind, error } };
+      return { status: "stopped", ...counts(), stopped: { universe: c.universe, job: c.job, kind: c.kind, error } };
     }
   }
-  return { status: "drained", ...n };
+  return { status: "drained", ...counts() };
 }

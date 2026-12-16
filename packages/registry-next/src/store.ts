@@ -187,6 +187,15 @@ export async function currentPublications(sql: Db, bioc_version: string): Promis
   });
 }
 
+// Each package's newest publication's repository, in any version: the repository a record with
+// no evidence of its own falls back on (a failed build's names none), before bioc. checkRows
+// reads the same.
+export async function newestRepos(sql: Db): Promise<Map<string, string>> {
+  const rows = await sql`select distinct on (package) package, repo from publications
+    order by package, published_at desc, id desc`;
+  return new Map(rows.map((r) => [r.package as string, r.repo as string]));
+}
+
 // undefined when the version has no names yet, which the gate reads as "do not block on
 // unknown names".
 export async function knownExternal(sql: Db, bioc_version: string): Promise<Set<string> | undefined> {
@@ -563,7 +572,8 @@ export type CheckRow = {
 // when its own log said so (capture.ts), never by the record's older source (#316). One query
 // per repository (every repository with null), or per package with `pkg`. A package is in one
 // repository: its current publication's, else its latest gate decision's, else its jobs', else
-// (a failed build alone) the repository its universe's jobs are classified under, else bioc.
+// (a failed build alone) the repository its universe's jobs are classified under, else its newest
+// publication's in any version (as newestRepos), else bioc.
 export async function checkRows(sql: Db, bioc_version: string, repo: string | null, pkg?: string): Promise<CheckRow[]> {
   const one = pkg ? sql`and package = ${pkg}` : sql``;
   const rows = await sql`with seen as (select max(o.obs_ts) as ts from observations o
@@ -576,7 +586,9 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
           where bioc_version = ${bioc_version} ${one} order by package, decided_at desc, id desc) d
         union all select package, repo, 3 from jobs where bioc_version = ${bioc_version} and repo is not null ${one}
         union all select f.package, coalesce((select j.repo from jobs j where j.universe = f.universe
-            and j.package = f.package and j.repo is not null order by j.config limit 1), 'bioc'), 4
+            and j.package = f.package and j.repo is not null order by j.config limit 1),
+            (select p.repo from publications p where p.package = f.package
+              order by p.published_at desc, p.id desc limit 1), 'bioc'), 4
           from job_runs f, seen where f.failure and f.bioc_version = ${bioc_version} and f.last_obs_ts = seen.ts
             and f.package is not null ${one}
       ) x order by package, o) y ${repo ? sql`where repo = ${repo}` : sql``})
@@ -759,6 +771,13 @@ export async function statusSnapshot(sql: Db) {
   const pointers = await sql`select r.bioc_version, r.repo, s.pending, s.synced_at
     from (select distinct bioc_version, repo from publications) r left join pointer_sync s using (bioc_version, repo)
     order by string_to_array(r.bioc_version, '.')::int[], r.repo`;
+  // Failed builds in each universe's newest recorded observation whose Bioconductor version is
+  // still unknown: their log is not captured yet, is gone, or does not establish it (capture.ts).
+  // No checks.json lists them.
+  const unresolved_failures = await sql`select o.universe, count(f.job)::int as count
+    from (select universe, max(obs_ts) as ts from observations where recorded_at is not null group by 1) o
+    left join job_runs f on f.universe = o.universe and f.last_obs_ts = o.ts and f.failure and f.bioc_version is null
+    group by 1 order by 1`;
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
   const gone = queue.filter((q) => q.status === "gone");
@@ -776,5 +795,6 @@ export async function statusSnapshot(sql: Db) {
     coverage: [...coverage],
     origin_bioconductor: [...origin_bioconductor],
     pointers: [...pointers],
+    unresolved_failures: [...unresolved_failures],
   };
 }

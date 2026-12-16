@@ -13,7 +13,7 @@ import { binaryIn, ingestSource, openArtifact, storeObject } from "./ingest.ts";
 import type { SourceExtra } from "./ingest.ts";
 import {
   REPOS,
-  addBinaries, biocVersions, currentPublications, knownExternal, latestObservation, markProcessed, publish,
+  addBinaries, biocVersions, currentPublications, knownExternal, latestObservation, markProcessed, newestRepos, publish,
   recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab, setKnownExternal,
 } from "./store.ts";
 import { parseBiocViewsVocab } from "./metadata.ts";
@@ -282,11 +282,15 @@ export async function observe(
 
   if (!obs.recorded_at) {
     const jobs = new Map<string, JobRow>();
+    // A record with no current publication in its version, a failed build's above all (it names no
+    // branch), takes the package's newest publication's repository in any version as previous.
+    const newest = await newestRepos(sql);
     for (const r of records) {
       const v = branchVersion(r.RemoteRef, versions) ?? null;
+      const previous = (v ? before.get(v)?.get(r.Package!) : undefined) ?? newest.get(r.Package!);
       for (const j of r.Package ? r._jobs ?? [] : [])
         jobs.set(`${r.Package}\0${j.config}`, {
-          package: r.Package!, repo: classify(r, v ? before.get(v)?.get(r.Package!) : undefined).repo, config: j.config,
+          package: r.Package!, repo: classify(r, previous).repo, config: j.config,
           bioc_version: v, version: r.Version ?? null, r: j.r ?? null, check: j.check ?? null,
           time_s: Number.isFinite(j.time) ? Math.round(j.time!) : null,
           job: j.job ?? null, artifact: j.artifact || null,
