@@ -849,14 +849,14 @@ export function withNoindex(res: Response): Response {
  * wrong "no" costs only a miss, a wrong "yes" can serve a stale page.
  * config.yaml and BiocInstaller.dcf left the list when the build began
  * emitting them (Bioconductor/bioconductor.org#446): a cached mirror copy,
- * hours behind devel, would shadow the build's. bioc-version and
- * bioc-devel-version stay, because buildKeys never looks up an extensionless
- * path as-is.
+ * hours behind devel, would shadow the build's. BioC_mirrors.csv left it for
+ * the same reason, when the build began writing it from config.yaml's
+ * mirrors. bioc-version and bioc-devel-version stay, because buildKeys never
+ * looks up an extensionless path as-is.
  */
 const MIRROR_ROOT_FILES = new Set([
   "bioc-version",
   "bioc-devel-version",
-  "BioC_mirrors.csv",
 ]);
 
 export function mirrorOnly(key: string): boolean {

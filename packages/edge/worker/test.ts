@@ -840,6 +840,7 @@ test("mirror-only keys: package files, checkResults, repo metadata; never HTML (
     // The build emits these too (Bioconductor/bioconductor.org#446).
     "config.yaml",
     "BiocInstaller.dcf",
+    "BioC_mirrors.csv",
     "index.html",
     "help/index.html",
     "site/039eb70b/packages/3.23/bioc/html/limma.html",
