@@ -485,6 +485,9 @@ const Status = z.object({
     blocked: z.number().openapi({ description: "packages whose latest gate decision does not propagate" }),
     blocked_by_rule: z.record(z.string(), z.number()).openapi({ description: "blocked packages by failing rule; one can fail several" }),
   })),
+  origin_bioconductor: z.array(z.object({
+    bioc_version: z.string(), repo: z.string(), publications: z.number(),
+  })).openapi({ description: "current publications copied from bioconductor.org (origin bioconductor), per version and repository; none listed is zero" }),
 }).openapi("Status");
 
 app.openapi(createRoute({

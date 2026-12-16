@@ -36,21 +36,24 @@ test("GET /status serves the cron's snapshot without querying the database, 503 
 test("the status snapshot of an empty database", async () => {
   assert.deepEqual(await snapshot(), {
     cron: [], capture: { queue: [], gone_total: 0, gone_last_7d: 0, oldest_pending_expires_at: null, margin_days: null },
-    observations: [], coverage: [],
+    observations: [], coverage: [], origin_bioconductor: [],
   });
 });
 
 test("the status snapshot: cron steps, the capture queue, observations and coverage", async () => {
   await setBiocVersions(db.sql,
     `release_version: "3.24"\ndevel_version: "3.25"\nr_ver_for_bioc_ver:\n  "3.23": "4.5"\n  "3.24": "4.6"\n  "3.25": "4.6"\n`);
-  // Two current publications in 3.24 (bioc, data/experiment), one superseded, one in 3.23 (no role).
-  const rows: [number, string, string, string, string][] = [[1, "a", "1.0", "bioc", "3.24"], [2, "a", "1.1", "bioc", "3.24"],
-    [3, "b", "1.0", "data/experiment", "3.24"], [4, "c", "1.0", "bioc", "3.23"]];
-  for (const [i, pkg, version, repo, v] of rows) {
+  // Two current publications in 3.24 (bioc, data/experiment), one superseded, one in 3.23 (no role);
+  // and copies from bioconductor.org: one current in 3.23, one replaced by a build in 3.24.
+  const rows: [number, string, string, string, string, "r-universe" | "bioconductor"][] = [
+    [1, "a", "1.0", "bioc", "3.24", "r-universe"], [2, "a", "1.1", "bioc", "3.24", "r-universe"],
+    [3, "b", "1.0", "data/experiment", "3.24", "bioconductor"], [5, "b", "1.0", "data/experiment", "3.24", "r-universe"],
+    [4, "c", "1.0", "bioc", "3.23", "r-universe"], [6, "d", "1.0", "data/annotation", "3.23", "bioconductor"]];
+  for (const [i, pkg, version, repo, v, origin] of rows) {
     const sha = String(i).repeat(64);
     await putCasObject(db.sql, { sha256: sha, size_bytes: 1 });
     await putPackageVersion(db.sql, { src_sha256: sha, package: pkg, version, description: { Package: pkg, Version: version } });
-    await publish(db.sql, { bioc_version: v, repo, src_sha256: sha, origin: "r-universe", archs: ["linux"] });
+    await publish(db.sql, { bioc_version: v, repo, src_sha256: sha, origin, archs: origin === "r-universe" ? ["linux"] : [] });
   }
   const no = (rule: string) => ({ rule, ok: false }), yes = (rule: string) => ({ rule, ok: true });
   const d = (package_: string, version: string, propagate: boolean, reasons: { rule: string; ok: boolean }[], v = "3.25") =>
@@ -92,4 +95,5 @@ test("the status snapshot: cron steps, the capture queue, observations and cover
     { role: "devel", bioc_version: "3.25", publications: {}, blocked: 2,
       blocked_by_rule: { families: 1, deps: 1, "build-status": 1 } },
   ]);
+  assert.deepEqual(s.origin_bioconductor, [{ bioc_version: "3.23", repo: "data/annotation", publications: 1 }]);
 });

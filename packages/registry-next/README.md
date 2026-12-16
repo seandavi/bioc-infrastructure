@@ -43,6 +43,7 @@ What differs from the current registry:
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
+| `src/import.ts` | **temporary:** one version's `data/annotation` imported from master.bioconductor.org ([below](#temporary-annotation-import-from-masterbioconductororg)) |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
 | `src/testdb.ts` | a fresh database per test file, migrated unless asked not to be |
@@ -78,6 +79,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, soonest to expire first, within `budget` (0..9500) subrequests. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, stopped?, released?}`, or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
+| `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
 | `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Rewrites one repository's files from the database. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered. |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
 
@@ -104,7 +106,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   },
   "observations": [{"universe": "bioc", "obs_ts": "…", "processed_at": "…"}],
   "coverage": [{"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300}, "blocked": 12,
-                "blocked_by_rule": {"families": 9, "deps": 4}}]
+                "blocked_by_rule": {"families": 9, "deps": 4}}],
+  "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}]
 }
 ```
 
@@ -140,6 +143,10 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   repository, and `blocked`, the packages whose latest gate decision in that version does not
   propagate, also counted by each rule that failed (`blocked_by_rule`; one package can fail
   several).
+- `origin_bioconductor`: current publications copied from bioconductor.org (`origin:
+  "bioconductor"`) per version and repository, every version, a pair with none left out. The
+  [annotation import](#temporary-annotation-import-from-masterbioconductororg) is deleted when the
+  live releases have none.
 
 ### Repository files
 
@@ -352,6 +359,66 @@ not stop the cron.
 
 Seeding from bioconductor.org was removed (#233). The publications it made (`origin:
 "bioconductor"`) stay, and an r-universe build of that version or a newer one still replaces one.
+The one exception since is the temporary [annotation import](#temporary-annotation-import-from-masterbioconductororg).
+
+## TEMPORARY: annotation import from master.bioconductor.org
+
+**Temporary, and deleted when `/status`'s `origin_bioconductor` has no row for the release or
+devel version** (`src/import.ts`, its test, the `/admin/import-legacy` route and this section).
+
+Only master builds annotation packages; r-universe doesn't (size). Until the builder intake takes
+the core team's annotation builds
+([#289](https://github.com/seandavi/bioc-infrastructure/issues/289)), 3.25 had no
+`data/annotation` at all. [#322](https://github.com/seandavi/bioc-infrastructure/issues/322)
+decided a one-time import, as an explicit exception to no seeding
+([#261](https://github.com/seandavi/bioc-infrastructure/issues/261)), for annotation only.
+
+What it does, per package of the version's annotation `src/contrib/PACKAGES` on
+master.bioconductor.org (bioconductor.org itself lacked most 3.25 tarballs on 2026-12-16), in
+name order, that the version does not publish at that version or newer in any repository:
+when an object is already stored for that package and version with the md5 `PACKAGES` gives and
+the size master reports (a `HEAD`), that object is used and nothing is downloaded; otherwise the
+tarball is streamed once to hash it and check the md5, then again into `cas/{sha256}` with its
+URL as `source_url`, and its DESCRIPTION and file inventory are read from the stored bytes. Then
+it goes through `publish()` with `origin: "bioconductor"`, no `archs`, no
+`bioccheck`, no build record and no commit, so the version's revision moves and the repository's
+files are rewritten. A tarball over 5 GB, R2's limit for one put, goes up as a multipart upload
+in 512 MiB parts, hashed on the way and aborted unless the sha256 matches the first pass.
+A current publication from a real build is never replaced, at any version; an older import is.
+A real build of that version or newer replaces an import (`publish()`'s seed rule). The
+candidates are recomputed from the database on every call, so the import resumes where it
+stopped and is a no-op once done.
+
+3.25 on 2026-12-16: 917 packages, 95.3 GB; 131 over 100 MB, 11 over 1 GB and 4 over 5 GB
+(`MafDb.gnomAD.r2.1.*` and `SNPlocs.Hsapiens.dbSNP155.*`, about 6 GB each, the multipart ones).
+916 have the same md5 as in 3.24, whose seeds are stored, so a few downloads are expected:
+`miRBaseVersions.db` (a new version), the four over 5 GB (3.24 never stored them) and any 3.24
+seed that failed. A reused package is a few queries and one `HEAD`. A downloaded one costs about
+10 subrequests (two downloads, R2 head, put and read back, one put per document) of the 10,000 a
+call may make; what bounds a call is CPU (`limits.cpu_ms` 300,000): each byte is hashed twice on
+the way in and decompressed and hashed again on inspection, so a 6 GB package is a large share of
+one call.
+
+Run it by hand; there is no cron. Pass `next` back as `after`, so a package that fails every
+time is passed, not retried forever; loop until `remaining` is 0:
+
+```bash
+after= limit=50
+while r=$(curl -sf -X POST -H "x-maint-key: $MAINT_KEY" \
+    "https://<worker>/admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=$limit&after=$after"); do
+  echo "$r" | jq -c '{status, imported: (.imported|length), reused, downloaded, failed, remaining, next}'
+  [ "$(echo "$r" | jq .remaining)" = 0 ] && break
+  after=$(echo "$r" | jq -r .next)
+done
+```
+
+At `limit=50` that is 19 calls for 917 packages. A call that fails outright (a 5xx, or CPU
+exceeded on a batch holding large tarballs) has published what it finished; the loop stops, and
+re-running it with the same `after` and `limit=1` takes the large ones one at a time (the
+candidates are recomputed, so nothing published is repeated); then back to 50. If one package
+alone exceeds a call's CPU, pass its name as `after` to skip it and report it. Finally run the
+loop once more with no `after`: it retries only what failed. `GET /admin/status` and `/status`'s
+`origin_bioconductor` count the result.
 
 ## Build record and capture
 

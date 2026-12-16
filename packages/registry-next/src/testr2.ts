@@ -53,6 +53,27 @@ export function testBucket() {
       objects.set(key, o);
       return meta(key, o);
     },
+    // As R2 does: parts equal in size but the last, nothing stored until complete(), and no
+    // checksums on the object.
+    async createMultipartUpload(key: string) {
+      const parts = new Map<number, Uint8Array>();
+      return {
+        async uploadPart(n: number, value: Body) {
+          parts.set(n, await bytesOf(value));
+          return { partNumber: n, etag: String(n) };
+        },
+        async complete(done: { partNumber: number }[]) {
+          const ps = done.map((p) => parts.get(p.partNumber)!);
+          if (ps.slice(0, -1).some((p) => p.length !== ps[0].length)) throw new Error(`${key}: parts differ in size`);
+          const o = { bytes: new Uint8Array(Buffer.concat(ps)), httpMetadata: {}, uploaded: new Date() };
+          objects.set(key, o);
+          return { ...meta(key, o), checksums: {} };
+        },
+        async abort() {
+          parts.clear();
+        },
+      };
+    },
     async delete(keys: string | string[]) {
       for (const k of [keys].flat()) objects.delete(k);
     },

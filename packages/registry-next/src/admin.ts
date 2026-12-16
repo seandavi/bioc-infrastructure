@@ -6,6 +6,7 @@ import { z } from "zod";
 import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
 import { connect } from "./db.ts";
 import type { Env } from "./db.ts";
+import { IMPORT_REPO, importLegacy } from "./import.ts";
 import { materialize, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
@@ -126,6 +127,22 @@ admin.post("/import-jobs", async (c) => {
     for (const q of queued) capture[q.status]++;
     return { rows: rows.length, ...runs, capture };
   }));
+});
+
+// TEMPORARY (#322): one version's data/annotation copied from bioconductor.org (import.ts), by
+// hand in a loop, then that repository's files rewritten. No other repository: the import is the
+// exception for what only master builds.
+admin.post("/import-legacy", async (c) => {
+  const sql = c.get("sql");
+  const v = await biocVersion(sql, c.req.query("bioc_version") ?? "");
+  if (!v || c.req.query("repo") !== IMPORT_REPO)
+    return c.json({ error: `bioc_version must be known and repo must be ${IMPORT_REPO}` }, 400);
+  const limit = count(c.req.query("limit"), 5);
+  // Each package is two downloads of its tarball and a read back to inspect it; CPU, not the
+  // ~10 subrequests a package, is what bounds a call (README).
+  if (limit > 50) return c.json({ error: "limit must be 0..50" }, 400);
+  const r = await importLegacy(c.env, sql, v.bioc_version, { limit, after: c.req.query("after") || undefined });
+  return c.json({ ...r, written: await write(c.env, sql, "touched" in r ? r.touched : []) });
 });
 
 // Rewrite one repository's files from the database, e.g. after a change to how they are rendered.

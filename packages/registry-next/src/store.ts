@@ -730,6 +730,10 @@ export async function statusSnapshot(sql: Db) {
         from latest l, jsonb_array_elements(l.reasons) r
         where l.bioc_version = v.bioc_version and not l.propagate and not (r->>'ok')::boolean group by 1) x) as blocked_by_rule
     from v order by v.role desc`;
+  // Copies from bioconductor.org still current (#322): the import is deleted when these reach zero
+  // in the live releases.
+  const origin_bioconductor = await sql`select bioc_version, repo, count(*)::int as publications
+    from publications where superseded_at is null and origin = 'bioconductor' group by 1, 2 order by 1, 2`;
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
   const gone = queue.filter((q) => q.status === "gone");
@@ -745,5 +749,6 @@ export async function statusSnapshot(sql: Db) {
     },
     observations: [...observations],
     coverage: [...coverage],
+    origin_bioconductor: [...origin_bioconductor],
   };
 }
