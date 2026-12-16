@@ -44,6 +44,7 @@ What differs from the current registry:
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
+| `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
 | `src/import.ts` | **temporary:** one version's `data/annotation` imported from master.bioconductor.org ([below](#temporary-annotation-import-from-masterbioconductororg)) |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
@@ -114,7 +115,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 ```
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `refresh` (only when
-  `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}` and `capture`.
+  `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
+  `dispatch/binary-check`, `dispatch/checks-publish` and `capture`.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
   tokens); it goes to the Worker's log, and `code` classifies it:
@@ -125,15 +127,16 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   | `rate_limited` | HTTP 429, or a message saying rate limit |
   | `timeout` | a timeout or abort |
   | `database` | a Postgres error or a failed connection to it |
-  | `no_token` | `capture` skipped: no `GITHUB_TOKEN` |
+  | `no_token` | `capture` skipped: no `GITHUB_TOKEN`; a `dispatch/*` step skipped: no `GITHUB_DISPATCH_TOKEN` |
   | `error` | anything else |
 
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
-  skipped. The code is the first failure's. `counts` per step (empty when the step threw):
+  skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped. The code is the first failure's. `counts` per step (empty when the step threw):
   `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
-  `observe` `{published, topped_up, failed, remaining}`, `capture` `{done, gone, present}`.
+  `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
+  `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`.
 - `capture.queue`: `capture_queue` rows by `kind` and `status`, with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
   pending row, and `margin_days` the days left until it (negative once passed); both null with
@@ -403,7 +406,8 @@ depends on it waits), so watch `failed` rather than loop blindly.
 
 The cron refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
-state and a release roll's rebuild wave), and drains the capture queue. A failed step is logged and does not stop the next; a failed poll still
+state and a release roll's rebuild wave), [dispatches](#workflow-dispatch) the workflows that are
+due, and drains the capture queue. A failed step is logged and does not stop the next; a failed poll still
 observes what the last one archived. Each step's outcome is kept in `cron_state`, and the tick ends
 by writing `status.json`, which [`GET /status`](#get-status) serves; failing to record either does
 not stop the cron.
@@ -560,12 +564,40 @@ account's R2.
      | tr -d '\r\n' | npx wrangler secret put GITHUB_TOKEN
    ```
 
+## Workflow dispatch
+
+GitHub's `schedule` slipped by 7 to 22 hours at an hourly cron, so the cron starts two of this
+repository's workflows itself with `workflow_dispatch` on `main`
+([ADR 0020](https://seandavi.github.io/bioc-infrastructure/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.html),
+[#327](https://github.com/seandavi/bioc-infrastructure/issues/327)):
+
+| Workflow | Dispatched when |
+|---|---|
+| `registry-next-binary-check.yml` | the devel version has compiled Linux binaries not yet checked in the image last used for their architecture (every one, before the first check), with `bioc_version` the devel version |
+| `checks-publish.yml` | a release or devel revision moved since the last dispatch, or 6 hours passed |
+
+Neither is dispatched within an hour of its last dispatch (`workflow_dispatches` keeps the time,
+and the revisions checks-publish was dispatched for), and each workflow's concurrency group makes
+a run dispatched while one is going wait for it. A refused dispatch is recorded only as the step's
+outcome on [`GET /status`](#get-status), and the next tick tries again; it never stops the cron.
+
+The dispatch needs the Worker secret `GITHUB_DISPATCH_TOKEN`: a fine-grained personal access token
+with access to `seandavi/bioc-infrastructure` only and the repository permission **Actions: Read
+and write** (metadata read is added with it). It is not the capture token, which stays read-only.
+Without it both steps report `no_token` and nothing is dispatched. The maintainer creates the
+token, stores it in Google Secret Manager as `cdsci-bioc-registry-next-dispatch-token`, then:
+
+```bash
+gcloud secrets versions access latest --secret=cdsci-bioc-registry-next-dispatch-token --project=cdsci-infra \
+  | tr -d '\r\n' | npx wrangler secret put GITHUB_DISPATCH_TOKEN
+```
+
 ## Linux binary load check
 
 A compiled Linux binary is listed in `PACKAGES` only after it loads in the `bioconductor_docker`
 image for its Bioconductor version and architecture
 ([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)).
-The hourly workflow `registry-next / binary check` resolves the image tag (`devel` for 3.25) to
+The workflow `registry-next / binary check`, [dispatched by the cron](#workflow-dispatch), resolves the image tag (`devel` for 3.25) to
 per-architecture digests, then on x86_64 and aarch64 runs `scripts/binary-check.R` inside that
 image, pinned by digest. The script asks `GET /api/v1/binary-checks/pending` for unchecked
 binaries and, for each, makes sure its `Depends`, `Imports` and `LinkingTo` are met, version
@@ -632,6 +664,7 @@ with `0012`).
 | Database URL | Google Secret Manager, `cdsci-bioc-registry-database-url` |
 | Maintenance key | Google Secret Manager, `cdsci-bioc-registry-next-maint-key`; the Worker secret `MAINT_KEY` |
 | GitHub token (read-only) | Google Secret Manager, `cdsci-github-actions-read-token`; the Worker secret `GITHUB_TOKEN` |
+| GitHub dispatch token (Actions write, this repository only) | Google Secret Manager, `cdsci-bioc-registry-next-dispatch-token`; the Worker secret `GITHUB_DISPATCH_TOKEN` |
 
 The database answers on the Postgres ports only. A network that blocks outbound 5432 cannot reach
 it with `psql`; the Worker always can, through Hyperdrive, and Google Cloud Shell works for

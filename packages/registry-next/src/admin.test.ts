@@ -171,12 +171,15 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const steps = await db.sql`select step, ok, code, counts from cron_state order by step`;
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
-    ["capture", "observe/bioc", "observe/bioc-release", "poll/bioc", "poll/bioc-release", "refresh", "versions"]);
+    ["capture", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
+      "poll/bioc-release", "refresh", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
   assert.deepEqual([by["poll/bioc-release"].ok, by["poll/bioc-release"].code, by["poll/bioc-release"].counts], [true, null, { archived: 1 }]);
   assert.deepEqual(Object.keys(by["observe/bioc-release"].counts), ["failed", "published", "remaining", "topped_up"]);
   assert.deepEqual([by.capture.ok, by.capture.code, by.capture.counts], [false, "no_token", {}]);
+  for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
+    assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
   const obj = store.objects.get("status.json");
   assert.equal(obj?.httpMetadata.contentType, "application/json");
   const s = await body(await app.request("/status", {}, env));
@@ -206,14 +209,17 @@ test("cron: /status carries codes and counts, never an error's text", async () =
   assert.deepEqual([stepOf(s, "refresh").ok, stepOf(s, "refresh").code], [false, "error"]);
   assert.deepEqual([stepOf(s, "poll/bioc-release").ok, stepOf(s, "poll/bioc-release").code], [false, "error"]);
   assert.deepEqual(leaks(JSON.stringify(s)), []);
-  // Refresh's per-version "failed, previous names kept" and capture's stopped.error.
+  // Refresh's per-version "failed, previous names kept", a refused dispatch and capture's stopped.error.
   await db.sql`update bioc_versions set updated_at = now() - interval '2 days'`;
   await db.sql`insert into capture_queue (universe, job, kind, expires_at) values ('bioc', 777, 'log', now() + interval '30 days')`;
-  await quietCron(/cloud\.r-project\.org|api\.github\.com/, secret, { ...env, GITHUB_TOKEN: "t" } as typeof env);
+  await quietCron(/cloud\.r-project\.org|api\.github\.com/, secret,
+    { ...env, GITHUB_TOKEN: "t", GITHUB_DISPATCH_TOKEN: "d" } as typeof env);
   s = await status();
   const refresh = stepOf(s, "refresh");
   assert.deepEqual([refresh.ok, refresh.code, refresh.counts.failed_versions > 0], [false, "error", true]);
   assert.equal(typeof refresh.counts.versions, "number");
+  // A dispatch that failed stops neither the cron nor capture after it.
+  assert.deepEqual([stepOf(s, "dispatch/checks-publish").ok, stepOf(s, "dispatch/checks-publish").code], [false, "error"]);
   assert.deepEqual([stepOf(s, "capture").ok, stepOf(s, "capture").code], [false, "error"]);
   assert.deepEqual(Object.keys(stepOf(s, "capture").counts), ["done", "gone", "present"]);
   assert.deepEqual(leaks(JSON.stringify(s)), []);

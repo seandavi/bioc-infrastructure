@@ -5,6 +5,8 @@ import type { Sql } from "postgres";
 import { z } from "zod";
 import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
 import { connect } from "./db.ts";
+import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
+import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
 import { POINTERS_PER_CALL, materialize, materializeVersions } from "./materialize.ts";
@@ -262,6 +264,11 @@ export async function cron(base: Env, limit = 25): Promise<void> {
         return r.failed?.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
       });
     }
+    // After observe, so a revision it moved is seen this tick. Skipped (no token) is not ok.
+    const dispatched = (r: DispatchResult): Outcome =>
+      r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
+    await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
+    await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
     const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - m.used());
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
     await step(sql, "capture", () => drain(base, sql, { budget }), (r) => {

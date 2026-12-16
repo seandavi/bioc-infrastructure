@@ -444,6 +444,9 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
 // `image`: one R minor, arch (CRAN's spelling) and distro, a DESCRIPTION captured (the Worker
 // serves nothing else), r-universe's check not failed, and no row for that image yet. By package
 // name; the caller orders them by dependency.
+// ponytail: one distro, the one r-universe and bioconductor_docker build on; a query parameter
+// when there is a second.
+export const CHECK_DISTRO = "resolute";
 export type PendingBinary = { package: string; version: string; repo: string; sha256: string; filename: string; desc: Desc };
 export async function pendingBinaryChecks(sql: Db, q: {
   bioc_version: string; r_minor: string; arch: string; distro: string; image: string;

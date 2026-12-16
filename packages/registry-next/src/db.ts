@@ -9,6 +9,9 @@ export type Env = {
   // Read-only GitHub token for job logs and check artifacts (capture.ts). Optional: without it
   // nothing is captured.
   GITHUB_TOKEN?: string;
+  // Fine-grained token with Actions write on seandavi/bioc-infrastructure only, to dispatch its
+  // workflows (dispatch.ts). Optional: without it nothing is dispatched.
+  GITHUB_DISPATCH_TOKEN?: string;
 };
 
 // A Worker request may hold six connections open at once, and database sockets, R2 reads and R2

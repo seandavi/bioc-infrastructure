@@ -336,6 +336,18 @@ create table pointer_sync (
 );
 `,
   },
+  {
+    id: "0015_workflow_dispatches",
+    sql: `
+-- The last workflow_dispatch the cron sent per GitHub workflow (dispatch.ts, #327), and for
+-- checks-publish the live versions' revisions it was sent for.
+create table workflow_dispatches (
+  workflow  text primary key,           -- the workflow file, 'checks-publish.yml'
+  at        timestamptz not null,
+  revisions jsonb not null default '{}' -- {bioc_version: revision}
+);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

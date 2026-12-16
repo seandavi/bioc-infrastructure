@@ -61,8 +61,9 @@ in place, and pages the build no longer has are deleted. It refuses to run when 
 is unset or is `bioc-site`, production's bucket. Without `CHECKS_BASE` the build is the one the
 `bioc-checks` Worker serves at `/`, unchanged.
 
-CI publishes it hourly, and on every change under `packages/checks/`
-(`.github/workflows/checks-publish.yml`). The credential is the `R2_WEB_*` secrets: an R2 token
+CI publishes it when registry-next dispatches the workflow (a release or devel revision moved, at
+most hourly, and at least every 6 hours; [#327](https://github.com/seandavi/bioc-infrastructure/issues/327)),
+and on every change under `packages/checks/` (`.github/workflows/checks-publish.yml`). The credential is the `R2_WEB_*` secrets: an R2 token
 with object read and write on `bioc-web` only, nothing else. Pages show the data as of the
 build, which the header states.
 

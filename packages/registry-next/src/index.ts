@@ -13,7 +13,7 @@ import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
 import repo from "./repo.ts";
 import {
-  IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
+  CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
   published, repoRows,
 } from "./store.ts";
 
@@ -366,9 +366,6 @@ app.openapi(createRoute({
 // What the load checker (a GitHub Actions job in the bioconductor_docker image) asks for: compiled
 // Linux binaries of a version not yet checked in its image. It downloads each from `path` and
 // reports through POST /admin/binary-checks.
-// ponytail: one distro, the one r-universe and bioconductor_docker build on; a query parameter
-// when there is a second.
-const CHECK_DISTRO = "resolute";
 const IMAGE = z.string().regex(IMAGE_BY_DIGEST)
   .openapi({ description: "The image by digest", example: `bioconductor/bioconductor_docker@sha256:${"0".repeat(64)}` });
 const PendingBinary = z.object({
@@ -463,7 +460,7 @@ const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "refresh, versions, poll/{universe}, observe/{universe} or capture" }),
+    step: z.string().openapi({ description: "refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow} or capture" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
