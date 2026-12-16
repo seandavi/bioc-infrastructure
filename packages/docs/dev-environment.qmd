@@ -88,3 +88,4 @@ data still need the maintainer.
 4. **Cut over.** `bioconductor.org` takes dev's configuration, which is a change of settings, not
    of code. `bioc-site` stops syncing and stays as the frozen archive.
 5. **Turn off master** ([#3](https://github.com/seandavi/bioc-infrastructure/issues/3)).
+
