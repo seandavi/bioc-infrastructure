@@ -73,3 +73,69 @@ export function packagesJson(rows: RepoRow[], graph: RepoRow[] = rows): Record<s
   }
   return out;
 }
+
+// ---------- tree.json ----------
+// The biocViews category hierarchy the package browser draws, in the shape bioconductor.org
+// publishes (https://seandavi.github.io/bioc-infrastructure/reproducing-package-pages.html#tree.json-the-category-hierarchy).
+
+// biocViewsVocab.dot's edges as {parent: [children]}, children in file order. The vocabulary is
+// a DAG, not a tree: a term can have several parents.
+export function parseBiocViewsVocab(dot: string): Record<string, string[]> {
+  const kids: Record<string, string[]> = {};
+  const text = dot.replace(/\/\*[\s\S]*?\*\//g, "");
+  for (const [, parent, child] of text.matchAll(/"?([A-Za-z0-9_.]+)"?\s*->\s*"?([A-Za-z0-9_.]+)"?/g)) {
+    const k = Object.hasOwn(kids, parent) ? kids[parent] : (kids[parent] = []);
+    if (!k.includes(child)) k.push(child);
+  }
+  return kids;
+}
+
+// Each root term is filled from one repository. Books are not under Software: bioconductor.org's
+// bioc packages.json, which its tree.json is built from, does not hold them.
+export const TREE_ROOTS = [
+  ["Software", "bioc"], ["AnnotationData", "data/annotation"], ["ExperimentData", "data/experiment"],
+  ["Workflow", "workflows"],
+] as const;
+
+export type TreeNode =
+  | { data: string; attr: { packageList: string; id: string }; children: TreeNode[] }
+  | { childnum: 0; data: string; children: TreeNode[] };
+
+// One root per repository that has packages. A node's two package figures are different sets:
+// packageList holds the packages filed directly under the term, the count in data is cumulative
+// over its subtree. A term nothing is filed under directly but with populated descendants
+// (ChipManufacturer, ChipName) lists the cumulative set; a term with none at all has no count.
+// Every package belongs to its repository's root, biocViews or not.
+export function treeJson(vocab: Record<string, string[]>, rows: RepoRow[]): TreeNode[] {
+  const kids = (t: string) => (Object.hasOwn(vocab, t) ? vocab[t] : []);
+  const out: TreeNode[] = [];
+  for (const [root, repo] of TREE_ROOTS) {
+    const terms = new Map(rows.filter((r) => r.repo === repo && described(r))
+      .sort((a, b) => byName(a.package, b.package))
+      .map((r) => [r.package, new Set([...list(r.description.biocViews), root])]));
+    if (!terms.size) continue;
+    const below = (t: string, seen = new Set<string>()): Set<string> => {
+      if (!seen.has(t)) { seen.add(t); for (const c of kids(t)) below(c, seen); }
+      return seen;
+    };
+    const cache = new Map<string, [string[], number]>();
+    // A term already on the path is not descended into again, so a cycle in the vocabulary ends
+    // the branch instead of the request.
+    const node = (t: string, path: Set<string>): TreeNode => {
+      if (!cache.has(t)) {
+        const sub = below(t);
+        const direct = [...terms].filter(([, ts]) => ts.has(t)).map(([p]) => p);
+        const cumulative = [...terms].filter(([, ts]) => [...ts].some((x) => sub.has(x))).map(([p]) => p);
+        cache.set(t, [direct.length ? direct : cumulative, cumulative.length]);
+      }
+      const [pkgs, total] = cache.get(t)!;
+      // Children in name order ignoring case, as the published file has them, not the vocabulary's.
+      const children = kids(t).filter((c) => !path.has(c)).sort(byName).map((c) => node(c, new Set([...path, c])));
+      return total
+        ? { data: `${t} (${total})`, attr: { packageList: pkgs.join(","), id: t }, children }
+        : { childnum: 0, data: t, children };
+    };
+    out.push(node(root, new Set([root])));
+  }
+  return out;
+}

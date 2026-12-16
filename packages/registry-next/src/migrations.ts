@@ -287,6 +287,20 @@ create table binary_checks (
 );
 `,
   },
+  {
+    id: "0012_biocviews_vocab",
+    sql: `
+-- The biocViews term hierarchy each version's tree.json is rendered from (#256), read by refresh
+-- from Bioconductor/biocViews' inst/dot/biocViewsVocab.dot at the version's branch (devel, or
+-- RELEASE_x_y). edges is {parent: [children]}, children in the file's order. Replaced whole.
+create table biocviews_vocab (
+  bioc_version text primary key,
+  ref          text not null,
+  edges        jsonb not null,
+  fetched_at   timestamptz not null default now()
+);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

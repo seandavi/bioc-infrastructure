@@ -4,7 +4,9 @@ import { createHash } from "node:crypto";
 import app from "./index.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { checksDoc } from "./materialize.ts";
-import { publish, putCasObject, putPackageVersion, recordDecisions, recordObservation, setBiocVersions } from "./store.ts";
+import {
+  publish, putCasObject, putPackageVersion, recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab,
+} from "./store.ts";
 import type { JobRun } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -176,6 +178,7 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/api/v1/changes/{bioc_version}",
     "/api/v1/jobs/{job}",
     "/api/v1/metadata/{bioc_version}/packages.json",
+    "/api/v1/metadata/{bioc_version}/tree.json",
     "/api/v1/packages/{bioc_version}/{package}",
     "/builds/{job}",
     "/checks/{job}",
@@ -361,6 +364,23 @@ test("GET /api/v1/metadata/{bioc_version}/packages.json renders the current publ
   assert.deepEqual(await body(await app.request("/api/v1/metadata/3.24/packages.json?repo=books", {}, env)), {});
   assert.equal((await app.request("/api/v1/metadata/3.24/packages.json?repo=cran", {}, env)).status, 400);
   assert.equal((await app.request("/api/v1/metadata/3.24/bioc/packages.json", {}, env)).status, 404);
+});
+
+test("GET /api/v1/metadata/{bioc_version}/tree.json renders the version's vocabulary over its publications", async () => {
+  assert.equal((await app.request("/api/v1/metadata/3.25/tree.json", {}, env)).status, 404, "no vocabulary yet");
+  assert.equal((await app.request("/api/v1/metadata/9.99/tree.json", {}, env)).status, 404);
+  await setBiocViewsVocab(db.sql, "3.24", "RELEASE_3_24",
+    { BiocViews: ["Software", "AnnotationData"], Software: ["Infrastructure"], AnnotationData: ["Organism"] });
+  const res = await app.request("/api/v1/metadata/RELEASE_3_24/tree.json", {}, env);
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("access-control-allow-origin"), "*");
+  // S4Vectors (bioc) and org.Hs.eg.db (data/annotation) have no biocViews: each is its root's.
+  assert.deepEqual(await body(res), [
+    { data: "Software (1)", attr: { packageList: "S4Vectors", id: "Software" },
+      children: [{ childnum: 0, data: "Infrastructure", children: [] }] },
+    { data: "AnnotationData (1)", attr: { packageList: "org.Hs.eg.db", id: "AnnotationData" },
+      children: [{ childnum: 0, data: "Organism", children: [] }] },
+  ]);
 });
 
 test("GET /api/v1/binary-checks/pending, then POST /admin/binary-checks lists what loaded", async () => {

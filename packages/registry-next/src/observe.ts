@@ -14,8 +14,9 @@ import type { SourceExtra } from "./ingest.ts";
 import {
   REPOS,
   addBinaries, biocVersions, currentPublications, knownExternal, latestObservation, markProcessed, publish,
-  recordDecisions, recordObservation, setBiocVersions, setKnownExternal,
+  recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab, setKnownExternal,
 } from "./store.ts";
+import { parseBiocViewsVocab } from "./metadata.ts";
 import type { BinaryIn, BiocVersion, CurrentPub, DecisionRow, JobRow, JobRun } from "./store.ts";
 
 // The fields of an r-universe /api/packages record this reads.
@@ -368,10 +369,15 @@ export async function observe(
 const CONFIG_URL = "https://bioconductor.org/config.yaml";
 const CRAN = "https://cloud.r-project.org/src/contrib/PACKAGES";
 const KNOWN_REPOS = ["data/annotation", "data/experiment", "workflows", "books"];
+// The biocViews term hierarchy, pinned to the version's branch: terms are added between
+// releases, so devel's vocabulary against a release invents categories it does not have.
+const vocabUrl = (ref: string) =>
+  `https://raw.githubusercontent.com/Bioconductor/biocViews/${ref}/inst/dot/biocViewsVocab.dot`;
 
 // config.yaml into bioc_versions, then for each version r-universe builds the package names
-// CRAN and Bioconductor's other repositories publish. All-or-nothing per version: a partial set
-// would block whatever the missing source holds, so a failure keeps the previous names.
+// CRAN and Bioconductor's other repositories publish, and its biocViews vocabulary (#256).
+// All-or-nothing per version: a partial set would block whatever the missing source holds, so a
+// failure keeps the previous names, and a failed or empty vocabulary keeps the previous one.
 export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
   const f = opts.fetch ?? fetch;
   const text = async (url: string, missingOk = false) => {
@@ -382,8 +388,19 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
   };
   const versions = await setBiocVersions(sql, (await text(CONFIG_URL))!);
   const known: Record<string, number | string> = {};
+  const vocab: Record<string, number | string> = {};
   let cran: string[] | undefined;
-  for (const { bioc_version: v } of versions.filter((x) => x.universe)) {
+  for (const { bioc_version: v, universe } of versions.filter((x) => x.universe)) {
+    // The universe that builds devel (bioc) builds biocViews' devel branch too.
+    const ref = universe === "bioc" ? "devel" : `RELEASE_${v.replace(".", "_")}`;
+    try {
+      const edges = parseBiocViewsVocab((await text(vocabUrl(ref)))!);
+      if (!Object.keys(edges).length) throw new Error(`${vocabUrl(ref)}: no terms`);
+      await setBiocViewsVocab(sql, v, ref, edges);
+      vocab[v] = Object.keys(edges).length;
+    } catch (e) {
+      vocab[v] = `failed, previous vocabulary kept: ${message(e)}`;
+    }
     try {
       cran ??= packageNames((await text(CRAN))!);
       if (!cran.length) throw new Error(`${CRAN}: no packages`);
@@ -406,5 +423,5 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
       known[v] = `failed, previous names kept: ${message(e)}`;
     }
   }
-  return { versions, known };
+  return { versions, known, vocab };
 }

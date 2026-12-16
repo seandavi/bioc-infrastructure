@@ -23,6 +23,8 @@ const pages: Record<string, string | Uint8Array> = {
   "https://bioconductor.org/packages/3.24/data/annotation/src/contrib/PACKAGES": "Package: org.Hs.eg.db\nVersion: 1.0\n",
   "https://bioconductor.org/packages/3.24/data/experiment/src/contrib/PACKAGES": "Package: airway\nVersion: 1.0\n",
   "https://bioconductor.org/packages/3.24/books/src/contrib/PACKAGES": "Package: OSCA\nVersion: 1.0\n",
+  "https://raw.githubusercontent.com/Bioconductor/biocViews/RELEASE_3_24/inst/dot/biocViewsVocab.dot": "BiocViews -> Software;\n",
+  "https://raw.githubusercontent.com/Bioconductor/biocViews/devel/inst/dot/biocViewsVocab.dot": "BiocViews -> Software;\n",
 };
 // Pages by URL without its query; bytes with their length, as r-universe's store sends them.
 globalThis.fetch = (async (u: string) => {
@@ -66,6 +68,7 @@ test("the admin routes need the maintenance key", async () => {
 test("POST /admin/refresh, /admin/poll, /admin/observe and GET /admin/status drive a backfill", async () => {
   const refreshed = await body(await call("/admin/refresh"));
   assert.deepEqual(refreshed.known, { "3.24": 5, "3.25": "not on bioconductor.org yet" });
+  assert.deepEqual(refreshed.vocab, { "3.24": 1, "3.25": 1 });
 
   assert.equal((await call("/admin/poll?universe=cran")).status, 400);
   const polled = await body(await call("/admin/poll?universe=bioc-release"));
@@ -215,6 +218,13 @@ test("cron: /status carries codes and counts, never an error's text", async () =
   const rows = await db.sql`select row_to_json(c)::text as t from cron_state c`;
   assert.deepEqual(leaks(rows.map((r) => r.t).join()), []);
   await db.sql`delete from capture_queue where job = 777`;
+});
+
+test("cron: a vocabulary that failed to load makes refresh not ok, counted per version", async () => {
+  await db.sql`update bioc_versions set updated_at = now() - interval '2 days'`;
+  await quietCron(/raw\.githubusercontent\.com/, new Error("HTTP 503"));
+  const refresh = stepOf(await status(), "refresh");
+  assert.deepEqual([refresh.ok, refresh.code, refresh.counts.failed_versions], [false, "http_503", 2]);
 });
 
 test("errorCode: a fixed classification of an error", () => {

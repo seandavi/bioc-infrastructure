@@ -9,11 +9,11 @@ import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
-import { LISTS, REVERSE, SCALARS, packagesJson } from "./metadata.ts";
+import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
 import repo from "./repo.ts";
 import {
-  IMAGE_BY_DIGEST, REPOS, biocVersion, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
+  IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
   published, repoRows,
 } from "./store.ts";
 
@@ -131,7 +131,8 @@ app.doc("/openapi.json", {
     "Bioconductor builds, gates them, and publishes what passes. Public routes need no key.",
     "",
     "- **Packages:** `/api/v1/packages/{version}/{package}` (one package: publication, history, gate decisions, checks)",
-    "  and `/api/v1/metadata/{version}/packages.json?repo=` (every package, in the shape bioconductor.org's pages use).",
+    "  and `/api/v1/metadata/{version}/packages.json?repo=` (every package, in the shape bioconductor.org's pages use),",
+    "  and `/api/v1/metadata/{version}/tree.json` (the biocViews category hierarchy).",
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
     "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
@@ -318,6 +319,35 @@ app.openapi(createRoute({
   // metadata tests hold it to the same shape.
   const doc = packagesJson(repo ? all.filter((r) => r.repo === repo) : all, all) as Record<string, z.infer<typeof PackageRecord>>;
   return c.json(doc, 200);
+});
+
+// tree.json's node, the contract the BiocViews pages read (README.md, "tree.json"). A term with
+// packages carries attr; one without carries childnum 0.
+type TreeNodeSchema = { data: string; attr?: { packageList: string; id: string }; childnum?: number; children: TreeNodeSchema[] };
+const TreeNode: z.ZodType<TreeNodeSchema> = z.lazy(() => z.object({
+  childnum: z.literal(0).optional(),
+  data: z.string().openapi({ description: "The term, with the cumulative package count when it has any: \"GeneExpression (639)\"" }),
+  attr: z.object({
+    packageList: z.string().openapi({ description: "Comma-separated packages filed directly under the term, else every package below it" }),
+    id: z.string(),
+  }).optional(),
+  children: z.array(TreeNode),
+})).openapi("TreeNode");
+
+app.openapi(createRoute({
+  method: "get", path: "/api/v1/metadata/{bioc_version}/tree.json",
+  summary: "tree.json, the biocViews category hierarchy, rendered from the version's vocabulary and current publications",
+  request: { params: z.object({ bioc_version: VERSION }) },
+  responses: {
+    200: json(z.array(TreeNode), "One root per repository with packages: Software, AnnotationData, ExperimentData, Workflow"),
+    404: json(Err, "A role no version holds, or a version with no biocViews vocabulary"),
+  },
+}), async (c) => {
+  const sql = c.get("sql");
+  const v = await resolve(sql, c.req.valid("param").bioc_version);
+  const vocab = v.bioc_version && await biocViewsVocab(sql, v.bioc_version);
+  if (!vocab) return c.json({ error: "not found" }, 404);
+  return c.json(treeJson(vocab, await repoRows(sql, v.bioc_version!)), 200);
 });
 
 app.openapi(createRoute({

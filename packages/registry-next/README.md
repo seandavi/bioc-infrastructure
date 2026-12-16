@@ -35,7 +35,7 @@ What differs from the current registry:
 | `src/gate.ts` | the propagation gate ([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)), pure |
 | `src/store.ts` | every query, including `publish()`, the one write path for a publication |
 | `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, the repository paths and the Linux listing rule, pure |
-| `src/metadata.ts` | `packages.json`, the landing pages' metadata, rendered from the current publications, pure |
+| `src/metadata.ts` | `packages.json` and `tree.json`, the landing pages' metadata, rendered from the current publications (and the biocViews vocabulary), pure |
 | `src/materialize.ts` | writes a repository's files to R2 from the database, only when their bytes changed |
 | `src/repo.ts` | serves those files at `/packages/{version}/{repo}/…`; reads R2 only, except `Archive/` |
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
@@ -63,6 +63,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
+| `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
 | `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
@@ -71,7 +72,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
-| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. |
+| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, soonest to expire first, within `budget` (0..9500) subrequests. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, stopped?, released?}`, or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
@@ -123,10 +124,10 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   | `error` | anything else |
 
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
-  external names failed (the previous ones are kept), `observe` when any package failed (one left
+  external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
   skipped. The code is the first failure's. `counts` per step (empty when the step threw):
-  `refresh` `{versions, failed_versions}`, `versions` `{written}`, `poll` `{archived}` (1 or 0),
+  `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `capture` `{done, gone, present}`.
 - `capture.queue`: `capture_queue` rows by `kind` and `status`, with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
@@ -275,6 +276,37 @@ Left out on purpose:
 | `Rank` | download ranks are a separate input, not in the registry (#252) |
 | `Archs` | a repository-build artifact (mac fat binaries) the registry does not record |
 | `MD5sum`, `NeedsCompilation`, `git_url`, `git_last_commit`, `git_last_commit_date`, `Date/Publication`, `VignetteBuilder`, `OS_type`, `License_is_FOSS`, `License_restricts_use`, `organism`, `Built` | read by nothing, per the consumer audit |
+
+### tree.json
+
+The biocViews category hierarchy, as bioconductor.org publishes it
+([reproducing the package pages](https://seandavi.github.io/bioc-infrastructure/reproducing-package-pages.html#tree.json-the-category-hierarchy);
+[#256](https://github.com/seandavi/bioc-infrastructure/issues/256)). `/openapi.json` has the schema
+(`TreeNode`). Two inputs:
+
+- **The vocabulary**, `inst/dot/biocViewsVocab.dot` in
+  [Bioconductor/biocViews](https://github.com/Bioconductor/biocViews), pinned to the version's
+  branch: `devel` for the version the `bioc` universe builds, `RELEASE_x_y` for the other.
+  `refresh` reads it (daily, with `config.yaml`) into `biocviews_vocab` as `{parent: [children]}`.
+  Only the versions r-universe builds have one; the route is a 404 for the rest.
+- **The assignments**, each current publication's `biocViews` field, for the packages
+  `packages.json` renders.
+
+An array of four roots, `Software` (`bioc`), `AnnotationData` (`data/annotation`),
+`ExperimentData` (`data/experiment`) and `Workflow` (`workflows`), each left out when its repository has
+no packages. Books are in none, as bioconductor.org's `bioc/packages.json` has none. Every package
+belongs to its repository's root, biocViews or not. Children are sorted by name ignoring case. A node is
+
+```json
+{"data": "GeneExpression (639)", "attr": {"packageList": "a4Classif,acde,…", "id": "GeneExpression"}, "children": […]}
+{"childnum": 0, "data": "MetagenomeAssembly", "children": […]}
+```
+
+The count in `data` is cumulative over the term's subtree; `packageList` holds only the packages
+filed directly under the term, sorted ignoring case, unless there are none, when it holds the
+cumulative set (`ChipManufacturer`). A term with no packages below it at all has no count and no
+`attr`. Rendered from bioconductor.org's own 3.23 and 3.24 `packages.json` with the matching
+vocabulary, the output equals the published `tree.json` (500 of 500 nodes, children in order).
 
 ## Observing r-universe
 

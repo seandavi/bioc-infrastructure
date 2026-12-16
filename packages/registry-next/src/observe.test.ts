@@ -9,7 +9,7 @@ import { DB_SOCKETS, connect } from "./db.ts";
 import { COPIES, branchVersion, classify, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
 import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
-import { biocVersions, knownExternal, setBiocVersions } from "./store.ts";
+import { biocVersions, biocViewsVocab, knownExternal, setBiocVersions } from "./store.ts";
 import type { BiocVersion, CurrentPub } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -471,7 +471,8 @@ test("observe: a reverted observation is planned and recorded again as the newes
   assert.deepEqual((await db.sql`select job::int from jobs where universe = 'bioc' order by config`).map((x) => x.job), [502, 501]);
 });
 
-test("refresh: versions, then known names per version r-universe builds; a 404 version keeps none", async () => {
+const VOCAB = (ref: string) => `https://raw.githubusercontent.com/Bioconductor/biocViews/${ref}/inst/dot/biocViewsVocab.dot`;
+test("refresh: versions, then known names and the biocViews vocabulary per version r-universe builds; a 404 version keeps no names", async () => {
   const pkgs = (...names: string[]) => names.map((x) => `Package: ${x}\nVersion: 1.0\n`).join("\n");
   const pages: Record<string, string> = {
     "https://bioconductor.org/config.yaml": CONFIG,
@@ -480,12 +481,25 @@ test("refresh: versions, then known names per version r-universe builds; a 404 v
     "https://bioconductor.org/packages/3.24/data/experiment/src/contrib/PACKAGES": pkgs("airway"),
     "https://bioconductor.org/packages/3.24/workflows/src/contrib/PACKAGES": pkgs("rnaseqGene"),
     "https://bioconductor.org/packages/3.24/books/src/contrib/PACKAGES": pkgs("OSCA"),
+    [VOCAB("RELEASE_3_24")]: "digraph G {\nBiocViews -> Software;\nSoftware -> Technology;\n}",
+    [VOCAB("devel")]: "digraph G {\nBiocViews -> Software;\nSoftware -> Technology;\nSoftware -> ShinyApps;\n}",
   };
   const f = (async (u: string) => (u in pages ? new Response(pages[u]) : new Response("", { status: 404 }))) as typeof fetch;
   const out = await refresh(sql, { fetch: f });
   assert.deepEqual(out.known, { "3.24": 6, "3.25": "not on bioconductor.org yet" });
   assert.deepEqual([...(await knownExternal(sql, "3.24"))!].sort(), ["Matrix", "OSCA", "airway", "ggplot2", "org.Hs.eg.db", "rnaseqGene"]);
   assert.equal(await knownExternal(sql, "3.25"), undefined);
+  // The vocabulary at each version's branch: devel for the version the bioc universe builds.
+  assert.deepEqual(out.vocab, { "3.24": 2, "3.25": 2 });
+  assert.deepEqual(await biocViewsVocab(sql, "3.25"), { BiocViews: ["Software"], Software: ["Technology", "ShinyApps"] });
+  // A failed or empty one keeps the previous.
+  pages[VOCAB("RELEASE_3_24")] = "digraph G {}";
+  delete pages[VOCAB("devel")];
+  const noVocab = await refresh(sql, { fetch: f });
+  assert.match(String(noVocab.vocab["3.24"]), /failed, previous vocabulary kept: .*no terms/);
+  assert.match(String(noVocab.vocab["3.25"]), /failed, previous vocabulary kept: .*HTTP 404/);
+  assert.deepEqual(await biocViewsVocab(sql, "3.24"), { BiocViews: ["Software"], Software: ["Technology"] });
+  assert.equal((await biocViewsVocab(sql, "3.25"))!.Software.length, 2);
   // One Bioconductor source missing, or answering with no packages, keeps the previous names.
   const WF = "https://bioconductor.org/packages/3.24/workflows/src/contrib/PACKAGES";
   delete pages[WF];

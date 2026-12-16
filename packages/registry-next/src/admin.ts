@@ -219,10 +219,11 @@ export async function cron(base: Env, limit = 25): Promise<void> {
     // Neither a failed refresh nor a failed write stops observation; versions.json is written
     // whenever it differs, so one that failed is retried on the next tick.
     if (v.stale) await step(sql, "refresh", () => refresh(sql, { fetch: f }), (r) => {
-      // A version whose names failed keeps its previous ones; the step is not ok.
-      const failed = Object.values(r.known).filter((k): k is string => typeof k === "string" && k.startsWith("failed"));
-      const counts = { versions: r.versions.length, failed_versions: failed.length };
-      return failed.length ? { ok: false, code: errorCode(failed[0]), counts } : ok(counts);
+      // A version whose names or vocabulary failed keeps its previous ones; the step is not ok.
+      const failed = [...Object.entries(r.known), ...Object.entries(r.vocab)]
+        .filter((e): e is [string, string] => typeof e[1] === "string" && e[1].startsWith("failed"));
+      const counts = { versions: r.versions.length, failed_versions: new Set(failed.map(([v]) => v)).size };
+      return failed.length ? { ok: false, code: errorCode(failed[0][1]), counts } : ok(counts);
     });
     await step(sql, "versions", () => materializeVersions(env.BUCKET, sql), (w) => ok({ written: w.length }));
     for (const u of UNIVERSES) {

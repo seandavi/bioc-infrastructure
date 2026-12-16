@@ -203,6 +203,18 @@ export async function setKnownExternal(sql: Sql, bioc_version: string, names: st
   });
 }
 
+// The biocViews term hierarchy a version's tree.json is rendered from: {parent: [children]}, or
+// undefined until refresh has read one.
+export async function biocViewsVocab(sql: Db, bioc_version: string): Promise<Record<string, string[]> | undefined> {
+  const [row] = await sql`select edges from biocviews_vocab where bioc_version = ${bioc_version}`;
+  return row?.edges as Record<string, string[]> | undefined;
+}
+
+export async function setBiocViewsVocab(sql: Db, bioc_version: string, ref: string, edges: Record<string, string[]>) {
+  await sql`insert into biocviews_vocab (bioc_version, ref, edges) values (${bioc_version}, ${ref}, ${sql.json(edges)})
+    on conflict (bioc_version) do update set ref = excluded.ref, edges = excluded.edges, fetched_at = now()`;
+}
+
 // One query for a whole repository: the binaries are a correlated aggregate over their primary
 // key, not a query per package.
 async function rowsWhere(sql: Db, where: ReturnType<Db>): Promise<RepoRow[]> {

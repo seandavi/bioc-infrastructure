@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { packagesJson } from "./metadata.ts";
+import { packagesJson, parseBiocViewsVocab, treeJson } from "./metadata.ts";
 import type { RepoRow } from "./store.ts";
 
 const row = (pkg: string, version: string, o: Partial<RepoRow> = {}): RepoRow => ({
@@ -97,4 +97,42 @@ test("packagesJson: reverse dependencies come from the graph, the records from t
   assert.deepEqual(out.limma.dependsOnMe, ["edgeR", "org.Hs.eg.db"]);
   assert.deepEqual(out.edgeR.suggestsMe, ["limma", "org.Hs.eg.db"]);
   assert.equal("dependsOnMe" in packagesJson(anno, [...ROWS, ...anno])["org.Hs.eg.db"], false);
+});
+
+test("parseBiocViewsVocab: edges in file order, comments and repeats dropped, quotes allowed", () => {
+  const dot = `/* header -> not an edge */\ndigraph G {\nBiocViews -> Software;\nSoftware -> Technology;\n` +
+    `/* Software -> Commented; */\nSoftware -> "AssayDomain";\nSoftware -> Technology;\nTechnology -> Sequencing;\n}`;
+  assert.deepEqual(parseBiocViewsVocab(dot),
+    { BiocViews: ["Software"], Software: ["Technology", "AssayDomain"], Technology: ["Sequencing"] });
+});
+
+test("treeJson: direct packageList, cumulative count, the cumulative fallback, uncounted terms, sorted children", () => {
+  const vocab = {
+    Software: ["Technology", "AssayDomain", "ShinyApps"], Technology: ["Sequencing", "Microarray"],
+    AnnotationData: ["ChipManufacturer"], ChipManufacturer: ["CodelinkChip"],
+    // A cycle ends the branch, not the request.
+    Sequencing: ["Technology"],
+  };
+  const pkg = (p: string, repo: string, biocViews?: string) =>
+    row(p, "1.0", { repo, description: { Package: p, Version: "1.0", License: "MIT", ...(biocViews ? { biocViews } : {}) } });
+  const rows = [
+    pkg("zeta", "bioc", "Sequencing"), pkg("Alpha", "bioc", "Technology, Sequencing"), pkg("beta", "bioc"),
+    pkg("chip", "data/annotation", "CodelinkChip"), pkg("book", "books", "Sequencing"),
+    row("bare", "1.0", { description: { Package: "bare", Version: "1.0" } }),
+  ];
+  const [sw, anno, ...rest] = treeJson(vocab, rows);
+  assert.equal(rest.length, 0, "no packages in experiment data or workflows: no root; books are not Software");
+  assert.deepEqual(sw.data, "Software (3)");
+  assert.deepEqual("attr" in sw && sw.attr, { packageList: "Alpha,beta,zeta", id: "Software" });
+  assert.deepEqual(sw.children.map((c) => c.data), ["AssayDomain", "ShinyApps", "Technology (2)"], "ignoring case, not file order");
+  const tech = sw.children[2];
+  assert.deepEqual("attr" in tech && tech.attr.packageList, "Alpha", "direct only, though the count is cumulative");
+  assert.deepEqual(tech.children.map((c) => c.data), ["Microarray", "Sequencing (2)"]);
+  assert.deepEqual(tech.children[1].children, [], "Technology is already on the path");
+  assert.deepEqual(sw.children[0], { childnum: 0, data: "AssayDomain", children: [] });
+  assert.deepEqual(Object.keys(sw.children[0]), ["childnum", "data", "children"], "the published key order");
+  const mf = anno.children[0];
+  assert.deepEqual("attr" in mf && [mf.data, mf.attr.packageList], ["ChipManufacturer (1)", "chip"],
+    "nothing filed directly: the cumulative set");
+  assert.deepEqual(treeJson({}, []), []);
 });
