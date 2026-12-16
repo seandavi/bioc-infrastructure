@@ -3,12 +3,15 @@
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import {
-  LINUX_ARCHS, MAC_X86_DIR, linuxDir, macArmDir, packagesDcf, packagesFields, packagesRecords, parseRepoDir, rMinor, viewsDcf,
+  LINUX_ARCHS, MAC_X86_DIR, described, linuxDir, macArmDir, matchSel, packagesDcf, packagesFields, packagesRecords,
+  parseRepoDir, rMinor, viewsDcf,
 } from "./dcf.ts";
+import { syncFiles } from "./filestore.ts";
+import type { PackageFile } from "./filestore.ts";
 import { packagesRds } from "./rds.ts";
 import { gateFamily } from "./gate.ts";
-import { biocVersion, biocVersions, branchOf, checkRows, repoRows } from "./store.ts";
-import type { RepoRow } from "./store.ts";
+import { archivedSources, biocVersion, biocVersions, branchOf, checkRows, repoRows, setPointersPending } from "./store.ts";
+import type { ArchivedSource, RepoRow } from "./store.ts";
 
 const TEXT = "text/plain; charset=utf-8";
 const enc = new TextEncoder();
@@ -40,14 +43,53 @@ function binaryDirs(r: RepoRow): string[] {
   });
 }
 
-// Returns the keys it wrote.
-export async function materialize(bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string): Promise<string[]> {
+// Every package file a repository serves, by its path below /packages/: each described source
+// in src/contrib/, each binary in every directory it lands in (listed in that PACKAGES or not:
+// the load checker downloads unlisted Linux binaries), the first matching binary when two would
+// land in one, and the superseded sources of the packages at home here in
+// src/contrib/Archive/{package}/. A seed's file is not immutable: a build replaces it.
+export function packageFiles(
+  bioc_version: string, repo: string, rows: RepoRow[], archived: ArchivedSource[],
+): Map<string, PackageFile> {
+  const base = `${bioc_version}/${repo}/`;
+  const file = (sha256: string, size: number, origin: string): PackageFile =>
+    ({ sha256, size, origin, immutable: origin !== "bioconductor" });
+  const out = new Map<string, PackageFile>();
+  for (const r of rows) {
+    // PACKAGES skips a row whose DESCRIPTION was never captured, so its files are not served.
+    if (!described(r)) continue;
+    out.set(`${base}src/contrib/${r.source.filename}`, file(r.source.sha256, r.source.size_bytes, r.origin));
+    for (const dir of new Set(binaryDirs(r))) {
+      // Not a directory the Worker serves (an odd R version or distro spelling): no file there.
+      const sel = parseRepoDir(dir.split("/"));
+      const b = sel && r.binaries.find((x) => matchSel(x, sel));
+      if (b) out.set(`${base}${dir}/${b.filename}`, file(b.sha256, b.size_bytes, r.origin));
+    }
+  }
+  for (const a of archived)
+    out.set(`${base}src/contrib/Archive/${a.package}/${a.package}_${a.version}.tar.gz`, file(a.sha256, a.size_bytes, a.origin));
+  return out;
+}
+
+// Pointer changes one rewrite may make (filestore.ts): steady state is a handful, and a backfill
+// is POST /admin/materialize in a loop.
+export const POINTERS_PER_CALL = 1000;
+
+// Returns the keys of the index files it wrote; pointer changes are counted in pointer_sync.
+// `budget` may be shared by several calls, each taking what it uses.
+export async function materialize(
+  bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string, budget = { pointers: POINTERS_PER_CALL },
+): Promise<string[]> {
   const rows = await repoRows(sql, bioc_version, repo);
   const base = `packages/${bioc_version}/${repo}/`;
   const written: string[] = [];
 
-  // index.json first: the Worker resolves every file PACKAGES or VIEWS names through it, so a
-  // reader never sees an index naming a file it cannot serve.
+  // Pointers first: PACKAGES and VIEWS name files, and a reader resolves a file by its pointer.
+  const files = packageFiles(bioc_version, repo, rows, await archivedSources(sql, bioc_version, repo));
+  await setPointersPending(sql, bioc_version, repo, await syncFiles(bucket, `${bioc_version}/${repo}/`, files, budget));
+
+  // index.json before PACKAGES and VIEWS: serving falls back to it for a file with no pointer
+  // yet, so a reader never sees an index naming a file it cannot serve.
   await put(bucket, `${base}index.json`, JSON.stringify(Object.fromEntries(rows.map((r) => [r.package, r]))),
     "application/json", written);
 

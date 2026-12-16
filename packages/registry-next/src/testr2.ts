@@ -2,7 +2,9 @@
 // a sha256 it is given and every object reports its md5.
 import { createHash } from "node:crypto";
 
-type Stored = { bytes: Uint8Array; httpMetadata: Record<string, string>; uploaded: Date; sha256?: boolean };
+type Stored = {
+  bytes: Uint8Array; httpMetadata: Record<string, string>; customMetadata: Record<string, string>; uploaded: Date; sha256?: boolean;
+};
 type Body = ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | Blob | null;
 
 const hash = (alg: string, b: Uint8Array) => createHash(alg).update(b).digest();
@@ -23,7 +25,7 @@ export function testBucket() {
     const md5 = hash("md5", o.bytes);
     return {
       key, size: o.bytes.length, etag: md5.toString("hex"), httpEtag: `"${md5.toString("hex")}"`,
-      uploaded: o.uploaded, httpMetadata: o.httpMetadata,
+      uploaded: o.uploaded, httpMetadata: o.httpMetadata, customMetadata: o.customMetadata,
       // As R2 does, sha256 only for an object put with one.
       checksums: { md5: ab(md5), ...(o.sha256 ? { sha256: ab(hash("sha256", o.bytes)) } : {}) },
     };
@@ -45,11 +47,14 @@ export function testBucket() {
         json: async () => JSON.parse(new TextDecoder().decode(o.bytes)),
       };
     },
-    async put(key: string, value: Body, opts: { sha256?: string | ArrayBuffer; httpMetadata?: Record<string, string> } = {}) {
+    async put(key: string, value: Body, opts: {
+      sha256?: string | ArrayBuffer; httpMetadata?: Record<string, string>; customMetadata?: Record<string, string>;
+    } = {}) {
       const bytes = await bytesOf(value);
       if (opts.sha256 !== undefined && hex(opts.sha256) !== hash("sha256", bytes).toString("hex"))
         throw new Error(`put ${key}: sha256 does not match the body`);
-      const o = { bytes, httpMetadata: opts.httpMetadata ?? {}, uploaded: new Date(), sha256: opts.sha256 !== undefined };
+      const o = { bytes, httpMetadata: opts.httpMetadata ?? {}, customMetadata: opts.customMetadata ?? {},
+        uploaded: new Date(), sha256: opts.sha256 !== undefined };
       objects.set(key, o);
       return meta(key, o);
     },
@@ -65,7 +70,7 @@ export function testBucket() {
         async complete(done: { partNumber: number }[]) {
           const ps = done.map((p) => parts.get(p.partNumber)!);
           if (ps.slice(0, -1).some((p) => p.length !== ps[0].length)) throw new Error(`${key}: parts differ in size`);
-          const o = { bytes: new Uint8Array(Buffer.concat(ps)), httpMetadata: {}, uploaded: new Date() };
+          const o = { bytes: new Uint8Array(Buffer.concat(ps)), httpMetadata: {}, customMetadata: {}, uploaded: new Date() };
           objects.set(key, o);
           return { ...meta(key, o), checksums: {} };
         },
@@ -77,14 +82,19 @@ export function testBucket() {
     async delete(keys: string | string[]) {
       for (const k of [keys].flat()) objects.delete(k);
     },
-    async list(opts: { prefix?: string; limit?: number; cursor?: string } = {}) {
+    // As R2 does, custom metadata only when asked for with `include`.
+    async list(opts: { prefix?: string; limit?: number; cursor?: string; include?: string[] } = {}) {
       const keys = [...objects.keys()].filter((k) => k.startsWith(opts.prefix ?? "")).sort();
       // Past the cursor, as R2 lists, even if the cursor's own key was deleted since.
       const i = opts.cursor ? keys.findIndex((k) => k > opts.cursor!) : 0;
       const from = i < 0 ? keys.length : i;
       const page = keys.slice(from, from + (opts.limit ?? 1000));
       const truncated = from + page.length < keys.length;
-      return { objects: page.map((k) => meta(k, objects.get(k)!)), truncated, cursor: truncated ? page.at(-1) : undefined };
+      const listed = (k: string) => {
+        const { customMetadata, ...m } = meta(k, objects.get(k)!);
+        return opts.include?.includes("customMetadata") ? { ...m, customMetadata } : m;
+      };
+      return { objects: page.map(listed), truncated, cursor: truncated ? page.at(-1) : undefined };
     },
   };
   // Tests read `objects` to assert on what was written.

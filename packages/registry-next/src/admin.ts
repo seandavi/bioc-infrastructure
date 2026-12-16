@@ -7,7 +7,7 @@ import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQU
 import { connect } from "./db.ts";
 import type { Env } from "./db.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
-import { materialize, materializeVersions } from "./materialize.ts";
+import { POINTERS_PER_CALL, materialize, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
@@ -21,9 +21,10 @@ const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
 admin.post("/migrate", async (c) => c.json({ applied: await migrate(c.get("sql")) }));
 
 // The repository files are written right after the work that changes them, never on a read.
+// The repositories share one call's pointer budget.
 async function write(env: Env, sql: Sql, touched: [string, string][] = []): Promise<string[]> {
-  const written: string[] = [];
-  for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo));
+  const written: string[] = [], budget = { pointers: POINTERS_PER_CALL };
+  for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo, budget));
   return written;
 }
 
@@ -145,13 +146,20 @@ admin.post("/import-legacy", async (c) => {
   return c.json({ ...r, written: await write(c.env, sql, "touched" in r ? r.touched : []) });
 });
 
-// Rewrite one repository's files from the database, e.g. after a change to how they are rendered.
+// Rewrite one repository's files from the database, e.g. after a change to how they are rendered,
+// making at most `pointers` pointer changes: the pointer backfill calls this until
+// pointers_pending is 0 (README).
 admin.post("/materialize", async (c) => {
-  const v = await biocVersion(c.get("sql"), c.req.query("bioc_version") ?? "");
+  const sql = c.get("sql");
+  const v = await biocVersion(sql, c.req.query("bioc_version") ?? "");
   const repo = c.req.query("repo") ?? "";
   if (!v || !(REPOS as readonly string[]).includes(repo))
     return c.json({ error: `bioc_version must be known and repo one of ${REPOS.join(", ")}` }, 400);
-  return c.json({ written: await materialize(c.env.BUCKET, c.get("sql"), v.bioc_version, repo) });
+  const pointers = count(c.req.query("pointers"), POINTERS_PER_CALL);
+  if (pointers > 5000) return c.json({ error: "pointers must be 0..5000" }, 400);
+  const written = await materialize(c.env.BUCKET, sql, v.bioc_version, repo, { pointers });
+  const [s] = await sql`select pending from pointer_sync where bioc_version = ${v.bioc_version} and repo = ${repo}`;
+  return c.json({ written, pointers_pending: s.pending as number });
 });
 
 // The load checker's results (ADR 0018), one image and arch per call: recorded, then every

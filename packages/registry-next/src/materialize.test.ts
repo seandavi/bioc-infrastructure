@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { resolveFile } from "./filestore.ts";
 import { materialize, materializeVersions } from "./materialize.ts";
 import { publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
 import { testBucket } from "./testr2.ts";
@@ -112,7 +113,7 @@ test("available.packages reads the materialized src/contrib", { skip: haveR ? fa
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("index.json is written first; odd binaries and keys do not stop the rest; a stray PACKAGES.rds is emptied", async () => {
+test("pointers, then index.json, are written first; odd binaries and keys do not stop the rest; a stray PACKAGES.rds is emptied", async () => {
   const { bucket, objects } = testBucket();
   const order: string[] = [];
   const watched = { ...bucket, list: bucket.list.bind(bucket), head: bucket.head.bind(bucket),
@@ -123,7 +124,9 @@ test("index.json is written first; odd binaries and keys do not stop the rest; a
   await bucket.put(`${P}bin/windows/contrib/4.6/extra/PACKAGES`, "x");
   await bucket.put(`${P}bin/macosx/big-sur-x86_64/contrib/4.5/PACKAGES.rds`, "stale");
   const keys = await materialize(watched, sql, "3.24", "bioc");
-  assert.equal(order[0], `${P}index.json`);
+  const first = order.findIndex((k) => k.startsWith("packages/"));
+  assert.equal(order[first], `${P}index.json`);
+  assert.ok(first > 0 && order.slice(first).every((k) => k.startsWith("packages/")), "every pointer before any index file");
   assert.ok(keys.includes(`${P}src/contrib/PACKAGES`));
   assert.equal(new TextDecoder().decode(objects.get(`${P}bin/windows/contrib/4.6/extra/PACKAGES`)!.bytes), "x", "left alone");
   assert.ok(keys.includes(`${P}bin/macosx/big-sur-x86_64/contrib/4.5/PACKAGES`));
@@ -178,4 +181,30 @@ test("Linux binaries: a repository per distro, R arch and R minor; pure R in bot
   await materialize(bucket, sql, "3.26", "bioc");
   assert.deepEqual(await names("resolute-x86_64/4.7"), ["cmp", "pure"]);
   assert.deepEqual(await names("resolute-aarch64/4.7"), ["pure"], "loaded on x86_64 says nothing of arm64");
+});
+
+test("pointers: every served file, Archive under the package's home repository, following a move", async () => {
+  const { bucket } = testBucket();
+  const at = (repo: string) => ({ bioc_version: "3.27", repo, origin: "r-universe" as const, archs: ["linux"] });
+  await publish(sql, { ...at("bioc"), src_sha256: await source("mv", "1.0") });
+  await publish(sql, { ...at("bioc"), src_sha256: await source("mv", "1.1"),
+    binaries: [{ os: "win", r_minor: "4.7", filename: "mv_1.1.zip", sha256: await blob("mv-win") }] });
+  await materialize(bucket, sql, "3.27", "bioc");
+  const has = async (path: string) => (await resolveFile(bucket, `3.27/${path}`))?.sha256 ?? null;
+  assert.equal(await has("bioc/src/contrib/mv_1.1.tar.gz"), hex("mv_1.1"));
+  assert.equal(await has("bioc/bin/windows/contrib/4.7/mv_1.1.zip"), hex("mv-win"));
+  assert.equal(await has("bioc/src/contrib/Archive/mv/mv_1.0.tar.gz"), hex("mv_1.0"));
+  assert.equal((await resolveFile(bucket, "3.27/bioc/src/contrib/mv_1.1.tar.gz"))!.size, 1000);
+
+  // A new version in workflows: its archive moves with it, and bioc's pointers go.
+  await publish(sql, { ...at("workflows"), src_sha256: await source("mv", "1.2") });
+  await materialize(bucket, sql, "3.27", "bioc");
+  await materialize(bucket, sql, "3.27", "workflows");
+  for (const p of ["bioc/src/contrib/mv_1.1.tar.gz", "bioc/bin/windows/contrib/4.7/mv_1.1.zip", "bioc/src/contrib/Archive/mv/mv_1.0.tar.gz"])
+    assert.equal(await has(p), null, p);
+  assert.equal(await has("workflows/src/contrib/mv_1.2.tar.gz"), hex("mv_1.2"));
+  assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.0.tar.gz"), hex("mv_1.0"));
+  assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.1.tar.gz"), hex("mv_1.1"));
+  const [s] = await sql`select pending from pointer_sync where bioc_version = '3.27' and repo = 'workflows'`;
+  assert.equal(s.pending, 0);
 });

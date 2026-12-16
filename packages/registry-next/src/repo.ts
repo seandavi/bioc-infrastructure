@@ -1,10 +1,12 @@
-// The repository files at Bioconductor's own paths, served from R2. Nothing here touches the
-// database except Archive/, so installs keep working when it is down.
+// The repository files at Bioconductor's own paths, served from R2: index files as stored, a
+// package file by its pointer (filestore.ts) to cas/{sha256}. Nothing here touches the database
+// except the Archive/ fallback, so installs keep working when it is down.
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { connect } from "./db.ts";
 import type { Env } from "./db.ts";
 import { described, matchSel, parseRepoDir } from "./dcf.ts";
+import { resolveFile } from "./filestore.ts";
 import { archivedSource } from "./store.ts";
 import type { Binary, RepoRow } from "./store.ts";
 
@@ -98,13 +100,23 @@ app.get("/*", async (c) => {
     return indexFile(obj, c.req.header("if-none-match"), obj.httpMetadata?.contentType ?? "application/octet-stream");
   }
 
-  // Archive/{package}/{package}_{version}.tar.gz: the one route that reads the database.
-  let file: { sha256: string; origin: string } | null = null;
-  if (segs.length === 5 && segs[0] === "src" && segs[1] === "contrib" && segs[2] === "Archive") {
+  // A file at a numbered version's path keeps its bytes unless it is a seed, which a build of the
+  // same version replaces under the same name. A release/devel path moves on a roll.
+  let file: { sha256: string; size?: number; immutable: boolean } | null = null;
+  const pointer = await resolveFile(bucket, `${version}/${repo}/${rest}`);
+  if (pointer) file = pointer;
+  // TEMPORARY (expand step, #330): a file with no pointer yet is resolved as before pointers
+  // existed, until /status's `pointers` shows none pending for any repository. Then this branch,
+  // archivedSource(), readJson's index.json use and `served` go.
+  else if (segs.length === 5 && segs[0] === "src" && segs[1] === "contrib" && segs[2] === "Archive") {
+    // Archive/{package}/{package}_{version}.tar.gz, from the database.
     const v = name.startsWith(segs[3] + "_") && name.endsWith(".tar.gz") ? name.slice(segs[3].length + 1, -7) : "";
     if (!v) return notFound();
     const sql = connect(c.env);
-    try { file = await archivedSource(sql, version, segs[3], v); } finally { await sql.end({ timeout: 5 }); }
+    try {
+      const a = await archivedSource(sql, version, segs[3], v);
+      file = a && { sha256: a.sha256, immutable: a.origin !== "bioconductor" };
+    } finally { await sql.end({ timeout: 5 }); }
   } else {
     // Resolve the file name the way that directory's PACKAGES was built.
     const sel = parseRepoDir(segs.slice(0, -1));
@@ -113,7 +125,7 @@ app.get("/*", async (c) => {
       const row = index?.get(name.split("_", 1)[0]);
       // PACKAGES skips a row whose DESCRIPTION was never captured, so the file is not served either.
       const f = row?.ok && (sel.os === "src" ? row.source : row.binaries.find((b) => matchSel(b as Binary, sel)));
-      return f && f.filename === name ? { sha256: f.sha256, origin: row.origin } : null;
+      return f && f.filename === name ? { sha256: f.sha256, immutable: row.origin !== "bioconductor" } : null;
     };
     const index = await readJson(bucket, base + "index.json", served);
     file = find(index?.value);
@@ -123,12 +135,9 @@ app.get("/*", async (c) => {
   }
   if (!file) return notFound();
 
-  // A file at a numbered version's path keeps its bytes, unless it is a seed, which a build of
-  // the same version replaces under the same name. A release/devel path moves on a roll.
-  const immutable = !alias && file.origin !== "bioconductor";
   const headers: Record<string, string> = {
     "content-type": "application/octet-stream", "accept-ranges": "bytes",
-    "cache-control": immutable ? "public, max-age=31536000, immutable" : "public, max-age=300",
+    "cache-control": !alias && file.immutable ? "public, max-age=31536000, immutable" : "public, max-age=300",
   };
   // Only one well-formed byte range goes to R2; anything else is served whole, as RFC 9110 has
   // a server ignore a Range it does not support.
@@ -136,9 +145,10 @@ app.get("/*", async (c) => {
   const rm = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/.exec(c.req.header("range")?.trim() ?? "");
   let range: { offset: number; length: number } | undefined;
   if (rm && !(rm[2] && Number(rm[2]) < Number(rm[1]))) {
-    const head = await bucket.head(key);
-    if (!head) return notFound();
-    const size = head.size, suffix = rm[3] === undefined ? undefined : Number(rm[3]);
+    // A pointer carries the size; only the fallback needs a head().
+    const size = file.size ?? (await bucket.head(key))?.size;
+    if (size === undefined) return notFound();
+    const suffix = rm[3] === undefined ? undefined : Number(rm[3]);
     const first = suffix === undefined ? Number(rm[1]) : size - Math.min(suffix, size);
     const last = suffix === undefined && rm[2] ? Math.min(Number(rm[2]), size - 1) : size - 1;
     // Starting at or past the end, or a suffix of nothing (bytes=-0): unsatisfiable.

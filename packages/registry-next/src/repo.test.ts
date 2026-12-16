@@ -2,6 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { materialize, materializeVersions } from "./materialize.ts";
+import { unpublishFile } from "./filestore.ts";
 import app from "./repo.ts";
 import { publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
 import { testBucket } from "./testr2.ts";
@@ -21,6 +22,7 @@ const bucket = {
   head: t.bucket.head.bind(t.bucket),
   put: t.bucket.put.bind(t.bucket),
   list: t.bucket.list.bind(t.bucket),
+  delete: t.bucket.delete.bind(t.bucket),
   async get(key: string, opts?: { range?: { offset: number; length?: number } }) {
     const o = await t.bucket.get(key);
     if (!o) return o;
@@ -176,14 +178,27 @@ test("404s: unknown repo, file not in the index, wrong directory, traversal", as
   }
 });
 
-test("index.json: one load per key at a time", async () => {
+test("a package file is resolved by its pointer; without one, from index.json, one load per key at a time", async () => {
   let gets = 0;
   const counted = { ...bucket, head: bucket.head, get: (k: string, o?: unknown) => (k.endsWith("index.json") && gets++, bucket.get(k, o as never)) } as unknown as R2Bucket;
   const env = { BUCKET: counted, HYPERDRIVE: { connectionString: db.url } };
-  const rs = await Promise.all([0, 1, 2, 3, 4].map(() =>
-    app.request("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", {}, env)));
-  assert.deepEqual(rs.map((r) => r.status), [200, 200, 200, 200, 200]);
-  assert.equal(gets, 1);
+  const five = async () => (await Promise.all([0, 1, 2, 3, 4].map(() =>
+    app.request("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", {}, env)))).map((r) => r.status);
+  assert.deepEqual(await five(), [200, 200, 200, 200, 200]);
+  assert.equal(gets, 0, "by pointer");
+  await unpublishFile(bucket, "3.24/bioc/src/contrib/limma_3.61.0.tar.gz");
+  assert.deepEqual(await five(), [200, 200, 200, 200, 200]);
+  assert.equal(gets, 1, "the fallback");
+  await materialize(bucket, sql, "3.24", "bioc");
+});
+
+test("with its pointer, an Archive file is served while the database is down; without, from the database", async () => {
+  const path = "/packages/3.24/bioc/src/contrib/Archive/limma/limma_3.60.0.tar.gz";
+  const down = await app.request(path, {}, { BUCKET: bucket, HYPERDRIVE: { connectionString: "postgres://nobody@127.0.0.1:1/none" } });
+  assert.equal(await down.text(), "0123456789abcdef");
+  await unpublishFile(bucket, "3.24/bioc/src/contrib/Archive/limma/limma_3.60.0.tar.gz");
+  assert.equal(await (await get(path)).text(), "0123456789abcdef");
+  await materialize(bucket, sql, "3.24", "bioc");
 });
 
 test("Linux binaries: index files and every binary at its ADR 0018 path, listed in PACKAGES or not", async () => {

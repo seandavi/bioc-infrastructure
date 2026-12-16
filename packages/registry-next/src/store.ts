@@ -258,6 +258,26 @@ export async function archivedSource(
   return row ? { sha256: row.src_sha256, origin: row.origin } : null;
 }
 
+// Every superseded source of a version whose package is at home in `repo`: the repository of its
+// current publication, else of its newest one. One per package and version, the newest row's,
+// as archivedSource() picks it.
+export type ArchivedSource = { package: string; version: string; sha256: string; origin: Origin; size_bytes: number };
+export async function archivedSources(sql: Db, bioc_version: string, repo: string): Promise<ArchivedSource[]> {
+  return (await sql`with home as (select distinct on (package) package, repo from publications
+      where bioc_version = ${bioc_version} order by package, superseded_at is null desc, id desc)
+    select distinct on (p.package, p.version) p.package, p.version, p.src_sha256 as sha256, p.origin,
+      c.size_bytes::float8 as size_bytes
+    from publications p join home h using (package) join cas_objects c on c.sha256 = p.src_sha256
+    where p.bioc_version = ${bioc_version} and p.superseded_at is not null and h.repo = ${repo}
+    order by p.package, p.version, p.id desc`) as unknown as ArchivedSource[];
+}
+
+// What a repository's last rewrite left of its pointer changes (filestore.ts), for /status.
+export async function setPointersPending(sql: Db, bioc_version: string, repo: string, pending: number): Promise<void> {
+  await sql`insert into pointer_sync (bioc_version, repo, pending) values (${bioc_version}, ${repo}, ${pending})
+    on conflict (bioc_version, repo) do update set pending = excluded.pending, synced_at = now()`;
+}
+
 // ---------- the write path ----------
 
 // A publication publish() would not write: the version rule failed against the locked row, or
@@ -734,6 +754,11 @@ export async function statusSnapshot(sql: Db) {
   // in the live releases.
   const origin_bioconductor = await sql`select bioc_version, repo, count(*)::int as publications
     from publications where superseded_at is null and origin = 'bioconductor' group by 1, 2 order by 1, 2`;
+  // Every repository that has ever published, with its pointer changes left undone as of its last
+  // rewrite; null when it has not been rewritten since pointers existed.
+  const pointers = await sql`select r.bioc_version, r.repo, s.pending, s.synced_at
+    from (select distinct bioc_version, repo from publications) r left join pointer_sync s using (bioc_version, repo)
+    order by string_to_array(r.bioc_version, '.')::int[], r.repo`;
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
   const gone = queue.filter((q) => q.status === "gone");
@@ -750,5 +775,6 @@ export async function statusSnapshot(sql: Db) {
     observations: [...observations],
     coverage: [...coverage],
     origin_bioconductor: [...origin_bioconductor],
+    pointers: [...pointers],
   };
 }

@@ -322,6 +322,20 @@ update observations o set recorded_at = null, processed_at = null
   where (o.universe, o.digest) = (n.universe, n.digest);
 `,
   },
+  {
+    id: "0014_pointer_sync",
+    sql: `
+-- Per repository, the package-file pointer changes (pkg/ in the bucket) its last rewrite left
+-- undone for lack of budget; /status reports them until a backfill brings them to zero.
+create table pointer_sync (
+  bioc_version text not null,
+  repo text not null,
+  pending int not null,
+  synced_at timestamptz not null default now(),
+  primary key (bioc_version, repo)
+);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

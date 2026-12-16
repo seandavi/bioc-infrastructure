@@ -1,7 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import app from "./index.ts";
-import { publish, putCasObject, putPackageVersion, recordDecisions, setBiocVersions, statusSnapshot } from "./store.ts";
+import { publish, putCasObject, putPackageVersion, recordDecisions, setBiocVersions, setPointersPending, statusSnapshot } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -36,7 +36,7 @@ test("GET /status serves the cron's snapshot without querying the database, 503 
 test("the status snapshot of an empty database", async () => {
   assert.deepEqual(await snapshot(), {
     cron: [], capture: { queue: [], gone_total: 0, gone_last_7d: 0, oldest_pending_expires_at: null, margin_days: null },
-    observations: [], coverage: [], origin_bioconductor: [],
+    observations: [], coverage: [], origin_bioconductor: [], pointers: [],
   });
 });
 
@@ -96,4 +96,10 @@ test("the status snapshot: cron steps, the capture queue, observations and cover
       blocked_by_rule: { families: 1, deps: 1, "build-status": 1 } },
   ]);
   assert.deepEqual(s.origin_bioconductor, [{ bioc_version: "3.23", repo: "data/annotation", publications: 1 }]);
+  // Every repository that has published; pending is null until a rewrite records it.
+  await setPointersPending(db.sql, "3.24", "bioc", 120);
+  assert.deepEqual((await snapshot()).pointers.map((p: any) => [p.bioc_version, p.repo, p.pending, !!p.synced_at]), [
+    ["3.23", "bioc", null, false], ["3.23", "data/annotation", null, false],
+    ["3.24", "bioc", 120, true], ["3.24", "data/experiment", null, false],
+  ]);
 });

@@ -16,7 +16,7 @@ What differs from the current registry:
 - **State is in Postgres** (PlanetScale, through Cloudflare Hyperdrive), not in JSON objects that
   several code paths read, change and write back. A publication is one transaction.
 - **R2 holds bytes and published files only**: `cas/{sha256}` for every artifact, the
-  repository indexes written from the database, the r-universe snapshots (`obs/`) and the
+  repository indexes and a pointer per package file (`pkg/`) written from the database, the r-universe snapshots (`obs/`) and the
   captured build output (`logs/`, `checks/`, `builds/`). Readers still need nothing but HTTP.
 - **Publications are keyed by Bioconductor version and package** (`3.24` + `limma`), not by
   r-universe universe name. The repository (`bioc`, `data/experiment`, …) is an attribute of a
@@ -37,7 +37,8 @@ What differs from the current registry:
 | `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, the repository paths and the Linux listing rule, pure |
 | `src/metadata.ts` | `packages.json` and `tree.json`, the landing pages' metadata, rendered from the current publications (and the biocViews vocabulary), pure |
 | `src/materialize.ts` | writes a repository's files to R2 from the database, only when their bytes changed |
-| `src/repo.ts` | serves those files at `/packages/{version}/{repo}/…`; reads R2 only, except `Archive/` |
+| `src/filestore.ts` | the package-file pointers (`pkg/`): the only code that writes or reads them |
+| `src/repo.ts` | serves those files at `/packages/{version}/{repo}/…`; reads R2 only, except the `Archive/` fallback |
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
@@ -80,7 +81,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
-| `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Rewrites one repository's files from the database. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered. |
+| `POST /admin/materialize?bioc_version=3.24&repo=bioc&pointers=1000` | Rewrites one repository's files from the database, making at most `pointers` (0..5000) [pointer](#package-file-pointers) changes. Returns `{written, pointers_pending}`. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered, and for the pointer backfill. |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
 
 ### GET /status
@@ -107,7 +108,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "observations": [{"universe": "bioc", "obs_ts": "…", "processed_at": "…"}],
   "coverage": [{"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300}, "blocked": 12,
                 "blocked_by_rule": {"families": 9, "deps": 4}}],
-  "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}]
+  "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}],
+  "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}]
 }
 ```
 
@@ -147,6 +149,11 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "bioconductor"`) per version and repository, every version, a pair with none left out. The
   [annotation import](#temporary-annotation-import-from-masterbioconductororg) is deleted when the
   live releases have none.
+- `pointers`: every version and repository that has ever published, with the
+  [pointer](#package-file-pointers) changes its last rewrite left undone (`pending`) and when that
+  was (`synced_at`); both null when it has not been rewritten since pointers existed. The
+  fallback in `src/repo.ts` is deleted when every row is 0
+  ([#330](https://github.com/seandavi/bioc-infrastructure/issues/330)).
 
 ### Repository files
 
@@ -157,9 +164,10 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 listing rule allows ([Linux binaries](#linux-binaries)).
 `materializeVersions` writes `packages/versions.json`:
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
-md5 differs from the stored etag, so unchanged files keep their etag. `index.json` is written
-first, so `PACKAGES` and `VIEWS` never name a file the Worker cannot resolve. The files are never edited
-by hand and never read back to decide anything.
+md5 differs from the stored etag, so unchanged files keep their etag. The repository's
+[pointers](#package-file-pointers) are written first, then `index.json`, so `PACKAGES` and `VIEWS`
+never name a file the Worker cannot resolve. The files are never edited by hand and never read
+back to decide anything.
 
 `index.json` is an object keyed by package name; each value is the package's current `RepoRow`
 (`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
@@ -189,14 +197,57 @@ be added; none will be renamed.
 
 `GET`/`HEAD /packages/{version}/{repo}/…` serves them, `version` being a number or
 `release`/`devel`. Index files come from R2 as stored (`etag`, 304 on `if-none-match`, five
-minutes of cache). A package file name is resolved through `index.json` to `cas/{sha256}` and
-streamed. One well-formed byte `Range` is a 206 and an unsatisfiable one a 416; any other `Range`
+minutes of cache). A package file is resolved by its [pointer](#package-file-pointers) to
+`cas/{sha256}` and streamed; one without a pointer yet is resolved through `index.json`, or for
+`Archive/` through the database, until the backfill is done
+([#330](https://github.com/seandavi/bioc-infrastructure/issues/330)). One well-formed byte `Range` is a 206 and an unsatisfiable one a 416; any other `Range`
 gets the whole file. The cache header is immutable only at a numbered version's path for a file
 that is not a seed (a build replaces a seed under the same name); `release`/`devel` paths and
 seeds get five minutes. A Linux binary is served at its path whether or not its `PACKAGES` lists
 it, so the load checker can download it.
-`src/contrib/Archive/{package}/{package}_{version}.tar.gz` serves a superseded source and is
-the one route that queries the database.
+`src/contrib/Archive/{package}/{package}_{version}.tar.gz` serves a superseded source; its
+fallback is the one route that queries the database.
+
+### Package-file pointers
+
+Every package file a repository serves has a pointer: an empty R2 object at
+`pkg/{bioc_version}/{repo}/{path}`, `{path}` being where it is served below the repository
+(`src/contrib/limma_3.61.0.tar.gz`, `bin/linux/noble-x86_64/4.6/src/contrib/…`,
+`src/contrib/Archive/limma/limma_3.60.0.tar.gz`), whose custom metadata is `sha256`, `size`,
+`origin` and `immutable` (`"true"` unless a seed). A reader of the bucket resolves a file with
+one `head()` and reads `cas/{sha256}`, with no index to parse and no database. The key contract
+is the docs site's
+[bucket key contract](https://seandavi.github.io/bioc-infrastructure/bucket-keys.html#package-file-pointers);
+`src/pointer-contract.json` is its fixture, which `src/filestore.test.ts` checks this package
+writes, and which the edge Worker's tests read from a copy.
+
+`src/filestore.ts` alone writes and reads them: `publishFile`, `unpublishFile`, `resolveFile`,
+and `syncFiles`, which `materialize` calls with the repository's files (`packageFiles()`: each
+described source, each binary in every directory it lands in, listed in `PACKAGES` or not, and the
+superseded sources of the packages at home in the repository, the repository of their current
+publication, else of their newest). It publishes what is new or changed, then deletes what is no
+longer served, at most a budget of changes per call: 1,000 shared by the repositories one call
+rewrites (`observe`, `binary-checks`, `import-legacy`, the cron's observe step), or `pointers` on
+`/admin/materialize`. What is left is
+`pending` in `pointer_sync`, which `/status` reports.
+
+**Backfill.** After the deploy that adds pointers, `POST /admin/migrate` (0014 adds
+`pointer_sync`), then rewrite every version and repository that `/status`'s `pointers` lists
+until nothing is pending. A call lists the repository's pointers (a page per 1,000) and makes at
+most 5,000 changes, well inside the 10,000 subrequests of an invocation:
+
+```bash
+for vr in 3.24/bioc 3.24/data/experiment …; do  # every row of /status's `pointers`
+  v=${vr%%/*} repo=${vr#*/}
+  until curl -sf -X POST -H "x-maint-key: $MAINT_KEY" \
+      "https://<worker>/admin/materialize?bioc_version=$v&repo=$repo&pointers=5000" \
+    | tee /dev/stderr | grep -q '"pointers_pending":0'; do :; done
+done
+```
+
+Safe to repeat and to interrupt; the cron's own rewrites converge the same way, more slowly.
+`/status` shows the result after the next cron tick. Then
+[#330](https://github.com/seandavi/bioc-infrastructure/issues/330) deletes the fallback.
 
 Publishing over HTTP is not here yet. `publish()` in `src/store.ts` takes a per-package lock,
 re-checks the version rule against the current row, and supersedes it, all in one transaction.

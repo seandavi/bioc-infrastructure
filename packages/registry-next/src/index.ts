@@ -488,6 +488,11 @@ const Status = z.object({
   origin_bioconductor: z.array(z.object({
     bioc_version: z.string(), repo: z.string(), publications: z.number(),
   })).openapi({ description: "current publications copied from bioconductor.org (origin bioconductor), per version and repository; none listed is zero" }),
+  pointers: z.array(z.object({
+    bioc_version: z.string(), repo: z.string(),
+    pending: z.number().nullable().openapi({ description: "package-file pointer changes the last rewrite left undone; null when not rewritten since pointers existed" }),
+    synced_at: TS.nullable(),
+  })).openapi({ description: "every version and repository that has published, with its pointer backfill state" }),
 }).openapi("Status");
 
 app.openapi(createRoute({

@@ -6,7 +6,7 @@ date: 2026-12-15
 The `bioc-site` Worker answers requests from R2 keys that other jobs write: the site build, the
 mirror sync, the checks pages, the download statistics. Those keys are the interface between
 builders and the Worker ([ADR 0019](https://seandavi.github.io/bioc-infrastructure/adr/0019-workers-builders-and-content-deploy-on-their-own.html)).
-This page writes both sides down, for both buckets. A change to any key here changes the
+This page writes both sides down, for each bucket. A change to any key here changes the
 producer, the Worker and this page in the same pull request, in the order
 expand, migrate, contract (ADR 0019).
 
@@ -76,6 +76,59 @@ read-only archive location; until that copy exists, dev reads those releases in 
 mirror's keys. Moving them is a key change like any other: the Worker learns the new location
 first, then the copy runs, then the Worker drops the old one.
 
+## Package-file pointers in `bioc-registry` {#package-file-pointers}
+
+registry-next ([`packages/registry-next`](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next))
+owns the `bioc-registry` bucket. It stores every artifact's bytes once, at `cas/{sha256}`, and
+writes, for each package file it serves, a **pointer** that maps the file's public path to its
+bytes. A reader can serve a repository's files with no index to parse and no database.
+
+| Key | Written by | What a reader does with it |
+|---|---|---|
+| `pkg/{bioc_version}/{repo}/{path}` | registry-next, when it rewrites the repository (`materialize`) | The pointer of the file served at `/packages/{bioc_version}/{repo}/{path}`. An empty object; its custom metadata says which bytes to serve and how (below). |
+| `cas/{sha256}` | registry-next, when an artifact enters the store | The bytes. Never changes once written; `etag` is its md5. |
+| `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the pointers | Served as stored. Rewritten in place, so never immutable. |
+| `packages/versions.json` | registry-next, when `config.yaml` changes | `{release, devel, versions}`: which numbered version `release` and `devel` stand for. |
+
+`{bioc_version}` is always a number (`3.24`); `release` and `devel` are resolved through
+`packages/versions.json`. `{repo}` is `bioc`, `data/annotation`, `data/experiment`, `workflows`
+or `books`. `{path}` is one of:
+
+- `src/contrib/{package}_{version}.tar.gz`, a current source;
+- `bin/windows/contrib/{r}/{file}`, `bin/macosx/{dir}/contrib/{r}/{file}` and
+  `bin/linux/{distro}-{arch}/{r}/src/contrib/{file}`, a current binary in each directory it lands
+  in, whether its `PACKAGES` lists it or not (a Linux binary waiting for its load check,
+  [ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html));
+- `src/contrib/Archive/{package}/{package}_{version}.tar.gz`, a superseded source, only under the
+  repository the package is at home in: that of its current publication, else of its newest.
+
+Custom metadata, all strings:
+
+| Field | Value |
+|---|---|
+| `sha256` | 64 lowercase hex digits: the bytes are `cas/{sha256}` |
+| `size` | the file's length in bytes, decimal, so a reader answers `Range` without reading `cas/` first |
+| `origin` | the publication's origin: `r-universe`, or `bioconductor` for a copy from bioconductor.org |
+| `immutable` | `"true"` when the bytes at this numbered-version path never change; `"false"` for a copy from bioconductor.org, which a build of the same version replaces under the same name. A `release`/`devel` path is never immutable: it moves on a roll. |
+
+A pointer whose `sha256` or `size` is not well formed is no file. Fields may be added; none will
+be renamed.
+
+The rules a reader may rely on:
+
+- A rewrite writes a repository's pointers before its index files, so an index never names a file
+  without a pointer, and deletes the pointers of files it no longer serves.
+- A pointer changes only when its file does (a new build, or a seed replaced); the bytes it names
+  never do.
+- **Until the backfill is done**, a file can still lack a pointer: registry-next writes at most a
+  budget of pointers per call, and its own serving resolves a file without one from `index.json`.
+  `/status`'s `pointers` shows what is pending, per version and repository; when all are 0,
+  [#330](https://github.com/seandavi/bioc-infrastructure/issues/330) removes that fallback and a
+  missing pointer means 404.
+
+`packages/registry-next/src/pointer-contract.json` is the fixture: the pointers registry-next
+writes for a small repository, which its tests check it writes. A reader's tests read a copy.
+
 ## Checked by
 
 - `packages/edge/worker/test.ts`: the key mapping for both configurations, and that the
@@ -83,3 +136,5 @@ first, then the copy runs, then the Worker drops the old one.
   configuration existed.
 - `packages/checks/check-base.sh`, run by `publish.sh`: no link in a `/checks/` build escapes
   `/checks/`.
+- `packages/registry-next/src/filestore.test.ts`: registry-next writes exactly the pointers of
+  `src/pointer-contract.json`.

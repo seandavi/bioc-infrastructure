@@ -92,7 +92,9 @@ test("POST /admin/refresh, /admin/poll, /admin/observe and GET /admin/status dri
   assert.deepEqual(await body(await call("/admin/observe?universe=bioc-release")),
     { status: "unchanged", digest: d1, written: [] });
   assert.equal((await call("/admin/materialize?bioc_version=3.24&repo=nope")).status, 400);
-  assert.deepEqual(await body(await call("/admin/materialize?bioc_version=3.24&repo=bioc")), { written: [] });
+  assert.equal((await call("/admin/materialize?bioc_version=3.24&repo=bioc&pointers=5001")).status, 400);
+  // observe wrote the source's pointer with the index files.
+  assert.deepEqual(await body(await call("/admin/materialize?bioc_version=3.24&repo=bioc")), { written: [], pointers_pending: 0 });
 
   const st = await body(await call("/admin/status", "GET"));
   assert.deepEqual(st.publications, [{ bioc_version: "3.24", repo: "bioc", origin: "r-universe", current: 1 }]);
