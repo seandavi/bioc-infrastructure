@@ -316,7 +316,7 @@ app.openapi(createRoute({
   const all = await repoRows(sql, v.bioc_version);
   // The renderer builds records key by key, so its type is looser than the schema; the
   // metadata tests hold it to the same shape.
-  const doc = packagesJson(repo ? all.filter((r) => r.repo === repo) : all, all) as Record<string, z.infer<typeof PackageRecord>>;
+  const doc = packagesJson(repo ? all.filter((r) => r.repo === repo) : all, v.r_minor ?? null, all) as Record<string, z.infer<typeof PackageRecord>>;
   return c.json(doc, 200);
 });
 

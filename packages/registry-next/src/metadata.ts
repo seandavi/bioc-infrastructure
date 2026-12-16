@@ -27,9 +27,10 @@ const byName = (a: string, b: string) => {
   return x < y ? -1 : x > y ? 1 : a < b ? -1 : a > b ? 1 : 0;
 };
 
-// rows: the repository's, rendered. graph: the rows its reverse dependencies are read from, every
-// repository of the version (the published file's dependsOnMe crosses repositories).
-export function packagesJson(rows: RepoRow[], graph: RepoRow[] = rows): Record<string, PackageRecord> {
+// rows: the repository's, rendered. r_minor: the version's R line, which the binary paths name.
+// graph: the rows its reverse dependencies are read from, every repository of the version (the
+// published file's dependsOnMe crosses repositories).
+export function packagesJson(rows: RepoRow[], r_minor: string | null, graph: RepoRow[] = rows): Record<string, PackageRecord> {
   // As in VIEWS: a row with no DESCRIPTION would claim the package has no dependencies.
   const sorted = rows.filter(described).sort((a, b) => byName(a.package, b.package));
   // A Map, so a dependency named like an Object.prototype member is just a name.
@@ -48,7 +49,7 @@ export function packagesJson(rows: RepoRow[], graph: RepoRow[] = rows): Record<s
     for (const k of LISTS) if (list(d[k]).length) rec[k] = list(d[k]);
     for (const k of SCALARS) if (d[k] && fold(d[k])) rec[k] = fold(d[k]);
     if (r.git_branch) rec.git_branch = r.git_branch;
-    for (const [k, v] of Object.entries(repoPaths(r))) if (v) rec[k] = v;
+    for (const [k, v] of Object.entries(repoPaths(r, r_minor))) if (v) rec[k] = v;
 
     const doc = (f: string) => `vignettes/${r.package}/inst/doc/${f}`;
     // Titles pair with files by position, so they are all or nothing: the published file lists

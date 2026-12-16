@@ -166,24 +166,26 @@ const VIEWS_META = [
 // serves (matchSel), so a record never points at a file PACKAGES leaves out. Two mac builds
 // share a filename and differ only by arch; an arch-less binary is arch-independent and stands
 // in for both. VIEWS names the arm64 path `mac.binary.ver`; packages.json by its directory, as
-// it does the Intel one.
-export function repoPaths(r: RepoRow, macArmKey?: string): Record<string, string | undefined> {
-  const served = r.binaries.filter((b) => b.r_minor && b.filename);
-  const pick = (os: string, arch: string) => served.find((b) => matchSel(b, { os, arch }));
+// it does the Intel one. A package has binaries for several R lines (r-universe builds oldrel,
+// release and devel); the paths name the version's own line (bioc_versions.r_minor), and none
+// when the version has no R line or the package no binary for it.
+export function repoPaths(r: RepoRow, r_minor: string | null, macArmKey?: string): Record<string, string | undefined> {
+  const pick = (os: string, arch: string) =>
+    r_minor ? r.binaries.find((b) => b.filename && matchSel(b, { os, arch, r: r_minor })) : undefined;
   const win = pick("win", "x86_64"), macArm = pick("mac", "arm64"), macX86 = pick("mac", "x86_64");
-  const armDir = macArm && macArmDir(rMinor(macArm.r_minor));
+  const armDir = r_minor && macArmDir(r_minor);
   return {
     "source.ver": `src/contrib/${r.source.filename}`,
-    "win.binary.ver": win ? `bin/windows/contrib/${rMinor(win.r_minor)}/${win.filename}` : undefined,
+    "win.binary.ver": win ? `bin/windows/contrib/${r_minor}/${win.filename}` : undefined,
     [macArmKey ?? `mac.binary.${armDir}.ver`]: macArm
-      ? `bin/macosx/${armDir}/contrib/${rMinor(macArm.r_minor)}/${macArm.filename}`
+      ? `bin/macosx/${armDir}/contrib/${r_minor}/${macArm.filename}`
       : undefined,
     [`mac.binary.${MAC_X86_DIR}.ver`]: macX86
-      ? `bin/macosx/${MAC_X86_DIR}/contrib/${rMinor(macX86.r_minor)}/${macX86.filename}` : undefined,
+      ? `bin/macosx/${MAC_X86_DIR}/contrib/${r_minor}/${macX86.filename}` : undefined,
   };
 }
 
-export function viewsDcf(rows: RepoRow[]): string {
+export function viewsDcf(rows: RepoRow[], r_minor: string | null): string {
   const sorted = rows.filter(described).sort((a, b) => cmp(a.package, b.package));
   // A Map, so a dependency named like an Object.prototype member (constructor) is just a name.
   const rev = new Map(sorted.map((r) => [r.package, { dependsOnMe: [] as string[], importsMe: [] as string[], suggestsMe: [] as string[] }]));
@@ -211,7 +213,7 @@ export function viewsDcf(rows: RepoRow[]): string {
       git_branch: r.git_branch,
       git_last_commit: r.git_commit,
       git_last_commit_date: r.git_commit_at?.slice(0, 10),
-      ...repoPaths(r, "mac.binary.ver"),
+      ...repoPaths(r, r_minor, "mac.binary.ver"),
       vignettes: vigFiles.length ? vigFiles.join(", ") : undefined,
       vignetteTitles: vigTitles.length ? vigTitles.join(", ") : undefined,
       dependsOnMe: rev.get(r.package)!.dependsOnMe.join(", ") || undefined,

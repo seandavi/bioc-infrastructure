@@ -72,7 +72,7 @@ export async function materialize(bucket: R2Bucket, sql: Sql, bioc_version: stri
         "application/octet-stream", written),
     ]);
   }));
-  await put(bucket, `${base}VIEWS`, viewsDcf(rows), TEXT, written);
+  await put(bucket, `${base}VIEWS`, viewsDcf(rows, (await biocVersion(sql, bioc_version))?.r_minor ?? null), TEXT, written);
   await put(bucket, `${base}checks.json`, JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);
   return written.sort();
 }

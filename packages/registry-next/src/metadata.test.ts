@@ -23,6 +23,8 @@ const ROWS: RepoRow[] = [
     files: { top: ["DESCRIPTION", "NEWS.md", "LICENSE"], other: [], instDoc: ["intro.html", "intro.R", "usersguide.pdf"] },
     meta: { vignettes: [{ filename: "usersguide.pdf", title: "limma User's Guide" }, { filename: "intro.html", title: "A brief intro" }, { title: "no file" }] },
     binaries: [
+      // An older R line's build, listed first: the paths name the version's own line (#300).
+      { os: "win", r_minor: "4.5", arch: "x86_64", distro: "", filename: "limma_3.99.0.zip", sha256: "e".repeat(64), md5: null, size_bytes: 1 },
       { os: "win", r_minor: "4.6", arch: "x86_64", distro: "", filename: "limma_4.0.0.zip", sha256: "b".repeat(64), md5: null, size_bytes: 1 },
       { os: "mac", r_minor: "4.6", arch: "arm64", distro: "", filename: "limma_4.0.0.tgz", sha256: "c".repeat(64), md5: null, size_bytes: 1 },
       { os: "mac", r_minor: "4.6", arch: "x86_64", distro: "", filename: "limma_4.0.0.tgz", sha256: "d".repeat(64), md5: null, size_bytes: 1 },
@@ -42,7 +44,7 @@ const ROWS: RepoRow[] = [
 ];
 
 test("packagesJson: keyed by package, arrays split, scalars folded, has* booleans, paths, reverse deps", () => {
-  const out = packagesJson(ROWS);
+  const out = packagesJson(ROWS, "4.6");
   assert.deepEqual(Object.keys(out), ["Biobase", "edgeR", "limma", "NADfinder", "Rcpp"], "sorted ignoring case; 'bare' left out");
   const l = out.limma;
   assert.deepEqual(l.Depends, ["R (>= 3.6.0)"]);
@@ -78,7 +80,7 @@ test("packagesJson: keyed by package, arrays split, scalars folded, has* boolean
 test("packagesJson: every value is a string, a non-empty array of strings or a boolean, never null", () => {
   const ARRAYS = new Set(["Depends", "Imports", "Suggests", "Enhances", "LinkingTo", "biocViews", "vignettes",
     "vignetteTitles", "Rfiles", "dependsOnMe", "importsMe", "suggestsMe", "linksToMe"]);
-  for (const [name, rec] of Object.entries(packagesJson(ROWS))) {
+  for (const [name, rec] of Object.entries(packagesJson(ROWS, "4.6"))) {
     assert.equal(rec.Package, name);
     for (const [k, v] of Object.entries(rec)) {
       if (ARRAYS.has(k)) assert.ok(Array.isArray(v) && v.length && v.every((x) => typeof x === "string"), `${name}.${k}`);
@@ -86,15 +88,15 @@ test("packagesJson: every value is a string, a non-empty array of strings or a b
       else assert.ok(typeof v === "string" && v !== "", `${name}.${k}`);
     }
   }
-  assert.deepEqual(packagesJson([]), {});
+  assert.deepEqual(packagesJson([], "4.6"), {});
 });
 
 test("packagesJson: reverse dependencies come from the graph, the records from the repository's rows", () => {
   const anno = [row("org.Hs.eg.db", "3.22.0", { description: { Package: "org.Hs.eg.db", Version: "3.22.0",
     Title: "O", License: "Artistic-2.0", Depends: "R (>= 2.7.0), limma", Suggests: "edgeR" } })];
-  const out = packagesJson(ROWS, [...ROWS, ...anno]);
+  const out = packagesJson(ROWS, "4.6", [...ROWS, ...anno]);
   assert.equal("org.Hs.eg.db" in out, false, "another repository's package is not rendered");
   assert.deepEqual(out.limma.dependsOnMe, ["edgeR", "org.Hs.eg.db"]);
   assert.deepEqual(out.edgeR.suggestsMe, ["limma", "org.Hs.eg.db"]);
-  assert.equal("dependsOnMe" in packagesJson(anno, [...ROWS, ...anno])["org.Hs.eg.db"], false);
+  assert.equal("dependsOnMe" in packagesJson(anno, "4.6", [...ROWS, ...anno])["org.Hs.eg.db"], false);
 });

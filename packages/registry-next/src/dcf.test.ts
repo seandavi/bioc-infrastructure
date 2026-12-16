@@ -153,7 +153,7 @@ test("VIEWS: metadata, provenance, platform paths, reverse deps", () => {
   };
   const leaf = row({ package: "leaf", version: "2.0.0",
     description: { Depends: "R (>= 4.4), S4Vectors", Suggests: "legacyPkg", License: "MIT" } });
-  const stanzas = viewsDcf([leaf, UNDESCRIBED, s4]).trim().split("\n\n");
+  const stanzas = viewsDcf([leaf, UNDESCRIBED, s4], "4.7").trim().split("\n\n");
   assert.equal(stanzas.length, 2);
   const s = stanzas.find((x) => x.startsWith("Package: S4Vectors"))!;
   assert.match(s, /Title: Foundation of vector-like containers/);
@@ -178,35 +178,51 @@ test("VIEWS: metadata, provenance, platform paths, reverse deps", () => {
 test("VIEWS mac paths: arm64 tracks the R version, Intel gets its own field", () => {
   const arm = bin({ os: "mac", r_minor: "4.6", arch: "arm64", filename: "X_1.0.0.tgz" });
   const x86 = bin({ os: "mac", r_minor: "4.6", arch: "x86_64", filename: "X_1.0.0.tgz" });
-  const both = viewsDcf([row({ binaries: [arm, x86] })]);
+  const both = viewsDcf([row({ binaries: [arm, x86] })], "4.6");
   assert.match(both, /^mac\.binary\.ver: bin\/macosx\/sonoma-arm64\/contrib\/4\.6\/X_1\.0\.0\.tgz$/m);
   assert.match(both, /^mac\.binary\.big-sur-x86_64\.ver: bin\/macosx\/big-sur-x86_64\/contrib\/4\.6\/X_1\.0\.0\.tgz$/m);
-  const intelOnly = viewsDcf([row({ binaries: [x86] })]);
+  const intelOnly = viewsDcf([row({ binaries: [x86] })], "4.6");
   assert.doesNotMatch(intelOnly, /^mac\.binary\.ver:/m);
-  const old = viewsDcf([row({ binaries: [{ ...arm, r_minor: "4.5" }] })]);
+  const old = viewsDcf([row({ binaries: [{ ...arm, r_minor: "4.5" }] })], "4.5");
   assert.match(old, /^mac\.binary\.ver: bin\/macosx\/big-sur-arm64\/contrib\/4\.5\/X_1\.0\.0\.tgz$/m);
+});
+
+test("VIEWS paths name the version's own R line, and none when it has no binary for it (#300)", () => {
+  const r = row({ binaries: [
+    bin({ os: "win", r_minor: "4.5", arch: "x86_64", filename: "X_1.0.0.zip" }),
+    bin({ os: "win", r_minor: "4.6", arch: "x86_64", filename: "X_1.0.0.zip" }),
+    bin({ os: "mac", r_minor: "4.5", arch: "arm64", filename: "X_1.0.0.tgz" }),
+    bin({ os: "mac", r_minor: "4.6", arch: "arm64", filename: "X_1.0.0.tgz" }),
+    bin({ os: "mac", r_minor: "4.5", arch: "x86_64", filename: "X_1.0.0.tgz" }),
+  ] });
+  const v = viewsDcf([r], "4.6");
+  assert.match(v, /^win\.binary\.ver: bin\/windows\/contrib\/4\.6\/X_1\.0\.0\.zip$/m);
+  assert.match(v, /^mac\.binary\.ver: bin\/macosx\/sonoma-arm64\/contrib\/4\.6\/X_1\.0\.0\.tgz$/m);
+  assert.doesNotMatch(v, /big-sur-x86_64/, "the Intel binary is R 4.5's only");
+  assert.doesNotMatch(viewsDcf([r], "4.7"), /binary/, "no binary for the version's line");
+  assert.doesNotMatch(viewsDcf([r], null), /binary/, "a version with no R line names none");
 });
 
 test("VIEWS points only at files PACKAGES serves: arch-less Intel mac, no arm64 Windows, no R-less binary", () => {
   const noarch = bin({ os: "mac", r_minor: "4.6", filename: "X_1.0.0.tgz" });
-  const v = viewsDcf([row({ binaries: [noarch, bin({ os: "win", r_minor: "", filename: "X_1.0.0.zip" })] })]);
+  const v = viewsDcf([row({ binaries: [noarch, bin({ os: "win", r_minor: "", filename: "X_1.0.0.zip" })] })], "4.6");
   assert.match(v, /^mac\.binary\.big-sur-x86_64\.ver: bin\/macosx\/big-sur-x86_64\/contrib\/4\.6\/X_1\.0\.0\.tgz$/m);
   assert.doesNotMatch(v, /win\.binary\.ver/, "a binary with no R minor is in no PACKAGES");
-  const armOnly = viewsDcf([row({ binaries: [bin({ os: "win", r_minor: "4.6", arch: "aarch64", filename: "X_1.0.0.zip" })] })]);
+  const armOnly = viewsDcf([row({ binaries: [bin({ os: "win", r_minor: "4.6", arch: "aarch64", filename: "X_1.0.0.zip" })] })], "4.6");
   assert.doesNotMatch(armOnly, /win\.binary\.ver/);
 });
 
 test("Package and Version alone are not a DESCRIPTION, and a whitespace-only value is left out", () => {
   const bare = row({ package: "bare", description: { Package: "bare", Version: "1.0.0", License: " " } });
   assert.equal(packagesDcf([bare], { os: "src" }), "");
-  assert.equal(viewsDcf([bare]), "");
+  assert.equal(viewsDcf([bare], "4.6"), "");
   const blank = row({ description: { License: "MIT", Imports: "  ", Title: "\n" } });
   assert.deepEqual(Object.keys(packagesRecords([blank], { os: "src" })[0]), ["Package", "Version", "License", "File"]);
-  assert.doesNotMatch(viewsDcf([blank]), /Imports|Title/);
+  assert.doesNotMatch(viewsDcf([blank], "4.6"), /Imports|Title/);
 });
 
 test("VIEWS: a dependency named like an Object.prototype member is just a name", () => {
-  const v = viewsDcf([row({ package: "a", description: { Depends: "constructor", Imports: "toString", License: "MIT" } })]);
+  const v = viewsDcf([row({ package: "a", description: { Depends: "constructor", Imports: "toString", License: "MIT" } })], "4.6");
   assert.match(v, /^Depends: constructor$/m);
 });
 

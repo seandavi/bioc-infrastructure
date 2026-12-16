@@ -261,7 +261,7 @@ left out, as `VIEWS` leaves it out. `/openapi.json` has the schema (`PackageReco
 | `Package`, `Version`, `git_branch` | the publication |
 | `Depends`, `Imports`, `Suggests`, `Enhances`, `LinkingTo`, `biocViews` | arrays: the DESCRIPTION field split on commas, each entry as written (`R (>= 4.1.0)`) |
 | `Title`, `Description`, `License`, `Author`, `Maintainer`, `URL`, `BugReports`, `SystemRequirements`, `PackageStatus`, `Video`, `Config/Bioconductor/UnsupportedPlatforms` | the DESCRIPTION field, line breaks folded to one space, as `read.dcf()` folds them |
-| `source.ver`, `win.binary.ver`, `mac.binary.{dir}.ver` | the paths `PACKAGES` serves |
+| `source.ver`, `win.binary.ver`, `mac.binary.{dir}.ver` | the paths `PACKAGES` serves, for the binaries built for the version's own R line (`bioc_versions.r_minor`: 3.24 is R 4.6), so 3.24's arm64 one is under `sonoma-arm64`; absent when there is none for that line. `VIEWS` names the same paths. |
 | `vignettes`, `vignetteTitles` | the builder's vignette list as `vignettes/{package}/inst/doc/{file}`, in its order; a vignette with no title is kept, and `vignetteTitles` is then omitted, as the live file has it (NADfinder) |
 | `Rfiles` | the tarball's `inst/doc/*.R`, same prefix |
 | `hasREADME`, `hasNEWS`, `hasINSTALL`, `hasLICENSE` | booleans from the tarball's file inventory; omitted when it has none |
