@@ -1,5 +1,6 @@
 // node --test worker/test.ts
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import {
   candidates,
@@ -45,6 +46,7 @@ import {
   withNoindex,
   ROBOTS_DISALLOW_ALL,
 } from "./src/keys.ts";
+import { byteRange, registryTarget, serveRegistry, type RegistryTarget } from "./src/registry.ts";
 import redirects from "./src/redirects.json" with { type: "json" };
 import linuxBinaries from "./src/linux-binaries.json" with { type: "json" };
 
@@ -993,6 +995,7 @@ test("production config: the pointer, mirror fallback and indexing it always had
   assert.equal(prod.mirrorFallback, true);
   assert.equal(prod.noindex, false);
   assert.equal(prod.checks, false);
+  assert.equal(prod.registry, false); // the registry's bucket is not bound in production
   assert.throws(() => siteConfig("prdo"), /unknown SITE_ENV/);
   assert.throws(() => siteConfig("constructor"), /unknown SITE_ENV/);
 });
@@ -1040,7 +1043,8 @@ test("dev config: follows site/dev, routes every path to the build, no mirror fa
     "site/abc123/packages/3.23/bioc/html/limma.html",
   ]);
   // Repository files of a live release are neither build pages nor archived:
-  // nothing serves them in dev yet (only Linux binaries proxy to the registry).
+  // the registry serves them (registry.ts), ahead of these keys.
+  assert.equal(dev.registry, true);
   assert.deepEqual(requestKeys("/packages/3.23/bioc/src/contrib/PACKAGES", LINKS, dev.routes, "abc123", dev).mirror, []);
   // No pointer yet: nothing at all.
   assert.deepEqual(requestKeys("/help/faq", LINKS, dev.routes, null, dev).keys, []);
@@ -1102,4 +1106,149 @@ test("dev is not indexed: X-Robots-Tag on any response, robots.txt disallows all
   // A cached response's headers are immutable; withNoindex must not touch them.
   assert.equal(res.headers.get("x-robots-tag"), null);
   assert.equal(ROBOTS_DISALLOW_ALL, "User-agent: *\nDisallow: /\n");
+});
+
+// The registry's repositories in dev (registry.ts, filestore.ts), against the
+// pointer contract fixture: a copy of registry-next's, which check-seams.sh
+// keeps identical, so these are the objects that registry writes.
+const CONTRACT = JSON.parse(readFileSync(new URL("./pointer-contract.json", import.meta.url), "utf8")) as {
+  objects: Record<string, { size: number; customMetadata: Record<string, string> }>;
+};
+const VS = { release: "3.24", devel: "3.25", versions: { "3.22": {}, "3.24": {}, "3.25": {} } };
+
+/** Just enough of R2 for registry.ts: head, get with a range or If-None-Match. */
+function fakeBucket(objects: Map<string, { body: Uint8Array; customMetadata?: Record<string, string>; contentType?: string }>) {
+  const etag = (k: string) => `e-${k.length}-${objects.get(k)!.body.length}`;
+  const meta = (k: string) => {
+    const o = objects.get(k)!;
+    return {
+      key: k, size: o.body.length, etag: etag(k), httpEtag: `"${etag(k)}"`,
+      customMetadata: o.customMetadata, httpMetadata: o.contentType ? { contentType: o.contentType } : {},
+    };
+  };
+  const gets: string[] = [];
+  const bucket = {
+    async head(k: string) { return objects.has(k) ? meta(k) : null; },
+    async get(k: string, opts?: { range?: { offset: number; length: number }; onlyIf?: Headers }) {
+      gets.push(k);
+      if (!objects.has(k)) return null;
+      const inm = opts?.onlyIf?.get("if-none-match");
+      if (inm && inm.replace(/"/g, "") === etag(k)) return meta(k);
+      const r = opts?.range, b = objects.get(k)!.body;
+      const bytes = r ? b.slice(r.offset, r.offset + r.length) : b;
+      return { ...meta(k), body: new Blob([bytes]).stream() };
+    },
+  };
+  return { bucket: bucket as unknown as R2Bucket, gets };
+}
+
+function contractBucket() {
+  const objects = new Map<string, { body: Uint8Array; customMetadata?: Record<string, string>; contentType?: string }>();
+  for (const [key, o] of Object.entries(CONTRACT.objects)) {
+    objects.set(key, { body: new Uint8Array(o.size), customMetadata: o.customMetadata });
+    // Bytes of the stated size, distinct per object.
+    const m = o.customMetadata;
+    objects.set(`cas/${m.sha256}`, { body: new TextEncoder().encode(m.sha256.slice(0, Number(m.size)).padEnd(Number(m.size), "x")) });
+  }
+  objects.set("packages/3.24/bioc/src/contrib/PACKAGES", { body: new TextEncoder().encode("Package: limma\n"), contentType: "text/plain; charset=utf-8" });
+  objects.set("packages/3.24/bioc/VIEWS", { body: new TextEncoder().encode("Package: limma\n"), contentType: "text/plain; charset=utf-8" });
+  return fakeBucket(objects);
+}
+
+const target = (path: string) => registryTarget(path, VS) as RegistryTarget;
+const fetchReg = async (bucket: R2Bucket, path: string, headers: Record<string, string> = {}, method = "GET") => {
+  const out = await serveRegistry(new Request(`https://dev.example${path}`, { method, headers }), bucket, target(path));
+  return out && { ...out, text: out.res.body ? await out.res.text() : "" };
+};
+
+test("registryTarget: repository paths of the registry's versions after the archive", () => {
+  assert.deepEqual(registryTarget("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", VS),
+    { path: "3.24/bioc/src/contrib/limma_3.61.0.tar.gz", alias: false, index: false });
+  assert.deepEqual(registryTarget("/packages/release/data/experiment/src/contrib/PACKAGES.gz", VS),
+    { path: "3.24/data/experiment/src/contrib/PACKAGES.gz", alias: true, index: true });
+  assert.deepEqual(registryTarget("/packages/devel/bioc/VIEWS", VS), { path: "3.25/bioc/VIEWS", alias: true, index: true });
+  assert.equal(registryTarget("/packages/3.25/books/bin/linux/resolute-x86_64/4.7/src/contrib/x_1.tar.gz", VS)?.path,
+    "3.25/books/bin/linux/resolute-x86_64/4.7/src/contrib/x_1.tar.gz");
+  for (const p of [
+    "/packages/3.22/bioc/src/contrib/PACKAGES",     // the frozen archive's
+    "/packages/3.23/bioc/src/contrib/PACKAGES",     // not a version the registry lists
+    "/packages/3.24/bioc/html/limma.html",          // a site page
+    "/packages/3.24/bioc/src/contrib/",             // a directory
+    "/packages/3.24/bioc/src/contrib/../VIEWS",
+    "/packages/3.24/other/src/contrib/PACKAGES",
+    "/packages/3.24/bioc/index.json",               // the registry's own files stay its own
+    "/packages/constructor/bioc/VIEWS",
+  ]) assert.equal(registryTarget(p, VS), null, p);
+  assert.equal(registryTarget("/packages/devel/bioc/VIEWS", { ...VS, devel: null }), null);
+});
+
+test("byteRange: one well-formed byte range, else the whole file", () => {
+  assert.deepEqual(byteRange("bytes=2-5", 16), { offset: 2, length: 4 });
+  assert.deepEqual(byteRange("bytes=10-", 16), { offset: 10, length: 6 });
+  assert.deepEqual(byteRange("bytes=-3", 16), { offset: 13, length: 3 });
+  assert.deepEqual(byteRange("bytes=-100", 16), { offset: 0, length: 16 });
+  assert.deepEqual(byteRange("bytes=14-99", 16), { offset: 14, length: 2 });
+  for (const h of ["bytes=16-", "bytes=99-100", "bytes=-0"]) assert.equal(byteRange(h, 16), "unsatisfiable", h);
+  for (const h of [null, "bytes=0-1, 4-5", "items=0-1", "bytes=5-2", "bytes=x-", "bytes="]) assert.equal(byteRange(h, 16), null, String(h));
+});
+
+test("pointer contract: every pointer registry-next writes is served from cas/, with its cache rule", async () => {
+  const { bucket } = contractBucket();
+  assert.ok(Object.keys(CONTRACT.objects).length >= 8);
+  for (const [key, o] of Object.entries(CONTRACT.objects)) {
+    assert.ok(key.startsWith("pkg/"), key);
+    const path = `/packages/${key.slice("pkg/".length)}`;
+    const m = o.customMetadata;
+    const r = (await fetchReg(bucket, path))!;
+    assert.equal(r.res.status, 200, path);
+    assert.equal(r.text.length, Number(m.size), path);
+    assert.equal(r.res.headers.get("etag"), `"${m.sha256}"`, path);
+    assert.equal(r.res.headers.get("cache-control"),
+      m.immutable === "true" ? "public, max-age=31536000, immutable" : "public, max-age=300", path);
+    assert.equal(r.immutable, m.immutable === "true", path);
+  }
+  // A seed (origin bioconductor) is the fixture's one mutable file.
+  assert.equal((await fetchReg(bucket, "/packages/3.24/bioc/src/contrib/seeded_1.0.tar.gz"))!.immutable, false);
+  // release/devel paths move on a roll: never immutable.
+  const rel = (await fetchReg(bucket, "/packages/release/bioc/src/contrib/limma_3.61.0.tar.gz"))!;
+  assert.equal(rel.res.status, 200);
+  assert.equal(rel.immutable, false);
+  assert.equal(rel.res.headers.get("cache-control"), "public, max-age=300");
+  // No pointer: no file.
+  assert.equal(await fetchReg(bucket, "/packages/3.24/bioc/src/contrib/limma_3.60.0.tar.gz"), null);
+  assert.equal(await fetchReg(bucket, "/packages/3.24/data/annotation/src/contrib/limma_3.61.0.tar.gz"), null);
+});
+
+test("registry files: Range, 304 and HEAD without reading the bytes, index files as stored", async () => {
+  const { bucket, gets } = contractBucket();
+  const path = "/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz";
+  const m = CONTRACT.objects["pkg/3.24/bioc/src/contrib/limma_3.61.0.tar.gz"].customMetadata;
+  const whole = (await fetchReg(bucket, path))!.text;
+  const part = (await fetchReg(bucket, path, { range: "bytes=2-5" }))!;
+  assert.equal(part.res.status, 206);
+  assert.equal(part.text, whole.slice(2, 6));
+  assert.equal(part.res.headers.get("content-range"), `bytes 2-5/${m.size}`);
+  assert.equal(part.res.headers.get("content-length"), "4");
+  const bad = (await fetchReg(bucket, path, { range: `bytes=${m.size}-` }))!;
+  assert.equal(bad.res.status, 416);
+  assert.equal(bad.res.headers.get("content-range"), `bytes */${m.size}`);
+
+  gets.length = 0;
+  const nm = (await fetchReg(bucket, path, { "if-none-match": `W/"${m.sha256}"` }))!;
+  assert.equal(nm.res.status, 304);
+  const head = (await fetchReg(bucket, path, {}, "HEAD"))!;
+  assert.equal(head.res.status, 200);
+  assert.equal(head.res.headers.get("content-length"), m.size);
+  assert.deepEqual(gets, [], "the pointer answers both");
+
+  const idx = (await fetchReg(bucket, "/packages/release/bioc/src/contrib/PACKAGES"))!;
+  assert.equal(idx.res.status, 200);
+  assert.equal(idx.text, "Package: limma\n");
+  assert.equal(idx.res.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(idx.res.headers.get("cache-control"), "public, max-age=300");
+  assert.equal(idx.immutable, false);
+  const idx304 = (await fetchReg(bucket, "/packages/3.24/bioc/src/contrib/PACKAGES", { "if-none-match": idx.res.headers.get("etag")! }))!;
+  assert.equal(idx304.res.status, 304);
+  assert.equal((await fetchReg(bucket, "/packages/3.24/bioc/VIEWS"))!.res.status, 200);
+  assert.equal(await fetchReg(bucket, "/packages/3.24/bioc/bin/windows/contrib/4.6/PACKAGES"), null);
 });

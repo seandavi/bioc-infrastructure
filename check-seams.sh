@@ -17,4 +17,9 @@ for a in $pkgs; do
     fi
   done
 done
+# The package-file pointer contract (bucket-keys.qmd): the edge Worker's tests
+# read a copy of registry-next's fixture, which must not drift from it.
+if ! cmp -s packages/registry-next/src/pointer-contract.json packages/edge/worker/pointer-contract.json; then
+  echo "packages/edge/worker/pointer-contract.json differs from packages/registry-next/src/pointer-contract.json"; bad=1
+fi
 exit $bad

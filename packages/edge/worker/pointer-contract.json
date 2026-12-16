@@ -1,0 +1,77 @@
+{
+  "description": "Package-file pointers in the bioc-registry bucket, as registry-next writes them for 3.24/bioc: limma 3.61.0 with Windows, macOS (arch-less) and Linux binaries and one archived source, and a seed (origin bioconductor). Each pointer is an empty object whose custom metadata names cas/{sha256}. The contract: https://seandavi.github.io/bioc-infrastructure/bucket-keys.html#package-file-pointers. registry-next asserts it writes exactly these objects; the edge Worker vendors a copy, which check-seams.sh compares, and asserts it serves them.",
+  "objects": {
+    "pkg/3.24/bioc/src/contrib/limma_3.61.0.tar.gz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "a5683c0f2ac6d3196f04931ec0fa34208948e13ecf3298b26efc1971001c4c54",
+        "size": "12",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    },
+    "pkg/3.24/bioc/bin/windows/contrib/4.6/limma_3.61.0.zip": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "05a4b3d008b3f244e29ae3cdd18a797f4d093aeaf2b254aedfbf881ec31ab919",
+        "size": "16",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    },
+    "pkg/3.24/bioc/bin/macosx/sonoma-arm64/contrib/4.6/limma_3.61.0.tgz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "5c503532f4f0a86333d0b092f52f8bb3dd28b6710ef1b13938837e574c903968",
+        "size": "16",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    },
+    "pkg/3.24/bioc/bin/macosx/big-sur-x86_64/contrib/4.6/limma_3.61.0.tgz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "5c503532f4f0a86333d0b092f52f8bb3dd28b6710ef1b13938837e574c903968",
+        "size": "16",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    },
+    "pkg/3.24/bioc/bin/linux/noble-aarch64/4.6/src/contrib/limma_3.61.0_R_aarch64.tar.gz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "754eafcddeb5cdebbb6034ef170a33706810ef7d0dced7e66c51880ded87099c",
+        "size": "29",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    },
+    "pkg/3.24/bioc/bin/linux/noble-x86_64/4.6/src/contrib/limma_3.61.0_R_x86_64.tar.gz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "21d0782a0f8d8141046b04920c1137fb8882ccddf8ed24ceb11574c1299a96ef",
+        "size": "28",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    },
+    "pkg/3.24/bioc/src/contrib/seeded_1.0.tar.gz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "47442b70d582f9bb3372465a3e9cfefb2b31a39f21400a9c020327d4f2d4cf64",
+        "size": "13",
+        "origin": "bioconductor",
+        "immutable": "false"
+      }
+    },
+    "pkg/3.24/bioc/src/contrib/Archive/limma/limma_3.60.0.tar.gz": {
+      "size": 0,
+      "customMetadata": {
+        "sha256": "ccac13bdefb80faab3f6923dd8b458b1fe8714a901f48027b41d979afbe4b34a",
+        "size": "19",
+        "origin": "r-universe",
+        "immutable": "true"
+      }
+    }
+  }
+}

@@ -44,6 +44,7 @@ import {
   type Routes,
   type SiteConfig,
 } from "./keys.ts";
+import { REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent } from "cloudflare:workers";
@@ -73,6 +74,8 @@ interface Env {
   RELEASE_ROLL?: Workflow<ReleaseRollParams>;
   /** Where the release-roll alert posts. Unset = log only. */
   NOTIFY_URL?: string;
+  /** registry-next's bucket, read only (dev: SiteConfig.registry). */
+  REGISTRY?: R2Bucket;
 }
 
 /** The binding a key is read from: see inSiteBucket. Production has only BUCKET. */
@@ -102,12 +105,17 @@ function bucketFor(env: Env, key: string): R2Bucket {
  * would 404 every /packages/release/ URL on the site. Only back off from
  * retrying every request if we have something to serve meanwhile.
  */
-function bucketCache<T>(key: string, parse: (o: R2ObjectBody) => Promise<T>, ttl = 300_000) {
+function bucketCache<T>(
+  key: string,
+  parse: (o: R2ObjectBody) => Promise<T>,
+  ttl = 300_000,
+  bucket: (env: Env) => R2Bucket = (env) => bucketFor(env, key),
+) {
   let cache: { at: number; v: T | null } | null = null;
   return async (env: Env): Promise<T | null> => {
     if (cache && Date.now() - cache.at < ttl) return cache.v;
     try {
-      const obj = await bucketFor(env, key).get(key);
+      const obj = await bucket(env).get(key);
       cache = { at: Date.now(), v: obj ? await parse(obj) : null };
     } catch {
       if (cache) cache = { at: Date.now(), v: cache.v };
@@ -124,6 +132,8 @@ const routesTable = bucketCache(ROUTES_KEY, (o) => o.json<Routes>(), 60_000);
 /** The route table: `_routes.json`, or the config's default when the bucket has none. */
 const routesFor = async (env: Env): Promise<Routes | null> =>
   (await routesTable(env)) ?? siteConfig(env.SITE_ENV).routes;
+// Which versions the registry publishes, and which are release and devel.
+const registryVersions = bucketCache(REGISTRY_VERSIONS_KEY, (o) => o.json<RegistryVersions>(), 60_000, (env) => env.REGISTRY!);
 
 // One reader per pointer key; a deployment only ever uses its own.
 const pointers = new Map<string, (env: Env) => Promise<string | null>>();
@@ -227,6 +237,12 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // the redirect table, which still sends 3.25's container-binaries/ to
   // GCS, and of the mirror, which holds none.
   const linux = linuxBinaryPath(path, linuxBinaries);
+  // Dev: the registry's repositories from its bucket, Linux binaries and
+  // their container aliases included, ahead of the proxy.
+  if (cfg.registry && env.REGISTRY) {
+    const res = await registryFile(req, env, ctx, url, linux ?? path, t0);
+    if (res) return res;
+  }
   if (linux) return linuxBinary(req, env, ctx, linux, t0);
 
   // The checks pages (packages/checks publishes them under checks/). Rewritten
@@ -451,6 +467,38 @@ async function linuxBinary(req: Request, env: Env, ctx: ExecutionContext, path: 
   });
   log(env, ctx, req, res.status, "PROXY", res, t0);
   return res;
+}
+
+/**
+ * A registry repository path (registry.ts), or null to fall through. A
+ * numbered version's immutable package file goes in the edge cache under its
+ * path; index files and release/devel paths change in place and never do.
+ */
+async function registryFile(req: Request, env: Env, ctx: ExecutionContext, url: URL, path: string, t0: number): Promise<Response | null> {
+  const vs = await registryVersions(env);
+  const t = vs && registryTarget(path, vs);
+  if (!t) return null;
+  const ranged = req.headers.has("range");
+  const cache = caches.default;
+  const ck = cacheUrl(url.origin, `registry/${t.path}`);
+  if (!t.index && !t.alias && !ranged) {
+    const hit = await cache.match(ck);
+    if (hit) {
+      const status = notModified(req, hit) ? 304 : hit.status;
+      log(env, ctx, req, status, "HIT", hit, t0);
+      return status === 304 || req.method === "HEAD" ? new Response(null, { status, headers: hit.headers }) : hit;
+    }
+  }
+  const out = await serveRegistry(req, env.REGISTRY!, t);
+  if (!out) {
+    log(env, ctx, req, 404, "MISS", null, t0);
+    return notFound(env);
+  }
+  if (out.immutable && out.res.status === 200 && req.method === "GET" && !ranged) {
+    ctx.waitUntil(cache.put(ck, out.res.clone()));
+  }
+  log(env, ctx, req, out.res.status, ranged ? "RANGE" : "MISS", out.res, t0, out.size);
+  return out.res;
 }
 
 // ponytail: 302 like the origin's observed answer, not a 301 -- browsers keep 301s forever.

@@ -90,7 +90,11 @@
       "r2_buckets": [
         { "binding": "SITE", "bucket_name": "bioc-web" },
         // Read only by this Worker's code: it never writes (no RELEASE_ROLL here).
-        { "binding": "ARCHIVE", "bucket_name": "bioc-site" }
+        { "binding": "ARCHIVE", "bucket_name": "bioc-site" },
+        // registry-next's bucket, read only by this Worker's code: the
+        // repositories' index files and package files by pointer
+        // (src/registry.ts, src/filestore.ts).
+        { "binding": "REGISTRY", "bucket_name": "bioc-registry" }
       ],
       "analytics_engine_datasets": [{ "binding": "LOGS", "dataset": "bioc_site_dev_requests_v1" }],
       "vars": { "SITE_ENV": "dev", "NOT_FOUND_KEY": "help/404/index.html" }

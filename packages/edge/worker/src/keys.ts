@@ -740,16 +740,19 @@ export interface SiteConfig {
   noindex: boolean;
   /** Serve `/checks/...` from the `checks/` keys (checksKeys). */
   checks: boolean;
+  /** Serve the registry's repository files from its bucket (registry.ts), the REGISTRY binding. */
+  registry: boolean;
 }
 
 const SITE_CONFIGS: Record<string, SiteConfig> = {
-  prod: { pointerKey: LATEST_KEY, routes: null, mirrorFallback: true, noindex: false, checks: false },
+  prod: { pointerKey: LATEST_KEY, routes: null, mirrorFallback: true, noindex: false, checks: false, registry: false },
   dev: {
     pointerKey: DEV_KEY,
     routes: { build: "latest", prefixes: ["/"] },
     mirrorFallback: false,
     noindex: true,
     checks: true,
+    registry: true,
   },
 };
 
