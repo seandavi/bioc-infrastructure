@@ -5,6 +5,9 @@
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
 import { fixedLength } from "./ingest.ts";
+import { branchVersion } from "./observe.ts";
+import { biocVersions } from "./store.ts";
+import type { BiocVersion } from "./store.ts";
 
 // GitHub allows 5,000 requests an hour per token, and the current registry spends ~2,400 of
 // them on the same token until it is turned off. A log costs one api.github.com call and a check
@@ -18,11 +21,11 @@ const MANIFEST_SCAN = 8_000_000;
 
 const ghHeaders = (token: string) => ({ "user-agent": "bioc-registry-next", authorization: `Bearer ${token}` });
 
-// True when saved, false when the job is gone upstream. Throws when the walk should
-// stop and retry later.
+// The log's text when saved (its head, for one streamed to R2), null when the job is gone
+// upstream. Throws when the walk should stop and retry later.
 export async function captureLog(
   bucket: R2Bucket, universe: string, job: string, token: string, f: typeof fetch,
-): Promise<boolean> {
+): Promise<string | null> {
   const gh = await f(
     `https://api.github.com/repos/r-universe/${universe}/actions/jobs/${job}/logs`,
     { headers: ghHeaders(token) }
@@ -31,7 +34,7 @@ export async function captureLog(
   // rather than wedging on a dead job. Anything else must stop the walk. Treating it
   // as terminal is how an expired token (401 on every job) walked the mark through
   // two months of logs, saving none (#69).
-  if (gh.status === 404 || gh.status === 410) return false;
+  if (gh.status === 404 || gh.status === 410) return null;
   if (!gh.ok) throw new Error(`HTTP ${gh.status}`);
   const key = `logs/${universe}/${job}.txt`;
   // A missing length is a retry, not "small": read as text, a lengthless 226MB log would take the
@@ -63,8 +66,21 @@ export async function captureLog(
     await bucket.put(`builds/${universe}/${job}.json`, JSON.stringify(manifest), {
       httpMetadata: { contentType: "application/json" },
     });
-  return true;
+  return log;
 }
+
+// The commit and branch a build job's own log says it built (#316). r-universe's workflow
+// inputs name the commit (`ref:`) and the universe's UPSTREAMBRANCH variable the branch, empty
+// when the universe builds the default one: devel, for the bioc universe. An r-universe record
+// names no branch for a failed build, so this is the only evidence of its Bioconductor version.
+// Null where the log does not say.
+export function logBuild(log: string, universe: string): { ref: string | null; branch: string | null } {
+  const ref = /^\S+\s+ref: ([0-9a-f]{40})\s*$/m.exec(log)?.[1] ?? null;
+  const up = /\bUPSTREAMBRANCH"?: "?([\w.-]*)/.exec(log)?.[1];
+  return { ref, branch: up || (up === "" && universe === "bioc" ? "devel" : null) };
+}
+// Where the workflow inputs are: the first lines of the log.
+const LOG_HEAD = 64 * 1024;
 
 // ---------- check-log capture ----------
 // captureLog stores the GHA *job* log: the runner's own output — docker pulls,
@@ -278,7 +294,8 @@ export const SUBREQUEST_MARGIN = 500;
 // A drain's budget when none is given: the default 50 logs (6 each) and 50 checks (~15 each) fit.
 export const DRAIN_SUBREQUESTS = 1_500;
 // The most a log can spend (R2 head, the API and its redirect, the put, the manifest's get and
-// put), claimed before starting it so it never stops between writing the log and its manifest. A
+// put; one already in the bucket, its head and, a failed build's, a get of its first lines),
+// claimed before starting it so it never stops between writing the log and its manifest. A
 // check writes only at the end, so one stopped part way leaves nothing behind.
 const LOG_SUBREQUESTS = 6;
 
@@ -315,7 +332,10 @@ export function metered(bucket: R2Bucket, f: typeof fetch, cap = Infinity) {
 export const captureKey = (kind: "log" | "check", universe: string, job: string) =>
   kind === "log" ? `logs/${universe}/${job}.txt` : `checks/${universe}/${job}.json`;
 
-type Claimed = { builder: string; universe: string; job: string; kind: "log" | "check"; artifact: string | null };
+type Claimed = {
+  builder: string; universe: string; job: string; kind: "log" | "check"; artifact: string | null;
+  failure: boolean;   // the job is a failed build's, whose Bioconductor version its log decides
+};
 type Counts = { done: number; gone: number; present: number };
 export type DrainResult =
   | { status: "skipped"; reason: string }
@@ -337,7 +357,9 @@ async function claim(sql: Sql, lease: string, kind: "log" | "check", n: number):
       where status = 'pending' and builder = 'r-universe' and kind = ${kind} and next_attempt_at <= now()
       order by expires_at nulls last, next_attempt_at limit ${n} for update skip locked) c
     where (q.builder, q.universe, q.job, q.kind) = (c.builder, c.universe, c.job, c.kind)
-    returning q.builder, q.universe, q.job::text as job, q.kind, q.artifact, q.expires_at`;
+    returning q.builder, q.universe, q.job::text as job, q.kind, q.artifact, q.expires_at,
+      exists (select 1 from job_runs r where (r.builder, r.universe, r.job) = (q.builder, q.universe, q.job)
+        and r.failure) as failure`;
   const due = (r: { expires_at?: Date | null }) => (r.expires_at ? +r.expires_at : Infinity);
   return [...rows].sort((a, b) => due(a) - due(b)) as unknown as Claimed[];
 }
@@ -363,6 +385,7 @@ export async function drain(
     ...await claim(sql, lease, "check", opts.checks ?? CHECKS_PER_TICK),
   ];
   const n = { done: 0, gone: 0, present: 0 };
+  let versions: BiocVersion[] | undefined;
   // What this drain still holds, back to due now.
   const release = async () => (await sql`update capture_queue set lease = null, next_attempt_at = now()
     where lease = ${lease} and status = 'pending'`).count;
@@ -372,9 +395,21 @@ export async function drain(
     if (c.kind === "log" && m.left() < LOG_SUBREQUESTS)
       return { status: "out_of_subrequests", ...n, released: await release() };
     try {
-      const saved = await m.bucket.head(captureKey(c.kind, c.universe, c.job)) ? "present"
-        : c.kind === "log" ? await captureLog(m.bucket, c.universe, c.job, token, m.fetch) && "done"
+      const key = captureKey(c.kind, c.universe, c.job);
+      let log: string | null = null;
+      const saved = await m.bucket.head(key) ? "present"
+        : c.kind === "log" ? (log = await captureLog(m.bucket, c.universe, c.job, token, m.fetch)) !== null && "done"
         : c.artifact !== null && await captureCheck(m.bucket, c.universe, c.job, c.artifact, token, m.fetch) && "done";
+      // A failed build's Bioconductor version, from its own log: the branch the log names, only
+      // when the log's commit is the failure's. Otherwise unknown (null).
+      if (saved && c.kind === "log" && c.failure) {
+        log ??= (await (await m.bucket.get(key, { range: { offset: 0, length: LOG_HEAD } }))?.text()) ?? "";
+        const { ref, branch } = logBuild(log, c.universe);
+        versions ??= await biocVersions(sql);
+        const v = branchVersion(branch ?? undefined, versions) ?? null;
+        await sql`update job_runs set bioc_version = case when commit = ${ref} then ${v}::text end
+          where builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and failure`;
+      }
       await sql`update capture_queue set status = ${saved ? "done" : "gone"}, done_at = now(), last_error = null,
         lease = null where ${mine}`;
       n[saved || "gone"]++;

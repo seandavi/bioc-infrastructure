@@ -21,6 +21,7 @@ import type { BinaryIn, BiocVersion, CurrentPub, DecisionRow, JobRow, JobRun } f
 
 // The fields of an r-universe /api/packages record this reads.
 export type ObsRecord = {
+  _type?: string;   // "failure": no source was ever built, and _jobs are the failed build's
   Package?: string; Version?: string; _sha256?: string; _status?: string; _filesize?: number;
   License?: string; NeedsCompilation?: string; Priority?: string; OS_type?: string;
   _dependencies?: { package: string; version?: string; role: string }[];
@@ -230,24 +231,27 @@ export async function storeBinaries(
 
 // Every job an observation shows, once each: the last build's jobs of each record, and a newer
 // commit's failed build, which r-universe reports only in _failure (its tarball, build time and
-// expiry are not the record's).
+// expiry are not the record's). A failure-only record's _jobs are that failed build's, and a job
+// in both _jobs and _failure is the failure (#316). A failed build's Bioconductor version is
+// unknown here: the record's RemoteRef is the retained older source's, if any, and the failure
+// names no branch. capture.ts sets it from the job's own log.
 export function jobRuns(records: ObsRecord[], versions: BiocVersion[]): JobRun[] {
   const runs = new Map<number, JobRun>();
   const add = (r: ObsRecord, j: ObsJob, failure: boolean) => {
-    if (!Number.isSafeInteger(j.job) || runs.has(j.job!)) return;
+    if (!Number.isSafeInteger(j.job) || (runs.has(j.job!) && (!failure || runs.get(j.job!)!.failure))) return;
     runs.set(j.job!, {
       job: j.job!, package: r.Package ?? null,
       version: (failure ? r._failure?.version : r.Version) ?? null,
       src_sha256: failure ? null : r._sha256 ?? null,
       config: j.config ?? null, r: j.r ?? null, check: j.check ?? null,
       time_s: Number.isFinite(j.time) ? Math.round(j.time!) : null, artifact: j.artifact || null,
-      bioc_version: branchVersion(r.RemoteRef, versions) ?? null,
+      bioc_version: failure ? null : branchVersion(r.RemoteRef, versions) ?? null,
       commit: (failure ? r._failure?.commit?.id : r.RemoteSha) ?? null, failure,
       built_at: failure ? null : isoOrNull(r._created), expires_at: failure ? null : isoOrNull(r._expires),
     });
   };
   for (const r of records) {
-    for (const j of r._jobs ?? []) add(r, j, false);
+    for (const j of r._jobs ?? []) add(r, j, r._type === "failure");
     if (r._failure?.job) add(r, r._failure.job, true);
   }
   return [...runs.values()];

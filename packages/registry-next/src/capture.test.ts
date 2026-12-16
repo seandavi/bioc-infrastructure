@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, metered, parseZipCentral } from "./capture.ts";
+import { buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -97,6 +97,30 @@ test("buildManifest recovers the image and resolved dependency versions", () => 
   assert.deepEqual(h.deps, { utf8: "1.2.6" });
 });
 
+// The head of a failed build's log, as r-universe's workflow prints its inputs (#316: BAGS's job
+// 140433444047). The variables are printed as JSON, then again in each step's env.
+const SHA = "4f226cbef5b9629f4ed5a8b90dbeb9db8fae3158";
+const failedLog = (branch: string, ref = SHA) => [
+  "2026-11-27T09:55:13.2877026Z ##[group] Inputs",
+  "2026-11-27T09:55:13.2878104Z   universe: bioc-release",
+  "2026-11-27T09:55:13.2879270Z   repository: https://github.com/bioc/BAGS",
+  `2026-11-27T09:55:13.2880641Z   ref: ${ref}`,
+  "2026-11-27T09:55:13.2885514Z   variables: {",
+  `  "UPSTREAMBRANCH": "${branch}",`,
+  '  "PKGTYPE": "",',
+  "}",
+  `2026-11-27T09:56:59.5432265Z   UPSTREAMBRANCH: ${branch}`,
+  '2026-11-27T09:57:48.7187814Z ##[command]/usr/bin/docker run -e "UPSTREAMBRANCH" -e "PKGTYPE" ghcr.io/r-universe-org/build-source',
+  `2026-11-27T09:57:48.9806243Z CommitRef: ${ref}`,
+].join("\n");
+
+test("logBuild: the commit and branch a job's own log names; empty is devel only in the bioc universe", () => {
+  assert.deepEqual(logBuild(failedLog("RELEASE_3_24"), "bioc-release"), { ref: SHA, branch: "RELEASE_3_24" });
+  assert.deepEqual(logBuild(failedLog(""), "bioc"), { ref: SHA, branch: "devel" });
+  assert.deepEqual(logBuild(failedLog(""), "bioc-release"), { ref: SHA, branch: null });
+  assert.deepEqual(logBuild(JOB_LOG, "bioc"), { ref: null, branch: null }, "a log without the inputs says nothing");
+});
+
 // ---------- a stand-in for GitHub ----------
 
 const API = "https://api.github.com/repos/r-universe";
@@ -181,7 +205,7 @@ test("metered: every fetch, redirect hop and R2 call is counted, and the cap is 
 test("captureLog: a log over the text ceiling is streamed to R2, and its manifest read from the head", async () => {
   const { bucket, objects } = testBucket();
   const big = (async () => new Response(JOB_LOG, { headers: { "content-length": "17000000" } })) as unknown as typeof fetch;
-  assert.equal(await captureLog(bucket, "bioc", "5", "t", big), true);
+  assert.equal(await captureLog(bucket, "bioc", "5", "t", big), JOB_LOG, "the head it read");
   assert.equal(new TextDecoder().decode(objects.get("logs/bioc/5.txt")!.bytes), JOB_LOG);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(objects.get("builds/bioc/5.json")!.bytes)), buildManifest(JOB_LOG));
 });
@@ -228,6 +252,27 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
     { status: "drained", done: 0, gone: 0, present: 0 }, "nothing pending");
   await db.sql`delete from capture_queue`;
+});
+
+test("drain: a failed build's log, as captured, sets its version when the log's commit is the failure's", async () => {
+  const { bucket } = testBucket();
+  const failed = (job: number, commit: string) => db.sql`insert into job_runs
+    (universe, job, package, version, config, "check", commit, failure, first_obs_ts, last_obs_ts)
+    values ('bioc-release', ${job}, 'BAGS', '2.54.0', 'source', 'ERROR', ${commit}, true, now(), now())`;
+  await failed(60, SHA);
+  await failed(61, "c".repeat(40));
+  await db.sql`insert into job_runs (universe, job, package, bioc_version, first_obs_ts, last_obs_ts)
+    values ('bioc-release', 62, 'BAGS', '3.23', now(), now())`;
+  for (const j of [60, 61, 62]) {
+    await enqueue(j, "log", { universe: "bioc-release" });
+    gh[`${API}/bioc-release/actions/jobs/${j}/logs`] = failedLog("RELEASE_3_24");
+  }
+  assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
+    { status: "drained", done: 3, gone: 0, present: 0 });
+  assert.deepEqual((await db.sql`select job::int, bioc_version from job_runs where job in (60, 61, 62) order by job`)
+    .map((r) => [r.job, r.bioc_version]), [[60, "3.24"], [61, null], [62, "3.23"]], "another commit: unknown; a build: untouched");
+  await db.sql`delete from capture_queue`;
+  await db.sql`delete from job_runs`;
 });
 
 test("drain: soonest expiry first; a failure stops it, backs that row off and releases the rest", async () => {

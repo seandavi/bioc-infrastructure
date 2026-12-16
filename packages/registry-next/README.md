@@ -60,7 +60,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /` | A landing page: what the registry is, links to the API reference, status and source, and an install example. |
 | `GET /docs` | The API reference: `/openapi.json` rendered by Scalar in the browser. |
 | `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
-| `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version. |
+| `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
@@ -165,15 +165,19 @@ renamed.
 `checks.json` is the repository's build and check view, for the check pages
 ([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)):
 `{bioc_version, repo, branch, gating_r, packages}`. `packages` is keyed by name and holds every
-package the repository publishes, has gated or has jobs for (one whose source build failed, so it
-has no tarball and is never gated, included). A package is in one repository's file: its current
-publication's, else its latest gate decision's, else its jobs'. Each entry has `repo`,
+package the repository publishes, has gated, has jobs for or has a failed build of (one whose
+source build failed, so it has no tarball and is never gated, included). A package is in one
+repository's file: its current publication's, else its latest gate decision's, else its jobs',
+else, for a failed build alone, the repository its universe's jobs are classified under, else
+`bioc`. Each entry has `repo`,
 `published` (`{version, origin, published_at}` or null), `gate` (the latest decision,
 `{version, propagate, archs, reasons, decided_at}`, or null), `jobs` (the newest observation's
 verdict per config for this version: `config`, `version`, `r`, `check`, `time_s`, `job`, `commit`,
 and `gating`, true when the config verdicts a gate family on `gating_r`) and `failure` (a newer
-commit's failed build while r-universe still shows it, `{version, commit, job, config}`, or
-null). It is written with the other files, so it follows each processed observation. Fields may
+commit's failed build while r-universe still shows it, `{version, commit, job, config, check}`,
+or null; its log and check output are at `/logs/{job}` and `/checks/{job}`). A failed build is
+in a version's file only once its own log has named that version's branch
+([Build record and capture](#build-record-and-capture)). It is written with the other files, so it follows each processed observation. Fields may
 be added; none will be renamed.
 
 `GET`/`HEAD /packages/{version}/{repo}/…` serves them, `version` being a number or
@@ -355,7 +359,24 @@ Seeding from bioconductor.org was removed (#233). The publications it made (`ori
 with the package, version, source sha256, config, R version, verdict, time, artifact id,
 Bioconductor version, commit, `_created` as `built_at` and `_expires` as `expires_at`. A newer
 commit's failed build, which r-universe shows only in `_failure`, is a row with `failure` true and
-its own version and commit. A row is inserted on first sight; afterwards only `last_obs_ts` moves.
+its own version and commit, and so are the jobs of a record that never built a source
+(`_type: "failure"`), whose `_jobs` repeat `_failure.job`. A row is inserted on first sight;
+afterwards only `last_obs_ts` moves, except that a job first recorded as a build becomes the
+failure it was (its log is then captured again, from the bucket).
+
+A failed build's `bioc_version` is not read from its record: the record's `RemoteRef` is the
+retained older source's, if there is one (Cepo's 3.24 failure beside its 3.23 source), and
+`_failure` names no branch ([#316](https://github.com/seandavi/bioc-infrastructure/issues/316)).
+It is null until its log is captured; the drain then reads the workflow inputs at the head of the
+log, the commit (`ref:`) and the universe's `UPSTREAMBRANCH`, and sets the version of that branch
+only when the commit is the failure's. An empty `UPSTREAMBRANCH` is devel in the `bioc` universe
+(the version it builds then, as a `HEAD` source's is) and unknown in `bioc-release`. A version the
+log does not establish stays null: the job is still at `/api/v1/jobs/{job}`, under no version.
+`GET /api/v1/packages/…` sees a version set this way at once; `checks.json`, written with each
+processed observation, at the next one.
+Migration `0013` repaired the rows recorded before this: it forgets every failed build's version,
+requeues the log of each one captured, and has each universe's newest observation recorded and
+planned again (which publishes nothing that is already published).
 `jobs` stays the newest observation's verdict per package and config.
 
 Each new job queues a `log` capture, and a `check` capture when it has an artifact, in the same
@@ -479,7 +500,10 @@ npm run typecheck
 ## Operations
 
 Deploys are manual, by the maintainer (`npx wrangler deploy`). The schema is applied by the
-Worker itself: `curl -X POST -H "x-maint-key: …" https://<worker>/admin/migrate`.
+Worker itself: `curl -X POST -H "x-maint-key: …" https://<worker>/admin/migrate`. Wait about 30
+seconds after `wrangler deploy` before calling it: during the rollover a request can reach the
+previous version, which does not know the new migration and reports nothing applied (2026-12-16,
+with `0012`).
 
 | Resource | Name |
 |---|---|

@@ -9,7 +9,9 @@ import { DB_SOCKETS, connect } from "./db.ts";
 import { COPIES, branchVersion, classify, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
 import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
-import { biocVersions, biocViewsVocab, knownExternal, setBiocVersions } from "./store.ts";
+import { biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, setBiocVersions } from "./store.ts";
+import { drain } from "./capture.ts";
+import { MIGRATIONS } from "./migrations.ts";
 import type { BiocVersion, CurrentPub } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -407,8 +409,38 @@ test("jobRuns: each job once, a newer commit's failed build too, bad dates as no
       time_s: null, artifact: null, bioc_version: "3.24", commit: "c".repeat(40), failure: false,
       built_at: "2026-11-20T01:02:03.000Z", expires_at: "2027-02-28T00:00:00.000Z" },
     { job: 13, package: "a", version: "1.1", src_sha256: null, config: "source", r: null, check: "FAILURE",
-      time_s: null, artifact: "903", bioc_version: "3.24", commit: "d".repeat(40), failure: true,
+      time_s: null, artifact: "903", bioc_version: null, commit: "d".repeat(40), failure: true,
       built_at: null, expires_at: null },
+  ]);
+});
+
+// #316's fixtures, as bioc-release reported them on 2026-12-16 with the poller's fields. BAGS
+// never built a source: a failure-only record whose one job is also its _failure.job. Cepo still
+// shows its 3.23 source (RemoteRef RELEASE_3_23) beside a 3.24 commit's failed build.
+const BAGS_JOB = { job: 140433444047, time: 190, config: "source", r: "4.6.2", check: "ERROR", artifact: "15188645038" };
+const BAGS_COMMIT = "4f226cbef5b9629f4ed5a8b90dbeb9db8fae3158";
+const BAGS: ObsRecord = {
+  _type: "failure", Package: "BAGS", _created: "2026-11-27T09:58:29.617Z", _jobs: [BAGS_JOB],
+  _failure: { version: "2.54.0", commit: { id: BAGS_COMMIT }, job: BAGS_JOB },
+};
+const CEPO_JOB = { job: 140930043565, time: 275, config: "source", r: "4.6.2", check: "ERROR", artifact: "15256723116" };
+const CEPO_COMMIT = "d486dd97a92891e4d98375447f97def3ef7e94a0";
+const CEPO: ObsRecord = {
+  Package: "Cepo", Version: "1.18.0", _sha256: "c51939e59c7fe0b7cd86f9366da0049a2081027e5e7717a436a4f345dbf3ea58",
+  _status: "failure", RemoteRef: "RELEASE_3_23", RemoteSha: "e536185e38d71dbf135c3fa835fdf80aa1c2fdbc",
+  _created: "2026-10-31T11:40:12.000Z", _expires: "2027-02-08T13:06:27.000Z", _bioc: [{ repository: "bioc" }],
+  _jobs: [{ job: 124526529512, time: 316, config: "source", r: "4.6.1", check: "ERROR", artifact: "13041650723" }],
+  _failure: { version: "1.20.0", commit: { id: CEPO_COMMIT }, job: CEPO_JOB },
+};
+
+test("jobRuns (#316): a failure-only record's job is the failure, and no failed build takes the older source's branch", () => {
+  const runs = jobRuns([BAGS, CEPO], VERSIONS);
+  // A source record's job that is also its _failure.job is the failure too.
+  assert.equal(jobRuns([{ ...CEPO, _jobs: [CEPO_JOB] }], VERSIONS)[0].failure, true);
+  assert.deepEqual(runs.map((x) => [x.job, x.package, x.failure, x.version, x.commit, x.check, x.bioc_version]), [
+    [140433444047, "BAGS", true, "2.54.0", BAGS_COMMIT, "ERROR", null],
+    [124526529512, "Cepo", false, "1.18.0", "e536185e38d71dbf135c3fa835fdf80aa1c2fdbc", "ERROR", "3.23"],
+    [140930043565, "Cepo", true, "1.20.0", CEPO_COMMIT, "ERROR", null],
   ]);
 });
 
@@ -516,4 +548,77 @@ test("refresh: versions, then known names and the biocViews vocabulary per versi
   assert.match(String(again.known["3.24"]), /failed/);
   assert.equal((await knownExternal(sql, "3.24"))!.size, 6);
   assert.deepEqual((await biocVersions(sql)).filter((v) => v.universe).map((v) => v.bioc_version), ["3.24", "3.25"]);
+});
+
+// A failed build's job log, as r-universe's workflow writes its inputs (shape of BAGS's and Cepo's).
+const failedLog = (pkg: string, ref: string, branch: string) => [
+  "2026-11-27T09:55:13.2877026Z ##[group] Inputs",
+  "2026-11-27T09:55:13.2878104Z   universe: bioc-release",
+  `2026-11-27T09:55:13.2879270Z   repository: https://github.com/bioc/${pkg}`,
+  `2026-11-27T09:55:13.2880641Z   ref: ${ref}`,
+  "2026-11-27T09:55:13.2885514Z   variables: {",
+  `  "UPSTREAMBRANCH": "${branch}",`,
+  "}",
+  `2026-11-27T09:56:59.5432265Z   UPSTREAMBRANCH: ${branch}`,
+  "2026-11-27T09:58:29.1000000Z ERROR: package build failed",
+].join("\n");
+
+test("#316 repair: BAGS and Cepo, as stored before the fix, end up under 3.24 from their own logs; nothing published", async () => {
+  // An unresolvable one: its log names another commit, so its version stays unknown.
+  const UNRES_JOB = { job: 140000000001, config: "source", r: "4.6.2", check: "ERROR", artifact: "1" };
+  const UNRES: ObsRecord = { _type: "failure", Package: "Unres", _jobs: [UNRES_JOB],
+    _failure: { version: "1.0.0", commit: { id: "a".repeat(40) }, job: UNRES_JOB } };
+  const fx = await source("bioc-release", "Fx", "1.0");
+  await observed("bioc-release", [fx, BAGS, CEPO, UNRES]);
+  assert.equal((await observe(env, sql, "bioc-release", { fetch: noNetwork })).status, "processed");
+  assert.ok((await current("3.24")).includes("bioc/Fx@1.0"));
+  // The rows as the code before #316 left them: BAGS's job recorded as a build, Cepo's failure
+  // under its retained source's 3.23. Their logs were captured.
+  await db.sql`update job_runs set failure = false, version = null, commit = null, bioc_version = null
+    where job = ${BAGS_JOB.job}`;
+  await db.sql`update job_runs set bioc_version = '3.23' where job = ${CEPO_JOB.job}`;
+  await db.sql`update capture_queue set status = 'done', done_at = now()
+    where job in (${BAGS_JOB.job}, ${CEPO_JOB.job}, ${UNRES_JOB.job})`;
+  await store.bucket.put(`logs/bioc-release/${BAGS_JOB.job}.txt`, failedLog("BAGS", BAGS_COMMIT, "RELEASE_3_24"));
+  await store.bucket.put(`logs/bioc-release/${CEPO_JOB.job}.txt`, failedLog("Cepo", CEPO_COMMIT, "RELEASE_3_24"));
+  await store.bucket.put(`logs/bioc-release/${UNRES_JOB.job}.txt`, failedLog("Unres", "b".repeat(40), "RELEASE_3_24"));
+  assert.equal(await packageDoc(sql, "3.24", "BAGS"), null, "the bug: no 3.24 lookup");
+  const revision = async () => (await db.sql`select revision::int from version_revisions where bioc_version = '3.24'`)[0].revision;
+  const pubs = async () => (await db.sql`select count(*)::int as n from publications`)[0].n;
+  const [rev0, pubs0] = [await revision(), await pubs()];
+
+  // The repair: migration 0013, then the cron's observe and capture.
+  await db.sql.unsafe(MIGRATIONS.find((m) => m.id === "0013_failed_build_versions")!.sql);
+  const again = await observe(env, sql, "bioc-release", { fetch: noNetwork });
+  assert.deepEqual([again.status, again.published, again.topped_up], ["processed", [], 0]);
+  assert.deepEqual([await revision(), await pubs()], [rev0, pubs0], "re-processing publishes nothing and takes no revision");
+  const calls: string[] = [];
+  const github = (async (u: string) => { calls.push(u); return new Response("", { status: 404 }); }) as typeof fetch;
+  await drain({ BUCKET: store.bucket, GITHUB_TOKEN: "t" }, sql, { fetch: github, logs: 200, checks: 0 });
+  for (const j of [BAGS_JOB.job, CEPO_JOB.job, UNRES_JOB.job])
+    assert.ok(!calls.some((u) => u.includes(String(j))), `job ${j}'s log was read from the bucket, not GitHub`);
+
+  // Discoverable by release and package: job, verdict, commit, and the captured output by job id.
+  const bags = await packageDoc(sql, "3.24", "BAGS");
+  assert.deepEqual([bags!.repo, bags!.current, bags!.history], ["bioc", null, []], "no publication inferred");
+  assert.deepEqual(bags!.checks!.failure,
+    { version: "2.54.0", commit: BAGS_COMMIT, job: BAGS_JOB.job, config: "source", check: "ERROR" });
+  const cepo = await packageDoc(sql, "3.24", "Cepo");
+  assert.deepEqual([cepo!.current, cepo!.history], [null, []]);
+  assert.deepEqual(cepo!.checks!.failure,
+    { version: "1.20.0", commit: CEPO_COMMIT, job: CEPO_JOB.job, config: "source", check: "ERROR" });
+  const job = async (j: number) => (await jobDoc(sql, j)) as unknown as
+    { bioc_version: string | null; branch: string | null; failure: boolean; captured: { log: string | null } };
+  for (const j of [BAGS_JOB.job, CEPO_JOB.job]) {
+    const doc = await job(j);
+    assert.deepEqual([doc.bioc_version, doc.branch, doc.failure, doc.captured.log], ["3.24", "RELEASE_3_24", true, "done"]);
+  }
+  // Cepo's retained source build stays 3.23's, and 3.23 holds no failure of Cepo's.
+  assert.equal((await job(124526529512)).bioc_version, "3.23");
+  assert.equal((await db.sql`select 1 from job_runs where failure and bioc_version = '3.23'`).length, 0);
+  // Unresolved: explicitly unknown, under no version.
+  const unres = await job(UNRES_JOB.job);
+  assert.deepEqual([unres.bioc_version, unres.branch, unres.failure], [null, null, true]);
+  assert.equal(await packageDoc(sql, "3.24", "Unres"), null);
+  assert.ok(!(await current("3.24")).some((p) => /BAGS|Cepo|Unres/.test(p)));
 });

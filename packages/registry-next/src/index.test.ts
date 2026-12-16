@@ -269,7 +269,7 @@ test("checks.json: every published or gated package, its gate, its newest verdic
     ["macos-release-x86_64", "OK", 12, "abc", false],
     ["source", "OK", 10, "abc", true],
   ]);
-  assert.deepEqual(s4.failure, { version: "0.52.0", commit: "def", job: 13, config: "linux-release-x86_64" });
+  assert.deepEqual(s4.failure, { version: "0.52.0", commit: "def", job: 13, config: "linux-release-x86_64", check: "ERROR" });
   assert.equal(doc.packages.BiocSet.published, null);
   assert.deepEqual(doc.packages.BiocSet.jobs, []);
   assert.equal(JSON.stringify(doc).includes("\"universe\""), false, "readers see branches, not universes");

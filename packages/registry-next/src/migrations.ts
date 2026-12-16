@@ -301,6 +301,27 @@ create table biocviews_vocab (
 );
 `,
   },
+  {
+    id: "0013_failed_build_versions",
+    sql: `
+-- A failed build's Bioconductor version was taken from its record's RemoteRef, which is the
+-- retained older source's (Cepo's 3.24 failure was recorded as 3.23), and a failure-only
+-- record's jobs were recorded as builds, without the failure's version and commit (BAGS) (#316).
+-- Forget those versions, and capture each failed build's log again: it is in the bucket, so the
+-- drain reads it there, without GitHub, and sets the version the log itself names.
+update job_runs set bioc_version = null where failure;
+update capture_queue q set status = 'pending', next_attempt_at = now(), done_at = null, lease = null
+  from job_runs r
+  where r.failure and (q.builder, q.universe, q.job) = (r.builder, r.universe, r.job)
+    and q.kind = 'log' and q.status = 'done';
+-- Record and plan each universe's newest observation again: recordObservation now turns a job
+-- recorded as a build into the failure it was, and requeues its log the same way.
+update observations o set recorded_at = null, processed_at = null
+  from (select distinct on (universe) universe, digest from observations
+    order by universe, obs_ts desc, seen_at desc) n
+  where (o.universe, o.digest) = (n.universe, n.digest);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers
