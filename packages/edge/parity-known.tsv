@@ -7,6 +7,5 @@
 /checkResults/.*/raw-results/?$	bioc-edge#43: raw-results/ directory listings
 /container-binaries/	bioc-edge#44: 301 where master sends 302
 ^/packages/$	bioc-edge#45: master redirects /packages/ to BiocViews
-^/packages/[0-9]+\.[0-9]+/[^/]+$	bioc-edge#46: soft-404 to /about/removed-packages/ under a version segment
 #
 # By design:

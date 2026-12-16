@@ -395,17 +395,27 @@ test("bare package short URL falls back from release to devel (bioc-infrastructu
   );
   // Neither.
   assert.equal(await target("/packages/NotARealPackage99"), "/about/removed-packages/");
+  // A bare miss that looks like a file still goes there: master, measured
+  // 2026-12-16, sends /packages/NoSuchThing.html and /packages/NoSuch.pdf
+  // to removed-packages too (#141).
+  assert.equal(await target("/packages/NoSuchThing.html"), "/about/removed-packages/");
+  assert.equal(await target("/packages/NoSuch.pdf"), "/about/removed-packages/");
   // Not a short URL.
   assert.equal(await target("/packages/3.23/bioc/html/BenchHub.html"), null);
 });
 
-test("explicit-version package short URLs probe only that version", async () => {
+test("explicit-version package short URLs probe only that version; a miss is a 404 as on master (#141)", async () => {
   const target = (path: string, ...has: string[]) =>
     packageShortUrlTarget(path, LINKS, async (key) => has.includes(key));
   const devel = "packages/3.24/bioc/html/BenchHub.html";
   const release = "packages/3.23/bioc/html/BenchHub.html";
-  assert.equal(await target("/packages/release/BenchHub", devel), "/about/removed-packages/");
-  assert.equal(await target("/packages/devel/BenchHub", release), "/about/removed-packages/");
+  assert.equal(await target("/packages/release/BenchHub", devel), null);
+  assert.equal(await target("/packages/devel/BenchHub", release), null);
+  // Measured on master, 2026-12-16: each of these is a 404 there.
+  for (const path of ["/packages/release/NoSuchThing.html", "/packages/release/BiocViews.html",
+    "/packages/3.23/BiocManager", "/packages/release/limma.html", "/packages/release/NoSuch.tar.gz"]) {
+    assert.equal(await target(path, devel, release), null, path);
+  }
   assert.equal(await target("/packages/devel/BenchHub", devel, release), "/packages/devel/bioc/html/BenchHub.html");
   assert.equal(await target("/packages/3.23/BenchHub", devel, release), "/packages/3.23/bioc/html/BenchHub.html");
 });

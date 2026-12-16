@@ -266,9 +266,18 @@ export const PKG_REPOS = ["bioc", "data/annotation", "data/experiment", "workflo
  *   both   /packages/limma    302 -> /packages/release/bioc/html/limma.html
  *   both   /packages/NotARealPackage99 302 -> /about/removed-packages/
  *
- * An explicit version probes only that version. Master differs there on a
- * miss (/packages/release/BenchHub is a 404, ours is removed-packages), which
- * is left as is.
+ * An explicit version probes only that version, and a miss is a plain 404,
+ * as on master (issue #141). Measured 2026-12-16:
+ *
+ *   master /packages/release/NoSuchThing.html 404   (prod and dev 302'd it to
+ *   master /packages/3.23/BiocManager         404    removed-packages before
+ *   master /packages/release/limma.html       404    the fix)
+ *   master /packages/NoSuchThing.html         302 -> /about/removed-packages/
+ *   master /packages/NoSuch.pdf               302 -> /about/removed-packages/
+ *
+ * So the removed-packages fallback is for the bare form only, whatever the
+ * name looks like: dotted names are real packages (org.Hs.eg.db), and master
+ * sends a bare *.html miss there too.
  *
  * The version segment stays literal in the target (`release`, `devel`, or
  * numeric), exactly as master emits it; the symlink map resolves it on the
@@ -284,9 +293,9 @@ export function packageShortUrl(pathname: string): { ver: string; pkg: string } 
 
 /**
  * Where a package short URL redirects, given `exists` (an R2 HEAD in the
- * Worker). A bare /packages/<pkg> probes release across PKG_REPOS, then devel;
- * an explicit version probes only itself. No hit is removed-packages. Null
- * when the path is not a short URL.
+ * Worker). A bare /packages/<pkg> probes release across PKG_REPOS, then devel,
+ * and no hit is removed-packages. An explicit version probes only itself, and
+ * no hit is null (a 404). Null when the path is not a short URL.
  */
 export async function packageShortUrlTarget(
   pathname: string,
@@ -302,7 +311,7 @@ export async function packageShortUrlTarget(
       if (await exists(resolveLinks(target, links))) return `/${target}`;
     }
   }
-  return "/about/removed-packages/";
+  return bare ? "/about/removed-packages/" : null;
 }
 
 /**
