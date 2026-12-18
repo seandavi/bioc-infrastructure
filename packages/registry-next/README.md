@@ -56,6 +56,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
+| `src/intake.ts` | builds from allowlisted builders' GitHub Actions runs: `record.json` (build record v2) read and judged, its package files copied from the run's artifacts ([below](#builder-intake-build-record-v2)) |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
 | `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
@@ -87,6 +88,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
+| `POST /intake/hint` | A builder's "look at this run now". Body `{gh_repo, run_id}`, nothing else: the registry reads the run, its artifacts and its `record.json` from GitHub with its own token. 200 `{status: "ingested"\|"refused"\|"failed", gh_repo, run_id, run_attempt, trust, reasons, package, version, files, error?}`, idempotent (a run ingested or refused is answered from the database; a failed one is tried again); 202 `{status: "no_record"}` while the run has not written its record; 404 for a repository not on the allowlist (no call to GitHub) or no such run; 503 without `GITHUB_TOKEN`. On both hostnames. See [Builder intake](#builder-intake-build-record-v2). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
@@ -131,7 +133,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish` and `capture`.
+  `dispatch/binary-check`, `dispatch/checks-publish`, `intake` and `capture`.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
   tokens); it goes to the Worker's log, and `code` classifies it:
@@ -142,16 +144,16 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   | `rate_limited` | HTTP 429, or a message saying rate limit |
   | `timeout` | a timeout or abort |
   | `database` | a Postgres error or a failed connection to it |
-  | `no_token` | `capture` skipped: no `GITHUB_TOKEN`; a `dispatch/*` step skipped: no `GITHUB_DISPATCH_TOKEN` |
+  | `no_token` | `capture` or `intake` skipped: no `GITHUB_TOKEN`; a `dispatch/*` step skipped: no `GITHUB_DISPATCH_TOKEN` |
   | `error` | anything else |
 
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
-  skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped. The code is the first failure's. `counts` per step (empty when the step threw):
+  skipped, `intake` when a run failed to ingest (`error`) or it was skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped. The code is the first failure's. `counts` per step (empty when the step threw):
   `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
-  `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`.
+  `dispatch/checks-publish` `{dispatched}`, `intake` `{ingested, refused, failed}`, `capture` `{done, gone, present}`.
 - `capture.queue`: `capture_queue` rows by `kind` and `status`, with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
   pending row, and `margin_days` the days left until it (negative once passed); both null with
@@ -590,6 +592,37 @@ account's R2.
    gcloud secrets versions access latest --secret=cdsci-github-actions-read-token --project=cdsci-infra \
      | tr -d '\r\n' | npx wrangler secret put GITHUB_TOKEN
    ```
+
+## Builder intake (build record v2)
+
+Builds from our own builders, read from their GitHub Actions runs (#297). The seam is
+`record.json` ([build record v2](https://github.com/seandavi/bioc-infrastructure/issues/288)), which the
+builder's last job uploads as an artifact named `record`: one record per run, naming every package
+file the run built with its artifact and sha256. bioc-builder-toy writes it today.
+
+- **Trigger.** The builder's last job POSTs `{gh_repo, run_id}` to `/intake/hint`. Each cron tick the
+  `intake` step also lists each builder's 30 newest completed runs and ingests up to 5 it has not
+  (a failed one up to 5 tries), so a lost hint costs at most a few ticks.
+- **The allowlist** is `BUILDERS` in `src/intake.ts`: per GitHub repository, its workflow, the
+  branch that counts, the adapter (`record-v2`) and the trust level (`report` or `publish`). A
+  change to who may build is a pull request. The hint names no adapter or contract: what a run is
+  and how it is read is the allowlist's to say, never the sender's, and `record.json` carries
+  `schema_version`.
+- **Trust** comes from the registry's own reads ([`judge()`](src/intake.ts)). A run of another
+  workflow, or a record naming another run or attempt, is refused. The builder's trust is lowered to
+  `report` when the run is on another branch than the pinned one, or the record's `source.git_url`
+  is not `https://git.bioconductor.org/packages/{package}` (the builder takes any URL, forks
+  included). `reasons` says which. The record's own `builder.trust` is ignored.
+- **Bytes.** Every file the record names is copied from its artifact into `cas/`: the zip's
+  directory read by range, the entry streamed (inflated) into an R2 put that carries the record's
+  sha256, so R2 refuses bytes that do not match and the run is `failed`. A file already in `cas/`
+  is not fetched. The source tarball then goes through the inspector into `package_versions`.
+- **Tables.** `build_runs`, one row per run attempt with the record, status, trust and reasons;
+  `build_files`, each stored file keyed by artifact (two configs can build the same file name).
+
+Not yet: nothing is published from here, whatever the trust; the gate reading `build_runs` is
+#297's `candidates` work. The r-universe adapter, `deps`, OIDC on the hint and the logs and check
+text of these runs are also #297's.
 
 ## Workflow dispatch
 

@@ -348,6 +348,54 @@ create table workflow_dispatches (
 );
 `,
   },
+  {
+    id: "0016_build_runs",
+    sql: `
+-- Builds read from an allowlisted builder's GitHub Actions runs (intake.ts, #297): one row per
+-- run attempt, holding its record.json (build record v2, #288) and what the registry decided.
+create table build_runs (
+  gh_repo     text not null,
+  run_id      bigint not null,
+  run_attempt int not null,
+  builder     text not null,                 -- the allowlist entry's id
+  status      text not null check (status in ('ingested', 'refused', 'failed')),
+  trust       text check (trust in ('report', 'publish')),  -- the registry's, never the record's; null when refused
+  reasons     jsonb not null default '[]',   -- why trust is below the builder's, or why refused
+  error       text,                          -- a failed ingest's, retried by the sweep
+  tries       int not null default 1,
+  head_branch text,
+  package     text,
+  version     text,
+  src_sha256  text references cas_objects,
+  record      jsonb,                         -- record.json as read, null when there was none
+  first_seen_at timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  primary key (gh_repo, run_id, run_attempt)
+);
+create index build_runs_package on build_runs (package, version);
+
+-- Every package file a run's record names, once its bytes are in cas/. Keyed by artifact, not
+-- by (os, distro, arch, R): two configs can build the same file name (#297).
+create table build_files (
+  gh_repo     text not null,
+  run_id      bigint not null,
+  run_attempt int not null,
+  artifact    text not null,
+  config      text,                          -- 'source' for the tarball
+  file        text not null,
+  sha256      text not null references cas_objects,
+  os          text,
+  distro      text,
+  arch        text,
+  r_version   text,
+  "check"     text,
+  image       text,
+  source_sha256 text,
+  primary key (gh_repo, run_id, run_attempt, artifact),
+  foreign key (gh_repo, run_id, run_attempt) references build_runs on delete cascade
+);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

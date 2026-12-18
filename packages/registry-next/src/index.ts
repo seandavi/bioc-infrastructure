@@ -8,6 +8,7 @@ import type { Env } from "./db.ts";
 import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
+import { hint } from "./intake.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
@@ -238,6 +239,51 @@ app.openapi(createRoute({
   const result = gate(body.candidates, config, await published(sql, v.bioc_version),
     await knownExternal(sql, v.bioc_version));
   return c.json({ config, ...result }, 200);
+});
+
+// ---------- POST /intake/hint ----------
+
+// A builder's "look at this run now" (#297). The body names a run and nothing else: the registry
+// reads the run, its artifacts and its record.json from GitHub itself, and the allowlist in
+// intake.ts decides which workflow and branch count and how far the record is trusted.
+const Intake = z.object({
+  status: z.enum(["ingested", "refused", "failed", "no_record"]),
+  gh_repo: z.string(), run_id: z.number(), run_attempt: z.number(),
+  trust: z.enum(["report", "publish"]).nullable().optional(),
+  reasons: z.array(z.string()).optional().openapi({ description: "why trust is below the builder's, or why refused" }),
+  package: z.string().nullable().optional(), version: z.string().nullable().optional(),
+  files: z.number().optional(), error: z.string().optional(),
+}).openapi("Intake");
+
+app.openapi(createRoute({
+  method: "post", path: "/intake/hint",
+  summary: "Ingest one run of an allowlisted builder now: its record.json and every package file it names. Idempotent.",
+  request: {
+    body: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: z.object({
+            gh_repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/).openapi({ example: "seandavi/bioc-builder-toy" }),
+            run_id: z.number().int().positive(),
+          }),
+        },
+      },
+    },
+  },
+  responses: {
+    200: json(Intake, "The run's outcome: ingested, refused (with reasons) or failed (retried by the cron)"),
+    202: json(Intake, "The run has not written its record yet; the cron will look again"),
+    400: json(Err, "Malformed body"),
+    404: json(Err, "Not an allowlisted builder, or no such run"),
+    503: json(Err, "No GitHub token configured"),
+  },
+}), async (c) => {
+  const { gh_repo, run_id } = c.req.valid("json");
+  if (!c.env.GITHUB_TOKEN) return c.json({ error: "intake is not configured" }, 503);
+  const r = await hint(c.env, c.get("sql"), gh_repo, run_id);
+  if (!r) return c.json({ error: "not an allowlisted builder's run" }, 404);
+  return c.json(r, r.status === "no_record" ? 202 : 200);
 });
 
 // ---------- documents ----------

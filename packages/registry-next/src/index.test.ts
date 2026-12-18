@@ -193,6 +193,7 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/builds/{job}",
     "/checks/{job}",
     "/gate",
+    "/intake/hint",
     "/logs/{job}",
     "/status",
   ]);
