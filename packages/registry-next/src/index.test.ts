@@ -42,6 +42,16 @@ test("an unset maintenance key closes the admin routes", async () => {
   assert.equal(res.status, 403);
 });
 
+test("registry.bioconductor.org serves neither maintenance nor repository files", async () => {
+  const at = (host: string, path: string, init: RequestInit = {}) => app.request(`https://${host}${path}`, init, env);
+  const admin = { method: "POST", headers: { "x-maint-key": "k" } };
+  assert.equal((await at("registry.bioconductor.org", "/admin/migrate", admin)).status, 404, "even with the key");
+  assert.equal((await at("registry.bioconductor.org", "/packages/3.24/bioc/src/contrib/PACKAGES")).status, 404);
+  assert.equal((await at("registry.bioconductor.org", "/")).status, 200);
+  assert.equal((await at("registry.bioconductor.org", "/api/v1/packages/release/S4Vectors")).status, 200);
+  assert.equal((await at("bioc-registry-next.seandavi.workers.dev", "/admin/migrate", admin)).status, 200);
+});
+
 test("one current publication per package, whatever its repository", async () => {
   const sha = "a".repeat(64);
   await db.sql`insert into cas_objects (sha256, size_bytes) values (${sha}, 1)`;

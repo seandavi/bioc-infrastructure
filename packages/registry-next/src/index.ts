@@ -26,6 +26,15 @@ const app = new OpenAPIHono<{ Bindings: Env; Variables: { sql: Sql } }>({
   },
 });
 
+// registry.bioconductor.org serves data only (#301): maintenance stays on the workers.dev name, and
+// repository files stay on bioconductor.org (through the edge, which reads them here by workers.dev).
+export const PUBLIC_HOST = "registry.bioconductor.org";
+app.use(async (c, next) => {
+  if (new URL(c.req.url).hostname === PUBLIC_HOST && /^\/(admin|packages)(\/|$)/.test(c.req.path))
+    return c.json({ error: "not found" }, 404);
+  await next();
+});
+
 // A client per request, closed after the response. Connecting is lazy, so a route that
 // never queries costs nothing.
 app.use(async (c, next) => {

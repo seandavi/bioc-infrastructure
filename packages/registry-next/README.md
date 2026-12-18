@@ -53,6 +53,14 @@ What differs from the current registry:
 
 ## API
 
+Two hostnames serve the same Worker. **<https://registry.bioconductor.org>** is the public
+name for data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/logs/…`,
+`/checks/…` and `/builds/…`. It answers 404 for `/admin/*` and `/packages/*`: maintenance stays on
+`bioc-registry-next.seandavi.workers.dev`, and repository files are installed from bioconductor.org,
+which the edge serves by reading them here through the workers.dev name
+([#301](https://github.com/seandavi/bioc-infrastructure/issues/301)). The DNS record is the Worker's
+custom domain, listed as octoDNS-ignored in [Bioconductor/dns](https://github.com/Bioconductor/dns).
+
 The OpenAPI document at `/openapi.json` is generated from the route definitions. Public routes
 send `access-control-allow-origin: *`. `{bioc_version}` is a number (`3.24`), `release` /
 `devel`, or a branch (`RELEASE_3_24`), resolved through the `bioc_versions` table. Readers see

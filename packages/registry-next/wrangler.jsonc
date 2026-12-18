@@ -14,6 +14,12 @@
   // Every 15 minutes: refresh config.yaml when a day old, poll and observe a bounded batch of each
   // universe, then capture logs and check output.
   "triggers": { "crons": ["*/15 * * * *"] },
+  // registry.bioconductor.org is a Worker custom domain: Cloudflare creates the DNS record and
+  // certificate, and Bioconductor/dns lists the name as octoDNS-ignored. It serves data only
+  // (PUBLIC_HOST in src/index.ts, #301). The workers.dev name stays on: /admin answers only there,
+  // and the edge reads repository files through it.
+  "workers_dev": true,
+  "routes": [{ "pattern": "registry.bioconductor.org", "custom_domain": true }],
   // One large source tarball can take tens of CPU seconds to inspect.
   "limits": { "cpu_ms": 300000 },
   "observability": { "enabled": true }
