@@ -90,8 +90,8 @@ const HOME = `<!doctype html>
     <h1>bioc-registry-next</h1>
     <p>The Bioconductor package registry. It watches the Bioconductor builds on r-universe, decides which
       packages pass (the gate), and publishes them as installable R repositories, with their metadata,
-      check results and build logs. <strong>Status: shadow.</strong> It runs beside the current registry
-      and nothing depends on it yet.</p>
+      check results and build logs. This site serves that data; install packages
+      from bioconductor.org, with <a href="https://bioconductor.org/install/">BiocManager</a>.</p>
     <h2>Start here</h2>
     <ul>
       <li><a href="/docs">API reference</a>: every route, with examples you can try (<a href="/openapi.json">OpenAPI</a>)</li>
@@ -101,8 +101,7 @@ const HOME = `<!doctype html>
       <li><a href="https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next">Source and README</a>,
         and <a href="https://github.com/seandavi/bioc-infrastructure/issues">issues</a></li>
     </ul>
-    <h2>Install from it</h2>
-    <pre>install.packages("limma", repos = "https://bioc-registry-next.seandavi.workers.dev/packages/3.24/bioc")</pre>
+    <h2>Versions and repositories</h2>
     <p>Versions are numbers (<code>3.24</code>), <code>release</code>, <code>devel</code> or branches (<code>RELEASE_3_24</code>).
       Repositories are <code>bioc</code>, <code>data/annotation</code>, <code>data/experiment</code>, <code>workflows</code> and <code>books</code>.</p>
   </body>
@@ -136,7 +135,7 @@ app.route("/", repo);
 app.doc("/openapi.json", {
   openapi: "3.0.0",
   info: { title: "bioc-registry-next", version: "0", description: [
-    "The Bioconductor package registry (shadow; replaces bioc-registry). It watches r-universe's",
+    "The Bioconductor package registry (replaces bioc-registry). It watches r-universe's",
     "Bioconductor builds, gates them, and publishes what passes. Public routes need no key.",
     "",
     "- **Packages:** `/api/v1/packages/{version}/{package}` (one package: publication, history, gate decisions, checks)",
@@ -148,8 +147,7 @@ app.doc("/openapi.json", {
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
     "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
-    "`data/experiment`, `workflows` or `books`. Install with",
-    "`install.packages(pkg, repos = \"https://bioc-registry-next.seandavi.workers.dev/packages/3.24/bioc\")`.",
+    "`data/experiment`, `workflows` or `books`. Install packages from bioconductor.org, with BiocManager.",
   ].join("\n") },
 });
 

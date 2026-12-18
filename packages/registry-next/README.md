@@ -1,15 +1,15 @@
 # bioc-registry-next
 
-The next registry, built beside the current one ([`packages/registry`](../registry)) and
-running as a shadow until it replaces it. Design and plan:
-[#213](https://github.com/seandavi/bioc-infrastructure/issues/213).
+The Bioconductor package registry, replacing the current one ([`packages/registry`](../registry)).
+Design and plan: [#213](https://github.com/seandavi/bioc-infrastructure/issues/213); its public
+surface: [#301](https://github.com/seandavi/bioc-infrastructure/issues/301).
 
-**Status: shadow**, deployed at <https://bioc-registry-next.seandavi.workers.dev> since 2026-11-25.
-Nothing reads from it yet. The current registry keeps serving
-`bioc-registry.seandavi.workers.dev` and is not changed by anything here. Nothing here depends on
-the current registry, and the Worker has no binding to its bucket
-([#233](https://github.com/seandavi/bioc-infrastructure/issues/233)): this one polls r-universe,
-keeps its own record of every build job and copies their logs itself.
+**Status:** deployed since 2026-11-25, and partly in production. bioconductor.org's edge serves 3.25's
+Linux and container binaries from it (#271), so breaking it breaks binary installs in 3.25 devel
+containers. The rest of bioconductor.org still reads the current registry, which keeps running and is
+not changed by anything here. Nothing here depends on the current registry, and the Worker has no
+binding to its bucket ([#233](https://github.com/seandavi/bioc-infrastructure/issues/233)): this one
+polls r-universe, keeps its own record of every build job and copies their logs itself.
 
 What differs from the current registry:
 
@@ -24,6 +24,20 @@ What differs from the current registry:
   ([#259](https://github.com/seandavi/bioc-infrastructure/issues/259)).
 - **Package metadata is read from the source tarball** when it enters the store, so it describes
   the published version whatever a builder reports later.
+
+## Hostnames
+
+One Worker, two names:
+
+| Name | Serves |
+|---|---|
+| <https://registry.bioconductor.org> | the public data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/logs/…`, `/checks/…`, `/builds/…`. `/admin/*` and `/packages/*` answer 404. |
+| <https://bioc-registry-next.seandavi.workers.dev> | everything, including `/admin/*` (maintenance) and `/packages/*`, which the edge reads to serve repository files on bioconductor.org |
+
+Packages are installed from bioconductor.org, never from either name here: one install URL is one
+place to pin (#301). `registry.bioconductor.org` is the Worker's custom domain (`wrangler.jsonc`), so
+a deploy creates its DNS record and certificate; [Bioconductor/dns](https://github.com/Bioconductor/dns)
+lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 
 ## Layout
 
@@ -52,14 +66,6 @@ What differs from the current registry:
 | `src/*.test.ts` | `node:test` suites; database tests need `DATABASE_URL` |
 
 ## API
-
-Two hostnames serve the same Worker. **<https://registry.bioconductor.org>** is the public
-name for data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/logs/…`,
-`/checks/…` and `/builds/…`. It answers 404 for `/admin/*` and `/packages/*`: maintenance stays on
-`bioc-registry-next.seandavi.workers.dev`, and repository files are installed from bioconductor.org,
-which the edge serves by reading them here through the workers.dev name
-([#301](https://github.com/seandavi/bioc-infrastructure/issues/301)). The DNS record is the Worker's
-custom domain, listed as octoDNS-ignored in [Bioconductor/dns](https://github.com/Bioconductor/dns).
 
 The OpenAPI document at `/openapi.json` is generated from the route definitions. Public routes
 send `access-control-allow-origin: *`. `{bioc_version}` is a number (`3.24`), `release` /
@@ -257,7 +263,7 @@ most 5,000 changes, well inside the 10,000 subrequests of an invocation:
 for vr in 3.24/bioc 3.24/data/experiment …; do  # every row of /status's `pointers`
   v=${vr%%/*} repo=${vr#*/}
   until curl -sf -X POST -H "x-maint-key: $MAINT_KEY" \
-      "https://<worker>/admin/materialize?bioc_version=$v&repo=$repo&pointers=5000" \
+      "https://bioc-registry-next.seandavi.workers.dev/admin/materialize?bioc_version=$v&repo=$repo&pointers=5000" \
     | tee /dev/stderr | grep -q '"pointers_pending":0'; do :; done
 done
 ```
@@ -411,7 +417,7 @@ published version gained since. Source and binary bytes are copied from r-univer
 (`r2.ropensci.org/{sha256}`). Every step is safe to repeat, so the first backfill is a loop:
 
 ```bash
-until curl -sf -X POST -H "x-maint-key: …" "https://<worker>/admin/observe?universe=bioc-release&limit=20" \
+until curl -sf -X POST -H "x-maint-key: …" "https://bioc-registry-next.seandavi.workers.dev/admin/observe?universe=bioc-release&limit=20" \
   | tee /dev/stderr | grep -Eq '"status":"(processed|unchanged)"'; do :; done
 ```
 
@@ -479,7 +485,7 @@ time is passed, not retried forever; loop until `remaining` is 0:
 ```bash
 after= limit=50
 while r=$(curl -sf -X POST -H "x-maint-key: $MAINT_KEY" \
-    "https://<worker>/admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=$limit&after=$after"); do
+    "https://bioc-registry-next.seandavi.workers.dev/admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=$limit&after=$after"); do
   echo "$r" | jq -c '{status, imported: (.imported|length), reused, downloaded, failed, remaining, next}'
   [ "$(echo "$r" | jq .remaining)" = 0 ] && break
   after=$(echo "$r" | jq -r .next)
@@ -573,7 +579,7 @@ account's R2.
    rclone copyto r2:bioc-registry/history/package_changes.parquet package_changes.parquet
    uv run --with duckdb --with httpx scripts/backfill-jobs.py package_changes.parquet --captured captured.txt --dry-run
    MAINT_KEY=… uv run --with duckdb --with httpx scripts/backfill-jobs.py package_changes.parquet \
-     --captured captured.txt --base https://<worker>
+     --captured captured.txt --base https://bioc-registry-next.seandavi.workers.dev
    ```
 
    The key is read from the environment only, never from the command line. `HEAD` jobs get no
@@ -670,15 +676,23 @@ npm run typecheck
 
 ## Operations
 
-Deploys are manual, by the maintainer (`npx wrangler deploy`). The schema is applied by the
-Worker itself: `curl -X POST -H "x-maint-key: …" https://<worker>/admin/migrate`. Wait about 30
+Deploys are manual, by the maintainer, from a clean checkout of `origin/main` (ADR 0019):
+
+```bash
+git worktree add --detach ../deploy origin/main && cd ../deploy/packages/registry-next
+npx wrangler deployments status   # an untagged active version may hold changes not on main
+npm ci && npx wrangler deploy --tag "$(git rev-parse --short HEAD)"
+```
+
+The schema is applied by the
+Worker itself: `curl -X POST -H "x-maint-key: …" https://bioc-registry-next.seandavi.workers.dev/admin/migrate`. Wait about 30
 seconds after `wrangler deploy` before calling it: during the rollover a request can reach the
 previous version, which does not know the new migration and reports nothing applied (2026-12-16,
 with `0012`).
 
 | Resource | Name |
 |---|---|
-| Worker | `bioc-registry-next` |
+| Worker | `bioc-registry-next`, custom domain `registry.bioconductor.org` |
 | R2 bucket | `bioc-registry` |
 | Hyperdrive config | `bioc-registry-db` (query caching disabled) |
 | Database | `bioc_registry`, on the shared PlanetScale Postgres cluster |
