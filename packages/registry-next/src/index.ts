@@ -12,7 +12,7 @@ import { hint } from "./intake.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
-import repo from "./repo.ts";
+import repo, { serveBytes } from "./repo.ts";
 import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
   published, repoRows,
@@ -64,6 +64,8 @@ app.use("/admin/*", async (c, next) => {
 
 // The public routes are readable from any page.
 for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status"]) app.use(path, cors());
+// Bulk files are read by range from the browser too (DuckDB-WASM), which needs these headers.
+app.use("/data/*", cors({ exposeHeaders: ["content-range", "content-length", "etag", "accept-ranges"] }));
 
 // Every error is {error}, as a schema failure is (a malformed JSON body never reaches the
 // schema). A 500's message can name internals, so it goes to the log, not the caller.
@@ -490,6 +492,24 @@ for (const k of CAPTURES)
     }
     return c.json({ error: "not found" }, 404);
   });
+
+// ---------- bulk data ----------
+
+// TRANSITIONAL (#343): the current registry's package history, in r-universe's record shape,
+// rebuilt daily from obs/ by scripts/package_changes.py. The build history product (#347) replaces it.
+// ponytail: the file is replaced whole, so a ranged reader spanning a rewrite can mix two
+// versions; readers that care pin the ETag with If-Match (not honored yet; add it if one does).
+const HISTORY = "history/package_changes.parquet";
+app.openapi(createRoute({
+  method: "get", path: `/data/${HISTORY}`,
+  summary: "Every change to a package's r-universe record, both universes, one Parquet file (transitional)",
+  responses: {
+    200: { content: { "application/vnd.apache.parquet": { schema: z.string().openapi({ format: "binary" }) } }, description: "The file, whole or by byte range" },
+    404: json(Err, "Not built yet"),
+  },
+}), (c) => serveBytes(c.req.header("range"), c.env.BUCKET, HISTORY, {
+  "content-type": "application/vnd.apache.parquet", "cache-control": "public, max-age=300",
+}) as never);
 
 app.openapi(createRoute({
   method: "get", path: "/api/v1/jobs/{job}",

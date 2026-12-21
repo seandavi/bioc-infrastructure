@@ -61,6 +61,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/admin.ts` | the `/admin/*` routes and the cron |
 | `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
 | `src/import.ts` | **temporary:** one version's `data/annotation` imported from master.bioconductor.org ([below](#temporary-annotation-import-from-masterbioconductororg)) |
+| `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)) |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
 | `src/testdb.ts` | a fresh database per test file, migrated unless asked not to be |
@@ -89,6 +90,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `POST /intake/hint` | A builder's "look at this run now". Body `{gh_repo, run_id}`, nothing else: the registry reads the run, its artifacts and its `record.json` from GitHub with its own token. 200 `{status: "ingested"\|"refused"\|"failed", gh_repo, run_id, run_attempt, trust, reasons, package, version, files, error?}`, idempotent (a run ingested or refused is answered from the database; a failed one is tried again); 202 `{status: "no_record"}` while the run has not written its record; 404 for a repository not on the allowlist (no call to GitHub) or no such run; 503 without `GITHUB_TOKEN`. On both hostnames. See [Builder intake](#builder-intake-build-record-v2). |
+| `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
@@ -623,6 +625,35 @@ file the run built with its artifact and sha256. bioc-builder-toy writes it toda
 Not yet: nothing is published from here, whatever the trust; the gate reading `build_runs` is
 #297's `candidates` work. The r-universe adapter, `deps`, OIDC on the hint and the logs and check
 text of these runs are also #297's.
+
+## Package history (transitional)
+
+`GET /data/history/package_changes.parquet` serves the current registry's package history file,
+carried over so its readers keep working when that registry retires (#343). One row each time a
+package's r-universe record changes, or the package disappears, in either universe. The columns
+and the row rule are the current registry's, unchanged (`universe`, `obs_ts`, `package`,
+`version`, `sha256`, `record_md5`, `removed`, `record`); `record` is r-universe's whole record as
+JSON text, so its contents change when r-universe's do. Rows are sorted by `universe, package,
+obs_ts` in row groups of 4,096, so a reader after one package reads only its part of the file.
+
+`scripts/package_changes.py` rebuilds it from the `obs/` snapshots in this bucket (the workflow
+`registry-next / package changes`, daily at 05:41 UTC, needing an R2 token that can write
+`bioc-registry`). Each run takes only snapshots newer than the file's newest row. The file it
+started from is the current registry's, copied in on 2026-11-26; both registries archive the same
+fields (`FIELDS` in `src/poll.ts`), so continuing it from this bucket's snapshots should add no
+rows that the change itself did not cause.
+
+```sql
+-- DuckDB: one row per job, for one package
+SELECT obs_ts, j.config, j.check, j.job
+FROM 'https://registry.bioconductor.org/data/history/package_changes.parquet',
+     unnest(from_json(record->'_jobs', '[{"job":"BIGINT","config":"VARCHAR","check":"VARCHAR"}]')) AS t(j)
+WHERE universe = 'bioc' AND package = 'limma'
+ORDER BY obs_ts;
+```
+
+It is r-universe's shape, not the registry's. The build history product (#347), one row per build
+attempt from every builder, replaces it; then this file and its builder go.
 
 ## Workflow dispatch
 

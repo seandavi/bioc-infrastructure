@@ -65,6 +65,39 @@ function indexFile(obj: R2ObjectBody, inm: string | undefined, contentType: stri
   return new Response(obj.body, { headers: { ...headers, "content-length": String(obj.size) } });
 }
 
+// One R2 object, whole or by one byte range. Only one well-formed byte range goes to R2; anything
+// else is served whole, as RFC 9110 has a server ignore a Range it does not support. `size` saves
+// the head() a range needs when the caller already knows it.
+export async function serveBytes(
+  rangeHeader: string | undefined, bucket: R2Bucket, key: string, headers: Record<string, string>, size?: number,
+): Promise<Response> {
+  headers = { "accept-ranges": "bytes", ...headers };
+  const rm = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/.exec(rangeHeader?.trim() ?? "");
+  let range: { offset: number; length: number } | undefined;
+  if (rm && !(rm[2] && Number(rm[2]) < Number(rm[1]))) {
+    size ??= (await bucket.head(key))?.size;
+    if (size === undefined) return notFound();
+    const suffix = rm[3] === undefined ? undefined : Number(rm[3]);
+    const first = suffix === undefined ? Number(rm[1]) : size - Math.min(suffix, size);
+    const last = suffix === undefined && rm[2] ? Math.min(Number(rm[2]), size - 1) : size - 1;
+    // Starting at or past the end, or a suffix of nothing (bytes=-0): unsatisfiable.
+    if (first >= size)
+      return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
+    range = { offset: first, length: last - first + 1 };
+  }
+  const obj = await bucket.get(key, range ? { range } : undefined);
+  if (!obj) return notFound();
+  headers.etag = obj.httpEtag;
+  if (!range) return new Response(obj.body, { headers: { ...headers, "content-length": String(obj.size) } });
+  return new Response(obj.body, {
+    status: 206,
+    headers: {
+      ...headers, "content-length": String(range.length),
+      "content-range": `bytes ${range.offset}-${range.offset + range.length - 1}/${obj.size}`,
+    },
+  });
+}
+
 const app = new Hono<{ Bindings: Env }>().basePath("/packages");
 app.use("*", cors());
 
@@ -136,37 +169,10 @@ app.get("/*", async (c) => {
   if (!file) return notFound();
 
   const headers: Record<string, string> = {
-    "content-type": "application/octet-stream", "accept-ranges": "bytes",
+    "content-type": "application/octet-stream",
     "cache-control": !alias && file.immutable ? "public, max-age=31536000, immutable" : "public, max-age=300",
   };
-  // Only one well-formed byte range goes to R2; anything else is served whole, as RFC 9110 has
-  // a server ignore a Range it does not support.
-  const key = `cas/${file.sha256}`;
-  const rm = /^bytes=(?:(\d+)-(\d*)|-(\d+))$/.exec(c.req.header("range")?.trim() ?? "");
-  let range: { offset: number; length: number } | undefined;
-  if (rm && !(rm[2] && Number(rm[2]) < Number(rm[1]))) {
-    // A pointer carries the size; only the fallback needs a head().
-    const size = file.size ?? (await bucket.head(key))?.size;
-    if (size === undefined) return notFound();
-    const suffix = rm[3] === undefined ? undefined : Number(rm[3]);
-    const first = suffix === undefined ? Number(rm[1]) : size - Math.min(suffix, size);
-    const last = suffix === undefined && rm[2] ? Math.min(Number(rm[2]), size - 1) : size - 1;
-    // Starting at or past the end, or a suffix of nothing (bytes=-0): unsatisfiable.
-    if (first >= size)
-      return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } });
-    range = { offset: first, length: last - first + 1 };
-  }
-  const obj = await bucket.get(key, range ? { range } : undefined);
-  if (!obj) return notFound();
-  headers.etag = obj.httpEtag;
-  if (!range) return new Response(obj.body, { headers: { ...headers, "content-length": String(obj.size) } });
-  return new Response(obj.body, {
-    status: 206,
-    headers: {
-      ...headers, "content-length": String(range.length),
-      "content-range": `bytes ${range.offset}-${range.offset + range.length - 1}/${obj.size}`,
-    },
-  });
+  return serveBytes(c.req.header("range"), c.env.BUCKET, `cas/${file.sha256}`, headers, file.size);
 });
 
 export default app;

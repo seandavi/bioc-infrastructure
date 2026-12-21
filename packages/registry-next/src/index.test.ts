@@ -192,6 +192,7 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/api/v1/packages/{bioc_version}/{package}",
     "/builds/{job}",
     "/checks/{job}",
+    "/data/history/package_changes.parquet",
     "/gate",
     "/intake/hint",
     "/logs/{job}",
@@ -235,6 +236,34 @@ test("GET /logs, /checks and /builds serve captures by job id alone, from the bu
     const res = await get(path);
     assert.ok(res.status === 400 || res.status === 404, path);
   }
+});
+
+test("GET /data/history/package_changes.parquet: whole, by range, HEAD, CORS, and 404 before the first build", async () => {
+  const { bucket } = testBucket();
+  const get = (headers: Record<string, string> = {}, method = "GET") =>
+    app.request("https://registry.bioconductor.org/data/history/package_changes.parquet", { method, headers }, { ...env, BUCKET: bucket });
+  assert.equal((await get()).status, 404);
+  await bucket.put("history/package_changes.parquet", "PAR1-0123456789-PAR1");
+  const whole = await get({ origin: "https://example.org" });
+  assert.equal(whole.status, 200);
+  assert.equal(whole.headers.get("content-type"), "application/vnd.apache.parquet");
+  assert.equal(whole.headers.get("accept-ranges"), "bytes");
+  assert.equal(whole.headers.get("content-length"), "20");
+  assert.equal(whole.headers.get("access-control-allow-origin"), "*");
+  assert.match(whole.headers.get("access-control-expose-headers") ?? "", /content-range/);
+  assert.equal(await whole.text(), "PAR1-0123456789-PAR1");
+  // A Parquet reader reads the footer first (a suffix range), then the row groups it needs.
+  const tail = await get({ range: "bytes=-4" });
+  assert.equal(tail.status, 206);
+  assert.equal(tail.headers.get("content-range"), "bytes 16-19/20");
+  assert.equal(await tail.text(), "PAR1");
+  const mid = await get({ range: "bytes=5-9" });
+  assert.equal(mid.headers.get("content-range"), "bytes 5-9/20");
+  assert.equal(await mid.text(), "01234");
+  assert.equal((await get({ range: "bytes=20-" })).status, 416);
+  const head = await get({}, "HEAD");
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), "20");
 });
 
 // The build record of 3.24 (built by bioc-release, so branch RELEASE_3_24) over two observations:

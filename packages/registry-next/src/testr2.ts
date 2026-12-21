@@ -35,15 +35,17 @@ export function testBucket() {
       const o = objects.get(key);
       return o ? meta(key, o) : null;
     },
-    async get(key: string) {
+    // As R2 does, `range` returns that slice of the bytes; size and etag stay the whole object's.
+    async get(key: string, opts: { range?: { offset: number; length: number } } = {}) {
       const o = objects.get(key);
       if (!o) return null;
-      const copy = () => o.bytes.slice();
+      const r = opts.range;
+      const copy = () => (r ? o.bytes.slice(r.offset, r.offset + r.length) : o.bytes.slice());
       return {
         ...meta(key, o),
         get body() { return new Blob([copy()]).stream(); },
         arrayBuffer: async () => copy().buffer,
-        text: async () => new TextDecoder().decode(o.bytes),
+        text: async () => new TextDecoder().decode(copy()),
         json: async () => JSON.parse(new TextDecoder().decode(o.bytes)),
       };
     },
