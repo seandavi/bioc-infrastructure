@@ -1,0 +1,14 @@
+bioc pkgs 2956 full h 1424 packages with no dependents 2142 top [('BiocGenerics', 2297), ('S4Vectors', 2013), ('IRanges', 1946), ('Biobase', 1884), ('Seqinfo', 1853), ('XVector', 1843), ('GenomicRanges', 1540), ('MatrixGenerics', 1310)]
+  2026-08-01 changed only pkgs/day p50/p90 [11. 18.] h/day mean 8 p50/p90/max [ 7. 14. 17.] share of full 0.01
+  2026-08-01 +direct pkgs/day p50/p90 [129. 674.] h/day mean 150 p50/p90/max [ 96. 450. 792.] share of full 0.11
+  2026-08-01 +all downstream pkgs/day p50/p90 [ 263. 2014.] h/day mean 344 p50/p90/max [ 185. 1144. 1240.] share of full 0.24
+  2026-12-01 changed only pkgs/day p50/p90 [22. 34.] h/day mean 15 p50/p90/max [14. 22. 30.] share of full 0.01
+  2026-12-01 +direct pkgs/day p50/p90 [172. 682.] h/day mean 222 p50/p90/max [112. 467. 809.] share of full 0.16
+  2026-12-01 +all downstream pkgs/day p50/p90 [ 633. 1690.] h/day mean 502 p50/p90/max [ 430. 1012. 1227.] share of full 0.35
+bioc-release pkgs 2978 full h 1419 packages with no dependents 2165 top [('BiocGenerics', 2296), ('S4Vectors', 2011), ('IRanges', 1943), ('Biobase', 1881), ('Seqinfo', 1851), ('XVector', 1840), ('GenomicRanges', 1537), ('MatrixGenerics', 1304)]
+  2026-08-01 changed only pkgs/day p50/p90 [2. 4.] h/day mean 1 p50/p90/max [1. 3. 4.] share of full 0.0
+  2026-08-01 +direct pkgs/day p50/p90 [  2. 164.] h/day mean 41 p50/p90/max [  2. 102. 597.] share of full 0.03
+  2026-08-01 +all downstream pkgs/day p50/p90 [  2. 264.] h/day mean 99 p50/p90/max [   2.  176. 1131.] share of full 0.07
+  2026-12-01 changed only pkgs/day p50/p90 [ 8. 17.] h/day mean 6 p50/p90/max [ 5. 12. 15.] share of full 0.0
+  2026-12-01 +direct pkgs/day p50/p90 [ 50. 612.] h/day mean 136 p50/p90/max [ 34. 405. 767.] share of full 0.1
+  2026-12-01 +all downstream pkgs/day p50/p90 [ 296. 1744.] h/day mean 362 p50/p90/max [ 210. 1016. 1215.] share of full 0.26

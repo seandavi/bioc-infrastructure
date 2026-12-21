@@ -19,12 +19,13 @@ uv run --with numpy python $S/lag.py         # wait for a runner per platform; l
 uv run --with numpy python $S/windows.py     # observed latency against the replay, quiet and busy weeks
 uv run --with numpy python $S/push.py        # the replay with commit-triggered builds only
 uv run --with numpy python $S/dag.py         # a full rebuild in dependency order
+uv run --with numpy python $S/incremental.py # daily rebuilds of what changed and what depends on it
 uv run --with numpy python $S/sim.py         # the replay itself: self-checks, then the whole period
 ```
 
 `results/` holds the output of each script except `pull.py` and `sim.py`, from data pulled on
 2026-12-21. The end date is exclusive. The dependency graph is the one of that day, so `dag.py`
-changes if it is run later.
+and `incremental.py` change if they are run later.
 
 ## Reading the output
 
@@ -33,6 +34,9 @@ changes if it is run later.
 - A pair such as `(60, 5)` is the limit on all jobs and on macOS jobs.
 - Latency is in minutes, from trigger to last job finished: 50th, 90th, 95th, 99th percentile, maximum.
 - r-universe has no macOS job for R-devel, so `own` uses its R-release job in its place.
+- `incremental.py` counts one rebuild a day per affected package, with the `own` matrix, from the
+  pushes of that day. It follows hard dependencies only (Depends, Imports, LinkingTo). "h" is
+  job-hours; packages with no usable build in the data count as half an hour.
 
 ## What the data gets wrong
 
