@@ -1,0 +1,6 @@
+2026-12-01 push+revdep (20, 5) runs 854 h 547 lat [25.5, 70.9, 94.1, 130.0, 149.3] peak 20 5
+2026-12-01 push+revdep (40, 5) runs 854 h 547 lat [21.0, 63.6, 79.9, 122.8, 135.7] peak 40 5
+2026-12-01 push+revdep (60, 5) runs 854 h 547 lat [20.5, 63.4, 74.8, 109.1, 150.8] peak 60 5
+2026-12-01 push+revdep (60, 20) runs 854 h 547 lat [15.2, 36.7, 62.4, 66.7, 93.8] peak 60 20
+2026-12-01 push+revdep (1000000, 1000000) runs 854 h 547 lat [14.1, 35.1, 62.4, 66.7, 87.3] peak 161 44
+own matrix Dec h/day {'macos': 14.1, 'linux': 34.1, 'windows': 13.8}

@@ -1,0 +1,81 @@
+dups 93461 runs 49911 jobs 687873
+('overhead', 'Deploy and report', 'linux') 59912
+('linux', 'devel', 'linux') 56426
+('linux', 'release', 'linux') 56323
+('macos', 'oldrel', 'macos') 54049
+('macos', 'release', 'macos') 52707
+('windows', 'devel', 'windows') 52624
+('source', 'x', 'linux') 52397
+('windows', 'release', 'windows') 51538
+('overhead', 'Setup', 'linux') 49919
+('overhead', 'Prepare build', 'linux') 49904
+('bioccheck', 'x', 'linux') 49894
+('windows', 'oldrel', 'windows') 44214
+('wasm', 'release', 'linux') 43305
+('overhead', 'Trigger rebuilds for dependents', 'linux') 14661
+runs with jobs 49898
+
+runs by month/universe/why
+2026-06 {'bioc:push': 271, 'bioc:monthly': 0, 'bioc:revdep': 0, 'bioc:other rebuild': 1035, 'bioc-release:push': 59, 'bioc-release:monthly': 0, 'bioc-release:revdep': 0, 'bioc-release:other rebuild': 1238}
+2026-07 {'bioc:push': 374, 'bioc:monthly': 0, 'bioc:revdep': 0, 'bioc:other rebuild': 3736, 'bioc-release:push': 66, 'bioc-release:monthly': 0, 'bioc-release:revdep': 0, 'bioc-release:other rebuild': 3597}
+2026-08 {'bioc:push': 311, 'bioc:monthly': 0, 'bioc:revdep': 0, 'bioc:other rebuild': 2365, 'bioc-release:push': 51, 'bioc-release:monthly': 0, 'bioc-release:revdep': 0, 'bioc-release:other rebuild': 2474}
+2026-09 {'bioc:push': 413, 'bioc:monthly': 0, 'bioc:revdep': 0, 'bioc:other rebuild': 2541, 'bioc-release:push': 67, 'bioc-release:monthly': 0, 'bioc-release:revdep': 0, 'bioc-release:other rebuild': 2655}
+2026-10 {'bioc:push': 1015, 'bioc:monthly': 0, 'bioc:revdep': 0, 'bioc:other rebuild': 5657, 'bioc-release:push': 532, 'bioc-release:monthly': 0, 'bioc-release:revdep': 0, 'bioc-release:other rebuild': 4569}
+2026-11 {'bioc:push': 3657, 'bioc:monthly': 1820, 'bioc:revdep': 3, 'bioc:other rebuild': 1191, 'bioc-release:push': 4214, 'bioc-release:monthly': 1862, 'bioc-release:revdep': 23, 'bioc-release:other rebuild': 2036}
+2026-12 {'bioc:push': 480, 'bioc:monthly': 950, 'bioc:revdep': 2, 'bioc:other rebuild': 4, 'bioc-release:push': 196, 'bioc-release:monthly': 447, 'bioc-release:revdep': 0, 'bioc-release:other rebuild': 0}
+runs/day pct [  39.2   127.    206.5   554.4   679.3  2146.56 3320.  ]
+top days [('2026-11-25', 3320), ('2026-11-24', 2674), ('2026-11-01', 2150), ('2026-11-27', 1978), ('2026-07-04', 1766), ('2026-10-10', 1581), ('2026-10-04', 1440), ('2026-10-31', 1418), ('2026-07-03', 1118), ('2026-10-05', 965), ('2026-08-02', 680), ('2026-09-01', 673), ('2026-11-09', 658), ('2026-07-31', 651), ('2026-07-28', 648)]
+
+job hours by month & os
+2026-06 {'linux': 1492, 'windows': 868, 'macos': 757}
+2026-07 {'linux': 4230, 'windows': 2763, 'macos': 1847}
+2026-08 {'linux': 2717, 'windows': 1896, 'macos': 1162}
+2026-09 {'linux': 3046, 'windows': 2115, 'macos': 1323}
+2026-10 {'linux': 5011, 'windows': 2894, 'macos': 2022}
+2026-11 {'linux': 7320, 'windows': 5330, 'macos': 3125}
+2026-12 {'linux': 1147, 'windows': 758, 'macos': 563}
+
+job minutes by kind: n, median, mean, p95, total h
+('linux', 'devel', 'x86_64') 46101 6.2 7.3 14.7 5616.8
+('source', 'x', 'x86_64') 52397 5.2 6.4 13.1 5577.7
+('linux', 'release', 'x86_64') 46031 6.2 7.3 14.6 5570.0
+('windows', 'devel', 'x86_64') 43603 4.8 6.9 21.1 5032.6
+('windows', 'oldrel', 'x86_64') 44214 4.5 6.6 20.2 4867.8
+('windows', 'release', 'x86_64') 43397 4.5 6.4 18.6 4604.2
+('macos', 'release', 'arm64') 42185 3.9 5.4 12.4 3798.8
+('macos', 'oldrel', 'arm64') 43056 3.6 5.2 12.0 3698.9
+('bioccheck', 'x', 'x86_64') 49894 3.2 3.7 6.2 3037.2
+('wasm', 'release', 'x86_64') 43305 2.6 3.1 5.6 2229.0
+('macos', 'release', 'x86_64') 10522 7.5 9.5 21.4 1662.7
+('macos', 'oldrel', 'x86_64') 10993 6.9 8.9 20.5 1638.6
+('windows', 'devel', 'arm64') 9021 5.9 7.4 16.5 1112.8
+('windows', 'release', 'arm64') 8141 5.9 7.4 16.7 1005.3
+('overhead', '', 'x86_64') 174396 0.1 0.3 1.1 1003.8
+('linux', 'devel', 'arm64') 10325 4.5 5.6 12.4 966.1
+('linux', 'release', 'arm64') 10292 4.5 5.6 12.3 962.7
+
+concurrency per-minute percentiles: mean,p50,p75,p90,p95,p99,p99.9,max
+all 10.7 [  0.   2.  28.  55. 188. 486.] 498.0
+linux 5.1 [  0.   0.  11.  25. 104. 266.] 435.0
+linux-arm 0.4 [ 0.  0.  0.  2.  8. 41.] 124.0
+windows 3.4 [  0.   0.   8.  17.  63. 194.] 301.0
+macos 2.2 [ 0.  0.  6. 12. 45. 50.] 130.0
+bioc 5.8 [  0.   0.  15.  30.  89. 445.] 498.0
+bioc-release 5.0 [  0.   0.  10.  24.  88. 468.] 498.0
+
+minutes at all>=N: {20: 37064, 40: 21721, 60: 13302, 100: 6482, 200: 2752, 300: 1631, 400: 1051, 500: 0} of 293053
+mac>=N {5: 35534, 10: 19308, 20: 9098, 30: 6038, 40: 4137, 50: 808}
+daily peak pct [ 75.6  145.   215.   321.5  425.55 498.  ] mac [ 16.   29.5  42.   49.   50.  130. ]
+top peak days [('2026-10-31', np.float64(498.0)), ('2026-11-27', np.float64(498.0)), ('2026-11-25', np.float64(497.0)), ('2026-11-01', np.float64(496.0)), ('2026-11-24', np.float64(496.0)), ('2026-07-31', np.float64(494.0)), ('2026-10-30', np.float64(489.0)), ('2026-07-28', np.float64(482.0)), ('2026-08-30', np.float64(466.0)), ('2026-10-10', np.float64(435.0)), ('2026-11-28', np.float64(429.0)), ('2026-08-03', np.float64(406.0))]
+top mac days [('2026-10-07', np.float64(130.0)), ('2026-11-01', np.float64(58.0)), ('2026-06-23', np.float64(50.0)), ('2026-07-04', np.float64(50.0)), ('2026-07-25', np.float64(50.0)), ('2026-07-28', np.float64(50.0)), ('2026-07-31', np.float64(50.0)), ('2026-08-02', np.float64(50.0)), ('2026-08-30', np.float64(50.0)), ('2026-09-01', np.float64(50.0)), ('2026-09-02', np.float64(50.0)), ('2026-09-29', np.float64(50.0))]
+hour-of-day mean [8.0, 2.0, 4.0, 5.0, 5.0, 14.0, 12.0, 19.0, 18.0, 22.0, 23.0, 21.0, 16.0, 11.0, 12.0, 10.0, 12.0, 6.0, 6.0, 5.0, 2.0, 7.0, 14.0, 9.0]
+
+start lag after source finishes (s) p50 p90 p95 p99, by os/arch, first-attempt; & run latency
+('macos', '') [ 1950. 12198. 15569. 22104. 25404.]
+('linux', 'x86_64') [3.000e+00 1.090e+03 1.717e+03 3.734e+03 4.599e+03]
+('windows', 'x86_64') [3.000e+00 5.720e+02 1.683e+03 3.513e+03 4.598e+03]
+('windows', 'arm64') [  3.  48. 103. 423. 615.]
+('linux', 'arm64') [  6.  54. 130. 426. 561.]
+source start - created [  24. 1234. 2067. 3179.] run latency min [ 35.   96.1 219.2 282.8 400.1]
+distinct 6088
+jobs/run 13.7855825884805 13.0

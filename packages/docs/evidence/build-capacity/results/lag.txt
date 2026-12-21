@@ -1,0 +1,7 @@
+2026-08-01 n 10259 
+ latency all [15.1, 26.4, 52.1, 81.4, 95.9] without macOS [10.0, 13.3, 18.5, 26.9, 36.0] 
+ source start lag [0.4, 0.4, 0.5, 0.6, 1.0] {'windows': [0.0, 0.1, 0.1, 0.1, 0.3], 'linux': [0.0, 0.1, 0.1, 0.1, 0.4], 'macos': [0.2, 8.7, 39.7, 69.1, 80.3]}
+2026-12-01 n 1930 
+ latency all [17.2, 34.7, 63.9, 85.1, 103.6] without macOS [10.2, 13.3, 18.4, 27.4, 34.0] 
+ source start lag [0.3, 0.4, 0.4, 0.5, 0.6] {'windows': [0.0, 0.1, 0.1, 0.1, 0.1], 'linux': [0.0, 0.1, 0.1, 0.1, 0.1], 'macos': [2.7, 22.6, 50.5, 68.0, 79.4]}
+Dec macOS jobs that waited >10 min 2614 ; Bioconductor macOS jobs running when they started p50/90 [26. 42.]
