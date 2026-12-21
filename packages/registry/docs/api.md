@@ -651,19 +651,21 @@ after one package reads only that package's part of the file by range.
 
 ```r
 library(arrow)
-h <- read_parquet("https://bioc-registry.seandavi.workers.dev/data/history/package_changes.parquet")
+h <- read_parquet("https://registry.bioconductor.org/data/history/package_changes.parquet")
 ```
 
 ```sql
 -- DuckDB: one row per job, for one package, straight off the URL
 SELECT obs_ts, j.config, j.check, j.job
-FROM 'https://bioc-registry.seandavi.workers.dev/data/history/package_changes.parquet',
+FROM 'https://registry.bioconductor.org/data/history/package_changes.parquet',
      unnest(from_json(record->'_jobs', '[{"job":"BIGINT","config":"VARCHAR","check":"VARCHAR"}]')) AS t(j)
 WHERE universe = 'bioc' AND package = 'limma'
 ORDER BY obs_ts;
 ```
 
-The `workers.dev` hostname will change before a released package should depend on it.
+The file's public home is `registry.bioconductor.org`, rebuilt there by the next registry from
+its own copy of the snapshots (#343). This registry's copy, at
+`/data/history/package_changes.parquet` on its `workers.dev` hostname, stops when it retires.
 
 ## BiocBuildDB-shaped views (`scripts/bbs_views.sql`)
 

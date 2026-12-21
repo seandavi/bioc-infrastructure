@@ -20,7 +20,7 @@ SELECT *,
     first_value(record->>'RemoteRef' IGNORE NULLS) OVER (PARTITION BY universe ORDER BY obs_ts
       ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
   ) AS git_branch
-FROM 'https://bioc-registry.seandavi.workers.dev/data/history/package_changes.parquet'
+FROM 'https://registry.bioconductor.org/data/history/package_changes.parquet'
 WHERE NOT removed;
 
 -- One row per r-universe job (= one run of one config). A record repeats every job until it is
@@ -60,7 +60,7 @@ SELECT
   record_md5 AS report_md5,
   -- extras
   'r-universe' AS source, universe, "check", r AS r_version, job,
-  'https://bioc-registry.seandavi.workers.dev/logs/' || universe || '/' || job AS log_url
+  'https://registry.bioconductor.org/logs/' || job AS log_url
 FROM ru_jobs;
 
 CREATE OR REPLACE VIEW info AS
@@ -79,7 +79,7 @@ FROM ru_changes;
 
 -- Current state: each package's newest record (packages since removed are dropped), and its jobs.
 CREATE OR REPLACE VIEW latest_records AS
-SELECT * FROM 'https://bioc-registry.seandavi.workers.dev/data/history/package_changes.parquet'
+SELECT * FROM 'https://registry.bioconductor.org/data/history/package_changes.parquet'
 QUALIFY row_number() OVER (PARTITION BY universe, package ORDER BY obs_ts DESC) = 1;
 
 CREATE OR REPLACE VIEW current_summary AS
