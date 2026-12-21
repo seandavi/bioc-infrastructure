@@ -44,6 +44,7 @@ Each link below is the page's Markdown version; the HTML page is the same path w
 - [Propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.llms.md): the rule that decides which r-universe builds bioc-registry publishes.
 - [Serving software packages from the registry](https://seandavi.github.io/bioc-infrastructure/registry-switch.llms.md): where software packages on bioconductor.org come from today (BBS source tarballs, r-universe binaries), and the proposed plan, measured gaps and regression tests for serving them from bioc-registry instead.
 - [r-universe size limits](https://seandavi.github.io/bioc-infrastructure/r-universe-size-limits.llms.md): where r-universe's package size limits live and what they mean for Bioconductor.
+- [What r-universe adds to a source tarball](https://seandavi.github.io/bioc-infrastructure/r-universe-tarballs.llms.md): which files in an r-universe source tarball are standard R and which are r-universe's own (`extra/`: manual, citation, NEWS), and what to watch for when using them.
 - [Data packages in r-universe](https://seandavi.github.io/bioc-infrastructure/data-packages-in-r-universe.llms.md): a size audit of the experiment-data and workflow packages, which motivates the separate bioc-build system.
 - [CI and scheduled jobs](https://seandavi.github.io/bioc-infrastructure/ci.llms.md): every workflow and timer across the repos, and what a red badge means.
 

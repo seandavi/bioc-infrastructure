@@ -102,6 +102,8 @@ website:
             text: DNS Inventory &amp; Cutover
           - href: r-universe-size-limits.qmd
             text: r-universe Size Limits
+          - href: r-universe-tarballs.qmd
+            text: r-universe Source Tarballs
           - href: data-packages-in-r-universe.qmd
             text: Data Packages in r-universe
           - href: current-state.qmd
