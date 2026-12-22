@@ -1,11 +1,13 @@
 name: registry-next / binary check
 # ADR 0018 (#271): a compiled Linux binary is listed in PACKAGES only after it
 # installs and loads in the bioconductor_docker image for its Bioconductor
-# version and architecture. The check job runs scripts/binary-check.R inside
-# that image, pinned by digest so the result names exactly the image that was
-# checked. It installs and loads third-party packages, so it gets no secrets:
-# it uploads its results as an artifact, and the report job, which runs no
-# package code, validates them and posts them (POST /admin/binary-checks).
+# version and architecture. The check job runs scripts/binary-check.py, which
+# gives each binary a container of its own from that image (#370), pinned by
+# digest so the result names exactly the image that was checked. Those containers
+# run third-party packages, so the job gets no secrets: it uploads its results as
+# an artifact, and the report job, which runs no package code, validates them and
+# posts them (POST /admin/binary-checks).
+# To try a branch: gh workflow run registry-next-binary-check.yml --ref BRANCH -f dry_run=true
 # No schedule: GitHub's slipped by hours (#327). registry-next's cron dispatches this workflow
 # when the devel version has binaries to check, at most once an hour.
 on:
@@ -17,13 +19,17 @@ on:
       limit:
         description: Binaries per architecture
         default: "150"
+      dry_run:
+        description: Report nothing, and check binaries already checked too
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # Overlapping runs would check the same pending binaries twice. A dispatch while one runs waits.
 concurrency:
-  group: registry-next-binary-check
+  group: registry-next-binary-check${{ inputs.dry_run && '-dry-run' || '' }}
   cancel-in-progress: false
 
 env:
@@ -63,9 +69,9 @@ jobs:
           done
 
   check:
-    # No secrets here: this job runs package code (dependency installs, library()).
+    # No secrets here: package code runs in containers on this job's machine.
     needs: image
-    if: needs.image.outputs.has_key == 'true'
+    if: needs.image.outputs.has_key == 'true' || inputs.dry_run
     strategy:
       fail-fast: false
       matrix:
@@ -75,7 +81,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # The script stops starting new binaries after 4 h.
     timeout-minutes: 300
-    container: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
     # Job-level, not workflow-level: the image job checks nothing out.
     defaults:
       run:
@@ -89,7 +94,10 @@ jobs:
           IMAGE: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
           OUT_FILE: binary-check-results.json
           TIME_BUDGET_SECONDS: "14400"
-        run: Rscript scripts/binary-check.R
+          RECHECK: ${{ inputs.dry_run }}
+        run: |
+          docker pull --quiet "$IMAGE"
+          python3 scripts/binary-check.py
       # The script rewrites the file after each binary, so a failed run still reports what it checked.
       - uses: actions/upload-artifact@v4
         if: always()
@@ -102,7 +110,7 @@ jobs:
   report:
     # Holds the key; runs no package code, only scripts/binary-check-report.py on the artifact.
     needs: [image, check]
-    if: ${{ !cancelled() && needs.image.outputs.has_key == 'true' }}
+    if: ${{ !cancelled() && needs.image.outputs.has_key == 'true' && !inputs.dry_run }}
     strategy:
       fail-fast: false
       matrix:
