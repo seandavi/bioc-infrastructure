@@ -91,6 +91,8 @@ test("the status snapshot: cron steps, the capture queue, observations and cover
     ('bioc', 'old', '2026-11-01T00:00:00Z', 'k', '2026-11-01T00:05:00Z'),
     ('bioc', 'new', '2026-11-02T00:00:00Z', 'k', null)`;
   await db.sql`insert into cron_state values ('capture', now(), false, 'http_401', ${db.sql.json({ done: 0, gone: 0, present: 0 })})`;
+  // A step the cron no longer has.
+  await db.sql`insert into cron_state values ('intake', now() - interval '3 days', false, 'no_token', '{}')`;
 
   const s = await snapshot();
   assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), [["capture", false, "http_401", { done: 0, gone: 0, present: 0 }]]);

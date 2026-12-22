@@ -1,16 +1,18 @@
 // Finished builds pushed by an allowlisted builder (ADR 0021, #166): build record v2, then each
 // file of it the registry does not have. A build is `incomplete` until every file is stored, then
-// `stored` for good. It shares build_runs, build_files and the allowlist with the pull (intake.ts):
-// whichever records a run attempt first keeps it, except that a push replaces a pull that failed
-// or was refused.
+// `stored` for good. build_runs can still hold rows of the pull that came before pushes (#297),
+// `ingested`, `refused` or `failed`, with no received_at: a push replaces the last two.
 //
-// ponytail: records only, as intake.ts. Nothing here publishes, whatever the trust.
+// ponytail: records only. Nothing here publishes, whatever the trust: feeding the gate from
+// build_runs is the `candidates` work in #297. So the source tarball is not opened either:
+// package_versions and docs/ hold what publications serve, and their first writer wins, so a
+// report must never write them. Publishing reads the tarball from cas/.
 import { HTTPException } from "hono/http-exception";
-import type { Sql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 import type { Env } from "./db.ts";
 import { storeObject } from "./ingest.ts";
-import { BUILDERS, RECORD_MAX, insertFiles, judge, notJsonb, parseRecord, recordFiles, recordText, runUrl } from "./intake.ts";
-import type { Builder, GhRun, RecordV2, Trust } from "./intake.ts";
+import { BUILDERS, RECORD_MAX, judge, notJsonb, parseRecord, recordFiles, recordText } from "./record.ts";
+import type { Builder, RecordV2, Run, Trust } from "./record.ts";
 import { verifyToken } from "./oidc.ts";
 
 // Cloudflare's own limit on a request body; larger files need ADR 0020's presigned uploads.
@@ -25,10 +27,10 @@ export type Build = Receipt & {
   builder: string; gh_repo: string; run_id: number; run_attempt: number;
   received_at: string; stored_at: string | null;
 };
-export type Caller = { b: Builder; run: Omit<GhRun, "status"> };
+export type Caller = { b: Builder; run: Run };
 
 const err = (status: 401 | 403 | 404 | 409 | 413 | 422, message: string) => new HTTPException(status, { message });
-const idOf = (run: { id: number; run_attempt: number }) => `${run.id}-${run.run_attempt}`;
+const idOf = (run: Run) => `${run.id}-${run.run_attempt}`;
 
 // Who is calling: the allowlisted builder, and the one run its token speaks for.
 export async function caller(authorization: string | undefined): Promise<Caller> {
@@ -43,10 +45,7 @@ export async function caller(authorization: string | undefined): Promise<Caller>
   if (c.environment !== b.environment) throw err(403, `the job is not in the ${b.environment} environment`);
   if (c.job_workflow_ref !== undefined && c.job_workflow_ref !== c.workflow_ref)
     throw err(403, `the job is of another workflow: ${c.job_workflow_ref}`);
-  return { b, run: {
-    id: Number(c.run_id), run_attempt: Number(c.run_attempt), path: b.workflow, head_branch: b.branch,
-    repository: { full_name: b.gh_repo },
-  } };
+  return { b, run: { id: Number(c.run_id), run_attempt: Number(c.run_attempt) } };
 }
 
 type File = { file: string; sha256: string; size_bytes: number; artifact: string };
@@ -85,6 +84,16 @@ function checkFiles(rec: RecordV2, files: File[]) {
   if (new Set(files.map((f) => f.artifact)).size < files.length) throw err(422, "record: two files name the same artifact");
 }
 
+// The record's files into build_files, once their bytes are in cas/.
+async function insertFiles(tx: TransactionSql, { b, run }: Caller, rec: RecordV2) {
+  await tx`insert into build_files (gh_repo, run_id, run_attempt, artifact, config, file, sha256,
+      os, distro, arch, r_version, "check", image, source_sha256)
+    select ${b.gh_repo}, ${run.id}, ${run.run_attempt}, x.*
+    from jsonb_to_recordset(${tx.json(recordFiles(rec) as never)}) as x(artifact text, config text, file text, sha256 text,
+      os text, distro text, arch text, r_version text, "check" text, image text, source_sha256 text)
+    on conflict do nothing`;
+}
+
 // POST /v1/builds. The first call records the build; any call that finds every file stored
 // finishes it, and says so again each time after.
 export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStream<Uint8Array> | null): Promise<Receipt> {
@@ -100,7 +109,7 @@ export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStre
     await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, reasons,
         head_branch, package, version, record, received_at)
       values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, 'incomplete', ${j.trust}, ${sql.json(j.reasons)},
-        ${run.head_branch}, ${rec.package}, ${rec.version}, ${text}::text::jsonb, now())
+        ${b.branch}, ${rec.package}, ${rec.version}, ${text}::text::jsonb, now())
       on conflict (gh_repo, run_id, run_attempt) do update set status = excluded.status, trust = excluded.trust,
         reasons = excluded.reasons, error = null, package = excluded.package, version = excluded.version,
         record = excluded.record, received_at = excluded.received_at, updated_at = now()
@@ -119,12 +128,12 @@ export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStre
   if (row.status === "stored") return receipt("stored");
   if (missing.length) return receipt("incomplete");
 
-  // Two identical calls can both get here; the second changes nothing. A run the pull ingested
-  // with this same record is finished here too, and so gets its receipt.
+  // Two identical calls can both get here; the second changes nothing. An `ingested`
+  // row with this same record is finished here too, and so gets its receipt.
   await sql.begin(async (tx) => {
     const won = await tx`update build_runs set status = 'stored', src_sha256 = ${rec.tarball?.sha256 ?? null}, error = null,
       received_at = coalesce(received_at, now()), stored_at = now(), updated_at = now() where ${key} and status <> 'stored' returning 1`;
-    if (won.length) await insertFiles(tx, b, run, rec);
+    if (won.length) await insertFiles(tx, { b, run }, rec);
   });
   return receipt("stored");
 }
@@ -145,7 +154,8 @@ export async function pushFile(
   if (contentLength !== String(file.size_bytes))
     throw err(422, `${file.file}: content-length is ${contentLength ?? "missing"}, the record says ${file.size_bytes}`);
   try {
-    await storeObject(env.BUCKET, sql, sha256, async () => ({ body: body ?? new Blob([]).stream(), size: file.size_bytes }), runUrl(b, run));
+    await storeObject(env.BUCKET, sql, sha256, async () => ({ body: body ?? new Blob([]).stream(), size: file.size_bytes }),
+      `https://github.com/${b.gh_repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`);
   } catch (e) {
     // R2's BadDigest, by its code or its wording ("The SHA-256 checksum you specified did not match ...").
     if (/\b10037\b|sha-?256.*match/i.test((e as Error).message)) throw err(422, `${file.file}: the bytes do not hash to ${sha256}`);

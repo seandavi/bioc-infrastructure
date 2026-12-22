@@ -173,6 +173,12 @@ test("GET / is a landing page pointing at the docs and status", async () => {
   for (const link of ['href="/docs"', 'href="/status"', 'href="/openapi.json"']) assert.ok(html.includes(link), link);
 });
 
+test("POST /intake/hint is gone: a plain 404", async () => {
+  const res = await app.request("/intake/hint", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ gh_repo: "seandavi/bioc-builder-toy", run_id: 1 }) }, env);
+  assert.deepEqual([res.status, await res.text()], [404, "404 Not Found"]);
+});
+
 test("GET /docs renders /openapi.json with Scalar", async () => {
   const res = await app.request("/docs", {}, env);
   assert.equal(res.status, 200);
@@ -194,7 +200,6 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/checks/{job}",
     "/data/history/package_changes.parquet",
     "/gate",
-    "/intake/hint",
     "/logs/{job}",
     "/status",
     "/v1/builds", "/v1/builds/{id}", "/v1/builds/{id}/files/{sha256}",

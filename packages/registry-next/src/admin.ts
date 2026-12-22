@@ -9,7 +9,6 @@ import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
-import { sweep } from "./intake.ts";
 import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
@@ -282,11 +281,6 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
     await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
     await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
-    // Builds from allowlisted builders' runs (intake.ts), a few per tick; skipped (no token) is not ok.
-    await step(sql, "intake", () => sweep(env, sql, f), (r) =>
-      r.status === "skipped" ? { ok: false, code: "no_token", counts: {} }
-        : r.failed ? { ok: false, code: "error", counts: { ingested: r.ingested, refused: r.refused, failed: r.failed } }
-        : ok({ ingested: r.ingested, refused: r.refused, failed: r.failed }));
     const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - m.used());
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
     await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {

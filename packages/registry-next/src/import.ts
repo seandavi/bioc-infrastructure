@@ -1,6 +1,6 @@
 // TEMPORARY (#322): a one-time import of a version's data/annotation from bioconductor.org, the
-// exception to the no-seeding decision (#261). Only master builds annotation packages until the
-// builder intake takes them (#289), so the registry copies master.bioconductor.org's tarballs as
+// exception to the no-seeding decision (#261). Only master builds annotation packages until
+// our own builders do (#289), so the registry copies master.bioconductor.org's tarballs as
 // they are: origin "bioconductor", the source URL on the stored object, no build record, no commit.
 // A real build of that version or a newer one replaces an import through publish(); nothing here
 // ever replaces a real build. Delete this file, its route and its README section when /status
@@ -162,7 +162,7 @@ export async function importLegacy(
     where bioc_version = ${bioc_version} and superseded_at is null`).map((r) => [r.package as string, r]));
   // ponytail: read once per call, not under publish()'s lock. A real build of an older version
   // published between this read and an import's publish() would be superseded by it; none exists
-  // for annotation until the intake (#289), whose builds replace imports anyway.
+  // for annotation until our own builders do them (#289), whose builds replace imports anyway.
   const wanted = (p: Record<string, string>) => {
     const c = cur.get(p.Package);
     return !c || (c.origin === "bioconductor" && verGt(p.Version, c.version));

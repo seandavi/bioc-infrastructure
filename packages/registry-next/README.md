@@ -31,7 +31,7 @@ One Worker, two names:
 
 | Name | Serves |
 |---|---|
-| <https://registry.bioconductor.org> | the public data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/logs/…`, `/checks/…`, `/builds/…`; and the builders' routes, `/v1/builds…` and `/intake/hint`. `/admin/*` and `/packages/*` answer 404. |
+| <https://registry.bioconductor.org> | the public data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/logs/…`, `/checks/…`, `/builds/…`; and the builders' routes, `/v1/builds…`. `/admin/*` and `/packages/*` answer 404. |
 | <https://bioc-registry-next.seandavi.workers.dev> | everything, including `/admin/*` (maintenance) and `/packages/*`, which the edge reads to serve repository files on bioconductor.org |
 
 Packages are installed from bioconductor.org, never from either name here: one install URL is one
@@ -56,7 +56,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
-| `src/intake.ts` | builds from allowlisted builders' GitHub Actions runs: `record.json` (build record v2) read and judged, its package files copied from the run's artifacts ([below](#builder-intake-build-record-v2)) |
+| `src/record.ts` | build record v2, the allowlist of builders and how far a record is trusted, pure |
 | `src/push.ts` | builds pushed by an allowlisted builder: the record, its files, the receipt ([below](#pushing-a-build)) |
 | `src/oidc.ts` | GitHub Actions OIDC tokens verified against GitHub's published keys |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
@@ -91,7 +91,6 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
-| `POST /intake/hint` | A builder's "look at this run now". Body `{gh_repo, run_id}`, nothing else: the registry reads the run, its artifacts and its `record.json` from GitHub with its own token. 200 `{status: "ingested"\|"refused"\|"failed", gh_repo, run_id, run_attempt, trust, reasons, package, version, files, error?}`, idempotent (a run ingested or refused is answered from the database; a failed one is tried again); a run the builder pushed answers with that build's status, `incomplete` or `stored`; 202 `{status: "no_record"}` while the run has not written its record; 404 for a repository not on the allowlist (no call to GitHub) or no such run; 503 without `GITHUB_TOKEN`. On both hostnames. See [Builder intake](#builder-intake-build-record-v2). |
 | `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys cannot be read. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
 | `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, received_at, stored_at}`. 404 for a build that was not pushed. |
@@ -140,7 +139,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish`, `intake` and `capture`.
+  `dispatch/binary-check`, `dispatch/checks-publish` and `capture`. A step that has not run for two days is
+  left out: every step runs at least daily, so it is one the cron no longer has.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
   tokens); it goes to the Worker's log, and `code` classifies it:
@@ -151,16 +151,16 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   | `rate_limited` | HTTP 429, or a message saying rate limit |
   | `timeout` | a timeout or abort |
   | `database` | a Postgres error or a failed connection to it |
-  | `no_token` | `capture` or `intake` skipped: no `GITHUB_TOKEN`; a `dispatch/*` step skipped: no `GITHUB_DISPATCH_TOKEN` |
+  | `no_token` | `capture` skipped: no `GITHUB_TOKEN`; a `dispatch/*` step skipped: no `GITHUB_DISPATCH_TOKEN` |
   | `error` | anything else |
 
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
-  skipped, `intake` when a run failed to ingest (`error`) or it was skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped. The code is the first failure's. `counts` per step (empty when the step threw):
+  skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped. The code is the first failure's. `counts` per step (empty when the step threw):
   `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
-  `dispatch/checks-publish` `{dispatched}`, `intake` `{ingested, refused, failed}`, `capture` `{done, gone, present}`.
+  `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`.
 - `capture.queue`: `capture_queue` rows by `kind` and `status`, with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
   pending row, and `margin_days` the days left until it (negative once passed); both null with
@@ -455,10 +455,9 @@ The one exception since is the temporary [annotation import](#temporary-annotati
 **Temporary, and deleted when `/status`'s `origin_bioconductor` has no row for the release or
 devel version** (`src/import.ts`, its test, the `/admin/import-legacy` route and this section).
 
-Only master builds annotation packages; r-universe doesn't (size). Until the builder intake takes
-the core team's annotation builds
-([#289](https://github.com/seandavi/bioc-infrastructure/issues/289)), 3.25 had no
-`data/annotation` at all. [#322](https://github.com/seandavi/bioc-infrastructure/issues/322)
+Only master builds annotation packages; r-universe doesn't (size). Without this import, 3.25 would
+have no `data/annotation` at all until our own builders make those packages
+([#289](https://github.com/seandavi/bioc-infrastructure/issues/289)). [#322](https://github.com/seandavi/bioc-infrastructure/issues/322)
 decided a one-time import, as an explicit exception to no seeding
 ([#261](https://github.com/seandavi/bioc-infrastructure/issues/261)), for annotation only.
 
@@ -600,55 +599,27 @@ account's R2.
      | tr -d '\r\n' | npx wrangler secret put GITHUB_TOKEN
    ```
 
-## Builder intake (build record v2)
-
-Builds from our own builders, read from their GitHub Actions runs (#297). The seam is
-`record.json` ([build record v2](https://github.com/seandavi/bioc-infrastructure/issues/288)), which the
-builder's last job uploads as an artifact named `record`: one record per run, naming every package
-file the run built with its artifact and sha256. bioc-builder-toy writes it today.
-
-- **Trigger.** The builder's last job POSTs `{gh_repo, run_id}` to `/intake/hint`. Each cron tick the
-  `intake` step also lists each builder's 30 newest completed runs and ingests up to 5 it has not
-  (a failed one up to 5 tries), so a lost hint costs at most a few ticks.
-- **The allowlist** is `BUILDERS` in `src/intake.ts`: per GitHub repository (name and id), its workflow, the
-  branch that counts, the event and environment a pushing job must have, the adapter (`record-v2`) and the trust level (`report` or `publish`). A
-  change to who may build is a pull request. The hint names no adapter or contract: what a run is
-  and how it is read is the allowlist's to say, never the sender's, and `record.json` carries
-  `schema_version`.
-- **Trust** comes from the registry's own reads ([`judge()`](src/intake.ts)). A run of another
-  workflow, or a record naming another run or attempt, is refused. The builder's trust is lowered to
-  `report` when the run is on another branch than the pinned one, or the record's `source.git_url`
-  is not `https://git.bioconductor.org/packages/{package}` (the builder takes any URL, forks
-  included). `reasons` says which, without repeating the URL: reasons are public. The record's own `builder.trust` is ignored.
-- **Bytes.** Every file the record names is copied from its artifact into `cas/`: the zip's
-  directory read by range, the entry streamed (inflated) into an R2 put that carries the record's
-  sha256, so R2 refuses bytes that do not match and the run is `failed`. A file already in `cas/`
-  is not fetched. The source tarball is not opened: `package_versions` and `docs/` hold what
-  publications serve, and the first writer of a row wins, so a report must not write them. The
-  build's git facts stay in its record; publishing a build will read its tarball from `cas/`.
-- **Tables.** `build_runs`, one row per run attempt with the whole record, status, trust and reasons;
-  `build_files`, each stored file keyed by artifact (two configs can build the same file name).
-
-Not yet: nothing is published from here, whatever the trust; the gate reading `build_runs` is
-#297's `candidates` work. The r-universe adapter, `deps`, OIDC on the hint and the logs and check
-text of these runs are also #297's.
-
-### Pushing a build
+## Pushing a build
 
 [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html):
-a builder delivers its own build, and keeps trying until it has a receipt.
+a builder delivers its own build, and keeps trying until it has a receipt. What it sends is
+[build record v2](https://github.com/seandavi/bioc-infrastructure/issues/288): one record per run
+attempt, failed builds too, naming every package file built with its sha256. The registry reads
+nothing from the builder's GitHub Actions run. bioc-builder-toy pushes today.
 
 1. `POST /v1/builds` with the record. The answer lists the files the registry does not have.
 2. `PUT /v1/builds/{id}/files/{sha256}` for each of them.
 3. The same `POST` again. With nothing missing it answers `status: "stored"`: the receipt. A failed
    build that names no files gets it on the first call.
 
+- **The allowlist** is `BUILDERS` in `src/record.ts`: per GitHub repository (name and id), its
+  workflow, the branch that counts, the event and environment a pushing job must have, and the trust
+  level (`report` or `publish`). A change to who may build is a pull request.
 - **Identity.** The builder's job asks GitHub for an OIDC token (`permissions: id-token: write`) with
   audience `https://registry.bioconductor.org`, so it holds no secret. The registry checks the
   signature against GitHub's keys, the issuer, the audience and the dates (a minute of clock
   difference is allowed), then the repository, its id, the workflow file, the branch and the event
-  (`workflow_dispatch`) against `BUILDERS`. Unlike the pull, a run on another branch is refused, not
-  lowered to `report`. The token's run and attempt must be the record's. A token is
+  (`workflow_dispatch`) against `BUILDERS`. The token's run and attempt must be the record's. A token is
   short-lived: ask for a new one when the registry answers 401 `expired`.
 - **The job** that pushes must be in the GitHub environment its `BUILDERS` entry names
   (`environment: registry-push` for bioc-builder-toy). Any job with `id-token: write` can get a
@@ -665,10 +636,21 @@ a builder delivers its own build, and keeps trying until it has a receipt.
   nothing sent can change it. The record's size is still checked against the stored object's.
 - **What a file holds** is not looked at: a tarball that is not the package the record names is stored
   and gets its receipt. Publishing will have to check that.
-- **Beside the pull.** Both write `build_runs` and `build_files`. The sweep and the hint leave a pushed
-  build alone. A push replaces a pull that failed or was refused; a run already ingested with the
-  same record gets its receipt at once.
-- **Trust** is judged as for the pull, and a receipt means stored, not published.
+- **Trust** is the allowlist's ([`judge()`](src/record.ts)); the record's own `builder.trust` is
+  ignored. It is lowered to `report` when the record's `source.git_url` is not
+  `https://git.bioconductor.org/packages/{package}` (the builder takes any URL, forks included).
+  `reasons` says so without repeating the URL: reasons are public.
+- **Tables.** `build_runs`, one row per run attempt with the whole record, status, trust and reasons;
+  `build_files`, each stored file keyed by artifact (two configs can build the same file name). The
+  registry used to pull runs from GitHub itself, so older rows can have status `ingested`, `refused`
+  or `failed` and no `received_at`. A push replaces a `refused` or `failed` one; an `ingested` one
+  with the same record gets its receipt at once.
+
+Nothing is published from here yet, whatever the trust: a receipt means stored. The gate reading
+`build_runs` is the `candidates` work in
+[#297](https://github.com/seandavi/bioc-infrastructure/issues/297). `package_versions` and `docs/`
+are not written either: they hold what publications serve, and the first writer of a row wins, so a
+report must not write them.
 
 A build whose files never all arrive stays `incomplete`; nothing removes it or raises an alarm yet.
 
