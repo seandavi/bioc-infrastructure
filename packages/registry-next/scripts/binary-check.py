@@ -464,10 +464,13 @@ class Check:
         target = self.store / key
         for memory in (MEMORY_GB, min(INSTALL_MEMORY_GB, self.memory)):
             target.mkdir()
+            start = time.monotonic()
             code, out = self.run_container(
                 ["bash", "-c", INSTALL_SH, f"/store/{key}"], [*self.mounts(key, needs), f"{target}:/store/{key}:rw"],
                 {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, network=True, memory=memory,
                 seconds=min(INSTALL_SECONDS, max(1, self.deadline - time.monotonic())))
+            if time.monotonic() - start > 60:
+                print(f"{pkg}: {time.monotonic() - start:.0f} s to install, waiting for memory included, with {memory} GB: {code}", flush=True)
             # What a failed one wrote could fill the disk.
             shutil.rmtree(target if code != DONE else target / ".tmp", ignore_errors=True)
             if code != FAILED:
