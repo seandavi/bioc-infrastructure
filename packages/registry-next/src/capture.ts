@@ -105,7 +105,7 @@ const LOG_HEAD = 64 * 1024;
 // the API redirects to honours ranges but NOT the suffix form — `bytes=-65536`
 // comes back 200 with the entire file — which is why the length is looked up
 // rather than assumed.
-export const ZIP_TAIL = 64 * 1024;
+const ZIP_TAIL = 64 * 1024;
 // A local file header repeats the name and carries its own extra field, so the
 // data does not begin where the central directory alone can say. Over-fetching by
 // this much and reading the real lengths costs ~1KB an entry against a second

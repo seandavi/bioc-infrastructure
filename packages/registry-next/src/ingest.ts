@@ -3,8 +3,9 @@ import type { Sql } from "postgres";
 import { normArch, rMinor } from "./dcf.ts";
 import type { Artifact } from "./gate.ts";
 import { putCasObject, putPackageVersion } from "./store.ts";
-import type { BinaryIn } from "./store.ts";
+import type { BinaryIn, PackageVersionIn } from "./store.ts";
 import { inspectTarball } from "./tarball.ts";
+import type { Limits } from "./tarball.ts";
 
 export type Opened = { body: ReadableStream<Uint8Array>; size: number };
 
@@ -93,10 +94,26 @@ export type SourceExtra = {
   git_url?: string | null; git_branch?: string | null; git_commit?: string | null; git_commit_at?: string | null;
 };
 
-// Reads cas/{sha256} back through the inspector: its documents to docs/{sha256}/, its
-// DESCRIPTION and inventory to package_versions. Idempotent: an existing row means done. Bytes
-// that are not the expected package and version write nothing: the row's git fields and meta
-// are the caller's, and would otherwise stick to another package's version for good.
+// Reads cas/{sha256} back through the inspector: its documents to docs/{sha256}/, its DESCRIPTION and
+// inventory to the package_versions row it returns. Bytes that are not the expected package and version
+// write nothing.
+export async function readSource(
+  bucket: R2Bucket, sha256: string, extra: SourceExtra, expect: { package: string; version: string }, limits?: Limits,
+): Promise<PackageVersionIn> {
+  const obj = await bucket.get(`cas/${sha256}`);
+  if (!obj) throw new Error(`cas/${sha256} is not in the bucket`);
+  const ins = await inspectTarball(obj.body, {
+    expect, limits,
+    onDoc: async (path, bytes) => {
+      await bucket.put(`docs/${sha256}/${path}`, bytes, { httpMetadata: { contentType: contentType(path) } });
+    },
+  });
+  if (ins.sha256 !== sha256) throw new Error(`cas/${sha256} holds bytes hashing to ${ins.sha256}`);
+  return { src_sha256: sha256, package: ins.package, version: ins.version, description: ins.description, files: ins.files, ...extra };
+}
+
+// readSource() into package_versions. Idempotent: an existing row means done. The row's git fields and
+// meta are the caller's, and stick, so it is never written for another package's version.
 export async function ingestSource(
   bucket: R2Bucket, sql: Sql, sha256: string, extra: SourceExtra, expect: { package: string; version: string },
 ): Promise<{ package: string; version: string }> {
@@ -104,20 +121,9 @@ export async function ingestSource(
   if (done && (done.package !== expect.package || done.version !== expect.version))
     throw new Error(`source tarball is ${done.package} ${done.version}, not ${expect.package} ${expect.version}`);
   if (done) return { package: done.package, version: done.version };
-  const obj = await bucket.get(`cas/${sha256}`);
-  if (!obj) throw new Error(`cas/${sha256} is not in the bucket`);
-  const ins = await inspectTarball(obj.body, {
-    expect,
-    onDoc: async (path, bytes) => {
-      await bucket.put(`docs/${sha256}/${path}`, bytes, { httpMetadata: { contentType: contentType(path) } });
-    },
-  });
-  if (ins.sha256 !== sha256) throw new Error(`cas/${sha256} holds bytes hashing to ${ins.sha256}`);
-  await putPackageVersion(sql, {
-    src_sha256: sha256, package: ins.package, version: ins.version,
-    description: ins.description, files: ins.files, ...extra,
-  });
-  return { package: ins.package, version: ins.version };
+  const row = await readSource(bucket, sha256, extra, expect);
+  await putPackageVersion(sql, row);
+  return { package: row.package, version: row.version };
 }
 
 // Spelled as the store keeps it, so planWave() can compare it with a publication's slots.

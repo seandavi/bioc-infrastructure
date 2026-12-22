@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { gzipSync } from "node:zlib";
-import { inspectTarball } from "./tarball.ts";
+import { PUSHED, inspectTarball } from "./tarball.ts";
 
 const tmp = mkdtempSync(join(tmpdir(), "tarball-test-"));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -162,11 +162,57 @@ test("errors", async () => {
   await assert.rejects(inspectTarball(stream(gzipSync(tar({ DESCRIPTION: "Package: x\n" })))), /no Version/);
 });
 
-test("maxUnpacked: an archive that unpacks to more is refused, not read to its end", async () => {
+test("limits: an archive that unpacks to more is refused, not read to its end", async () => {
   const gz = gzipSync(tar({ ...base, "R/zeros": Buffer.alloc(50_000_000) }));
   assert.ok(gz.length < 100_000);
-  await assert.rejects(inspectTarball(stream(gz), { maxUnpacked: 1_000_000 }), /unpacks to over 1000000 bytes/);
-  assert.equal((await inspectTarball(stream(gz), { maxUnpacked: 60_000_000 })).package, "demo");
+  await assert.rejects(inspectTarball(stream(gz), { limits: { ...PUSHED, unpacked: 1_000_000 } }), /unpacks to over 1000000 bytes/);
+  assert.equal((await inspectTarball(stream(gz), { limits: { ...PUSHED, unpacked: 60_000_000 } })).package, "demo");
+});
+
+// A tar of exactly these entries (entry(), below), whatever tar(1) would make of them.
+type E = { name: string; type?: string; body?: string };
+const at = (e: E) => entry(e.name, e.body ?? "", { type: e.type });
+const raw = (es: E[], end = Buffer.alloc(1024)) => gzipSync(Buffer.concat([...es.map(at), end]));
+
+test("limits: what two readers could unpack to two things is refused, and only when asked", async () => {
+  const D: E = { name: "demo/DESCRIPTION", body: DESC }, f = (name: string, o: Partial<E> = {}): E => ({ name, body: "x", ...o });
+  const cases: [string, E[], RegExp, Buffer?][] = [
+    ["a second DESCRIPTION", [D, { ...D, body: DESC.replace("1.2.3", "9") }], /DESCRIPTION" twice/],
+    ["the same path spelled otherwise", [D, { ...D, name: "./demo/DESCRIPTION" }], /twice/],
+    ["DESCRIPTION in another case", [D, f("demo/description")], /second DESCRIPTION/],
+    ["a file twice", [D, f("demo/R/x"), f("demo/R/x")], /twice/],
+    ["a file and a directory", [D, f("demo/R"), f("demo/R/x")], /inside a file/],
+    ["a directory, then a file", [D, f("demo/R/x"), f("demo/R")], /twice/],
+    ["a symbolic link", [D, { name: "demo/R", type: "2" }], /link or a special file/],
+    ["a hard link", [D, { name: "demo/R/x", type: "1" }], /link or a special file/],
+    ["a device", [D, { name: "demo/R/x", type: "3" }], /link or a special file/],
+    ["a directory with contents", [D, f("demo/R/", { type: "5" })], /with contents/],
+    ["a backslash", [D, f("demo/R\\x")], /plain path/],
+    ["a global header", [{ name: "g", type: "g", body: paxRec("path", "demo/x") }, D], /outside|special/],
+    ["a pax size", [{ name: "x", type: "x", body: paxRec("size", "1234567") }, D], /pax header sets size/],
+    ["two names for one entry", [{ name: "L", type: "L", body: "demo/a" }, { name: "x", type: "x", body: paxRec("path", "demo/bbb") }, f("demo/c"), D], /two extension headers/],
+    ["something after the end", [D], /goes on after its end/, Buffer.concat([Buffer.alloc(512), at(f("demo/late")), Buffer.alloc(1024)])],
+  ];
+  for (const [what, es, why, end] of cases) {
+    await assert.rejects(inspectTarball(stream(raw(es, end)), { limits: PUSHED }), why, what);
+    // r-universe's are read as they always were.
+    if (!/size|global/.test(what)) await assert.doesNotReject(inspectTarball(stream(raw(es, end))), what);
+  }
+  const fine = raw([D, f("demo/R/x"), { name: "demo/R/", type: "5" }]);
+  assert.deepEqual(await inspectTarball(stream(fine), { limits: PUSHED }), await inspectTarball(stream(fine)));
+  assert.equal((await inspectTarball(stream(raw([D, f("demo/R/x"), f("demo/R/X")])), { limits: PUSHED })).package, "demo", "two files on Linux");
+  await assert.rejects(inspectTarball(stream(raw([D, f("demo/R/x"), f("demo/R/X")])), { limits: PUSHED, fold: true }), /twice/, "one on macOS");
+});
+
+test("limits: entries, names and documents are counted; long names stop at once", async () => {
+  const many = gzipSync(tar({ ...base, ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`inst/doc/${i}.html`, "x"])) }));
+  const refused = (limits: Partial<typeof PUSHED>, why: RegExp) =>
+    assert.rejects(inspectTarball(stream(many), { limits: { ...PUSHED, ...limits } }), why);
+  await refused({ entries: 30 }, /over 30 entries/);
+  await refused({ names: 500 }, /names in it are over 500 bytes/);
+  await refused({ name: 100 }, /is over 100 bytes/);
+  await refused({ docs: 30 }, /over 30 documents/);
+  await inspectTarball(stream(many), { limits: PUSHED });
 });
 
 test("a blocked consumer stops the inspector from pulling the body (backpressure)", async () => {

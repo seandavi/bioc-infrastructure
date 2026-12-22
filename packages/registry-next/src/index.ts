@@ -150,7 +150,7 @@ app.doc("/openapi.json", {
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
     "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021).",
-    "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
+    "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
     "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
@@ -200,7 +200,8 @@ const Decision = z.object({
 
 app.openapi(createRoute({
   method: "post", path: "/gate",
-  summary: "Would these candidates propagate, and if not why. Read-only.",
+  summary: "A simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. Read-only",
+  description: "It believes what the body says. It does not look at any build, so it does not say whether a stored one is published: that is GET /v1/builds/{id}.",
   request: {
     body: {
       required: true,
@@ -228,6 +229,7 @@ app.openapi(createRoute({
       config: z.object({ gating_r: z.string(), bioccheck: z.enum(["advisory", "blocking"]), replace_seed: z.boolean() }),
       decisions: z.record(z.string(), Decision),
       approved: z.array(z.string()).openapi({ description: "in dependency order" }),
+      simulation: z.literal(true).openapi({ description: "always: a policy applied to what was sent, not a decision about a build" }),
     }), "One decision per candidate"),
     400: json(Err, "Malformed body, or a version with no known R line and no config.gating_r"),
   },
@@ -246,7 +248,7 @@ app.openapi(createRoute({
   const candidates = body.candidates.map((x) => ({ ...x, assigned_to: assignedTo(x.package, v.bioc_version!) }));
   const result = gate(candidates, config, await published(sql, v.bioc_version),
     await knownExternal(sql, v.bioc_version));
-  return c.json({ config, ...result }, 200);
+  return c.json({ config, ...result, simulation: true as const }, 200);
 });
 
 // ---------- /v1/builds ----------
@@ -266,8 +268,8 @@ const Build = Receipt.extend({
   builder: z.string(), gh_repo: z.string(), run_id: z.number(), run_attempt: z.number(),
   received_at: z.string().openapi({ format: "date-time" }), stored_at: z.string().nullable().openapi({ format: "date-time" }),
   publication: z.object({
-    outcome: z.enum(["published", "waiting", "superseded", "rejected"]).nullable()
-      .openapi({ description: "null: not decided, for the first rule in reasons that is not ok, or not yet when all are. waiting: looked at again by the cron" }),
+    outcome: z.enum(["published", "waiting", "superseded", "rejected", "failed"]).nullable()
+      .openapi({ description: "null: not decided, for the first rule in reasons that is not ok, or not yet when all are. published: and the repository's files are written. waiting: looked at again by the cron. failed: given up after errors in the registry. A binary/ rule that is not ok leaves out that binary and decides nothing else" }),
     reasons: Decision.shape.reasons, decided_at: z.string().nullable().openapi({ format: "date-time" }),
   }).openapi({ description: "Whether the registry published this build, and every rule it checked" }),
 });
@@ -575,7 +577,7 @@ const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture or builds" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture or builds" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),

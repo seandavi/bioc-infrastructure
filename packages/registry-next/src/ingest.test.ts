@@ -6,8 +6,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connect } from "./db.ts";
-import { binaryIn, contentType, ingestSource, openArtifact, storeObject } from "./ingest.ts";
+import { binaryIn, contentType, ingestSource, openArtifact, readSource, storeObject } from "./ingest.ts";
 import { testDb } from "./testdb.ts";
+import { PUSHED } from "./tarball.ts";
 import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
@@ -101,6 +102,17 @@ test("openArtifact: r-universe's store, null on 404", async () => {
   await assert.rejects(openArtifact("c".repeat(64), bare), /no content-length/);
   await assert.rejects(openArtifact("c".repeat(64), bare, null), /no content-length/);
   assert.equal((await openArtifact("c".repeat(64), bare, 6))!.size, 6);
+});
+
+test("readSource: with limits the documents it writes are bounded; it leaves the row to its caller", async () => {
+  const { bucket, objects } = testBucket(), want = { package: "demo", version: "3.0" };
+  const gz = tgz({ DESCRIPTION: "Package: demo\nVersion: 3.0\nLicense: MIT\n", ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`inst/doc/${i}.R`, "x"])) });
+  await bucket.put(`cas/${sha(gz)}`, gz);
+  await assert.rejects(readSource(bucket, sha(gz), {}, want, { ...PUSHED, docs: 5 }), /over 5 documents/);
+  assert.equal([...objects.keys()].filter((k) => k.startsWith("docs/")).length, 5);
+  const row = await readSource(bucket, sha(gz), { git_branch: "devel" }, want, PUSHED);
+  assert.deepEqual([row.src_sha256, row.package, row.version, row.git_branch, row.description.License], [sha(gz), "demo", "3.0", "devel", "MIT"]);
+  assert.equal((await db.sql`select 1 from package_versions where src_sha256 = ${sha(gz)}`).length, 0);
 });
 
 test("ingestSource: the package_versions row and the documents, once", async () => {

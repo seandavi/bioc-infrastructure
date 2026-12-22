@@ -5,10 +5,10 @@
     "trust": "report",
     "gh_repo": "seandavi/bioc-builder-toy",
     "workflow_ref": "seandavi/bioc-builder-toy/.github/workflows/build-package.yml@refs/heads/main",
-    "run_id": 50957742733,
+    "run_id": 50965836137,
     "run_attempt": 1,
-    "run_url": "https://github.com/seandavi/bioc-builder-toy/actions/runs/50957742733",
-    "correlation_id": "trial1-gesel-devel"
+    "run_url": "https://github.com/seandavi/bioc-builder-toy/actions/runs/50965836137",
+    "correlation_id": "gesel-d897ba73-3336487b"
   },
   "package": "gesel",
   "version": "1.1.1",
@@ -18,29 +18,31 @@
     "ref": "d897ba73c5706a5640b46bece2e6adb87a89d8f7",
     "branch": "devel",
     "commit": "d897ba73c5706a5640b46bece2e6adb87a89d8f7",
-    "subdir": null
+    "subdir": null,
+    "branch_head": true
   },
   "bioc_branch": "devel",
   "universe": "bioc",
+  "skip": null,
   "tarball": {
     "file": "gesel_1.1.1.tar.gz",
-    "sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf",
+    "sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163",
     "size_bytes": 282818,
     "artifact": "package-source",
-    "artifact_id": 17505087254,
+    "artifact_id": 17507918408,
     "attempt": 1,
     "inherited": false
   },
   "jobs": [
     {
-      "job_id": 157312479148,
+      "job_id": 157339141452,
       "name": "resolve",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T02:51:20Z",
-      "completed_at": "2026-12-22T02:51:30Z",
-      "runner": "GitHub Actions 1000030248",
+      "started_at": "2026-12-22T03:45:07Z",
+      "completed_at": "2026-12-22T03:45:14Z",
+      "runner": "GitHub Actions 1000030382",
       "labels": [
         "ubuntu-latest"
       ],
@@ -51,14 +53,14 @@
       "artifact": null
     },
     {
-      "job_id": 157312618322,
+      "job_id": 157339264327,
       "name": "build / source",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T02:51:37Z",
-      "completed_at": "2026-12-22T02:55:04Z",
-      "runner": "GitHub Actions 1000030249",
+      "started_at": "2026-12-22T03:45:21Z",
+      "completed_at": "2026-12-22T03:48:22Z",
+      "runner": "GitHub Actions 1000030385",
       "labels": [
         "ubuntu-26.04"
       ],
@@ -67,24 +69,24 @@
       "r_version": "4.7.0",
       "verdict": "OK",
       "artifact": {
-        "id": 17505087254,
+        "id": 17507918408,
         "name": "package-source",
-        "digest": "sha256:50704087b8ff1c335cc6f699afc720ebf30639355f6287c39d021d802032a251",
+        "digest": "sha256:ef2b19b1f6a7b0df2f7ee10f63f4873d3d67d763adea9b0949999257dc8fae17",
         "attempt": 1,
         "inherited": false,
         "file": "gesel_1.1.1.tar.gz",
-        "sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
+        "sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
       }
     },
     {
-      "job_id": 157314355909,
+      "job_id": 157340777991,
       "name": "build / windows-devel-arm64",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T02:55:06Z",
-      "completed_at": "2026-12-22T03:01:12Z",
-      "runner": "GitHub Actions 1000030259",
+      "started_at": "2026-12-22T03:48:25Z",
+      "completed_at": "2026-12-22T03:55:23Z",
+      "runner": "GitHub Actions 1000030391",
       "labels": [
         "windows-11-arm"
       ],
@@ -93,76 +95,24 @@
       "r_version": "4.7.0",
       "verdict": "OK",
       "artifact": {
-        "id": 17505571937,
+        "id": 17509300834,
         "name": "package-windows-devel-arm64",
-        "digest": "sha256:c9445a959ab28a731c21593482574b6195b0fb7c7eb8bb363ce967a7cf6149e1",
+        "digest": "sha256:9d499590dad2aa6cb08b5fec7f1c839a1d3ed39d56df6db9603ded42988e8caa",
         "attempt": 1,
         "inherited": false,
         "file": "gesel_1.1.1.zip",
-        "sha256": "67736092bf6173418703d50a0c9982582e833f0a695b560cf18287f67e77b7d4"
+        "sha256": "0bc8f62795174416351398bead79154ef2566c898beaa405c58e0ae2d7e74258"
       }
     },
     {
-      "job_id": 157314355910,
-      "name": "build / windows-devel-x86_64",
-      "conclusion": "success",
-      "attempt": 1,
-      "inherited": false,
-      "started_at": "2026-12-22T02:55:06Z",
-      "completed_at": "2026-12-22T02:58:22Z",
-      "runner": "GitHub Actions 1000030260",
-      "labels": [
-        "windows-2025"
-      ],
-      "image": null,
-      "config": "windows-devel-x86_64",
-      "r_version": "4.7.0",
-      "verdict": "OK",
-      "artifact": {
-        "id": 17504637925,
-        "name": "package-windows-devel-x86_64",
-        "digest": "sha256:a41c084fa0417adf70f5f36ac4694ebfd773263308c8f9b696fc41b28393a796",
-        "attempt": 1,
-        "inherited": false,
-        "file": "gesel_1.1.1.zip",
-        "sha256": "7abf28ad01118f39693e2ce43706e2b5937c9746bf2e003ee850dd98aa176352"
-      }
-    },
-    {
-      "job_id": 157314355974,
-      "name": "build / linux-devel-x86_64",
-      "conclusion": "success",
-      "attempt": 1,
-      "inherited": false,
-      "started_at": "2026-12-22T02:55:11Z",
-      "completed_at": "2026-12-22T02:58:34Z",
-      "runner": "GitHub Actions 1000030258",
-      "labels": [
-        "ubuntu-26.04"
-      ],
-      "image": "ghcr.io/r-universe-org/base-image@sha256:0b63a8b894f552bde6c0628f8fbdf5065c45a2a1912a303cb9faad4269f492c6",
-      "config": "linux-devel-x86_64",
-      "r_version": "4.7.0",
-      "verdict": "OK",
-      "artifact": {
-        "id": 17506060400,
-        "name": "package-linux-devel-x86_64",
-        "digest": "sha256:3e5292b7aece6dcdb7af370f57829ad533d56bd452c385349e86c37a2fb3c195",
-        "attempt": 1,
-        "inherited": false,
-        "file": "gesel_1.1.1_R_x86_64-pc-linux-gnu.tar.gz",
-        "sha256": "1a9bb4b37f06392223c532fe38bacfdbcb7dfad58c2c5cd52c7d68a400fcfbe8"
-      }
-    },
-    {
-      "job_id": 157314355980,
+      "job_id": 157340777993,
       "name": "build / bioc-checks",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T02:55:11Z",
-      "completed_at": "2026-12-22T02:58:01Z",
-      "runner": "GitHub Actions 1000030257",
+      "started_at": "2026-12-22T03:48:28Z",
+      "completed_at": "2026-12-22T03:51:07Z",
+      "runner": "GitHub Actions 1000030388",
       "labels": [
         "ubuntu-26.04"
       ],
@@ -171,9 +121,9 @@
       "r_version": "4.7.0",
       "verdict": "WARNING",
       "artifact": {
-        "id": 17505692159,
+        "id": 17509037221,
         "name": "bioc-checks",
-        "digest": "sha256:8a1897b7220567dfd1fd0fd1ddce1f89b827ff64418c8a30c8f0da40df866de5",
+        "digest": "sha256:81faea990124e6c7c1caf9b1d16da7fa42db076f6e6a35272974cc70a4ee2b5a",
         "attempt": 1,
         "inherited": false,
         "file": null,
@@ -181,14 +131,66 @@
       }
     },
     {
-      "job_id": 157314356052,
+      "job_id": 157340778025,
+      "name": "build / linux-devel-x86_64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:48:29Z",
+      "completed_at": "2026-12-22T03:51:39Z",
+      "runner": "GitHub Actions 1000030389",
+      "labels": [
+        "ubuntu-26.04"
+      ],
+      "image": "ghcr.io/r-universe-org/base-image@sha256:0b63a8b894f552bde6c0628f8fbdf5065c45a2a1912a303cb9faad4269f492c6",
+      "config": "linux-devel-x86_64",
+      "r_version": "4.7.0",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17509325466,
+        "name": "package-linux-devel-x86_64",
+        "digest": "sha256:1985b9f257c03f21272fd229699fe8cbba52131209b3a2707919386d288248f1",
+        "attempt": 1,
+        "inherited": false,
+        "file": "gesel_1.1.1_R_x86_64-pc-linux-gnu.tar.gz",
+        "sha256": "ef7d1ecd9b704e28ef0eec463329e5bb87dd7d5858c3ccf3307a8e4c37ce450e"
+      }
+    },
+    {
+      "job_id": 157340778039,
+      "name": "build / windows-devel-x86_64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:48:25Z",
+      "completed_at": "2026-12-22T03:52:33Z",
+      "runner": "GitHub Actions 1000030390",
+      "labels": [
+        "windows-2025"
+      ],
+      "image": null,
+      "config": "windows-devel-x86_64",
+      "r_version": "4.7.0",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17509235685,
+        "name": "package-windows-devel-x86_64",
+        "digest": "sha256:6caa95f69f09b21a942b3d62ef9866aa5fc825be457c32dda9bae90ef9240237",
+        "attempt": 1,
+        "inherited": false,
+        "file": "gesel_1.1.1.zip",
+        "sha256": "f2cfeb0c000c46dfa891b485f850e546a5b99680c2faddc4e34a3ea0f3bc5266"
+      }
+    },
+    {
+      "job_id": 157340778041,
       "name": "build / linux-devel-arm64",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T02:55:09Z",
-      "completed_at": "2026-12-22T02:58:56Z",
-      "runner": "GitHub Actions 1000030261",
+      "started_at": "2026-12-22T03:48:27Z",
+      "completed_at": "2026-12-22T03:51:33Z",
+      "runner": "GitHub Actions 1000030392",
       "labels": [
         "ubuntu-26.04-arm"
       ],
@@ -197,24 +199,24 @@
       "r_version": "4.7.0",
       "verdict": "OK",
       "artifact": {
-        "id": 17505142630,
+        "id": 17509665100,
         "name": "package-linux-devel-arm64",
-        "digest": "sha256:95790e845f6a80fd6dc60033af929a4c26849375aaa165d27c5811eba619f376",
+        "digest": "sha256:3b59e4b7fa3d8fa7989bba581d46e4cc511b6f30e04217ee386a0787269f2b07",
         "attempt": 1,
         "inherited": false,
         "file": "gesel_1.1.1_R_aarch64-unknown-linux-gnu.tar.gz",
-        "sha256": "4a5b733541cdc61cd56c8cf8f9c890ca22fd134558e6adba1c43628800910c48"
+        "sha256": "ea3556d55596620c2dc3ec413ef47565a9452d93136ad03a8c890c3989713b04"
       }
     },
     {
-      "job_id": 157317312608,
+      "job_id": 157344135435,
       "name": "docker / docker-devel-arm64",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T03:01:17Z",
-      "completed_at": "2026-12-22T03:02:23Z",
-      "runner": "GitHub Actions 1000030288",
+      "started_at": "2026-12-22T03:55:28Z",
+      "completed_at": "2026-12-22T03:56:22Z",
+      "runner": "GitHub Actions 1000030403",
       "labels": [
         "ubuntu-26.04-arm"
       ],
@@ -223,24 +225,24 @@
       "r_version": "4.7.0",
       "verdict": "OK",
       "artifact": {
-        "id": 17505836494,
+        "id": 17509226308,
         "name": "package-docker-devel-arm64",
-        "digest": "sha256:8b1b57bcc6f32950de8c2f847eacb2d522f9a70077aacbd9574d7a2d2dd8dccf",
+        "digest": "sha256:aa6235a441904fb472bf6dfe7f805895c19e4e0ef6ccf34dc8ae302670a731e4",
         "attempt": 1,
         "inherited": false,
         "file": "gesel_1.1.1_R_aarch64-unknown-linux-gnu.tar.gz",
-        "sha256": "d34392c4b96bf8223de5ec853c65baf59b2ceea38691bde4ef348822a18bd8fe"
+        "sha256": "39c868b75310c6ed288b51ea6755c0dc851d56195316ecb4bf1083c59d1432a5"
       }
     },
     {
-      "job_id": 157317312625,
+      "job_id": 157344135488,
       "name": "docker / docker-devel-x86_64",
       "conclusion": "success",
       "attempt": 1,
       "inherited": false,
-      "started_at": "2026-12-22T03:01:19Z",
-      "completed_at": "2026-12-22T03:02:38Z",
-      "runner": "GitHub Actions 1000030287",
+      "started_at": "2026-12-22T03:55:30Z",
+      "completed_at": "2026-12-22T03:56:48Z",
+      "runner": "GitHub Actions 1000030404",
       "labels": [
         "ubuntu-26.04"
       ],
@@ -249,23 +251,23 @@
       "r_version": "4.7.0",
       "verdict": "OK",
       "artifact": {
-        "id": 17506420683,
+        "id": 17507914286,
         "name": "package-docker-devel-x86_64",
-        "digest": "sha256:5b50ef79b04f8b87d0c5e93a81bbb0ad3dbd7d1614c04448f4063c419b0404d2",
+        "digest": "sha256:3a80f9669808b6bcbdd47a80af57c139c955eb1d8ac497f32cde74221f551a4c",
         "attempt": 1,
         "inherited": false,
         "file": "gesel_1.1.1_R_x86_64-pc-linux-gnu.tar.gz",
-        "sha256": "6dad0a41fe77c431cae4912ed029b0727537563a0998616c9ce34f4ead36d2f5"
+        "sha256": "dfa2c5d32ac9cba8e8746fe367a8d2ae3993a611b53e9180b6d5d982be7e9404"
       }
     }
   ],
   "binaries": [
     {
       "file": "gesel_1.1.1.zip",
-      "sha256": "67736092bf6173418703d50a0c9982582e833f0a695b560cf18287f67e77b7d4",
-      "size_bytes": 777688,
+      "sha256": "0bc8f62795174416351398bead79154ef2566c898beaa405c58e0ae2d7e74258",
+      "size_bytes": 777810,
       "artifact": "package-windows-devel-arm64",
-      "artifact_id": 17505571937,
+      "artifact_id": 17509300834,
       "attempt": 1,
       "inherited": false,
       "os": "windows",
@@ -275,33 +277,16 @@
       "image": null,
       "r_version": "4.7.0",
       "check": "OK",
-      "job_id": 157314355909,
-      "source_sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
-    },
-    {
-      "file": "gesel_1.1.1.zip",
-      "sha256": "7abf28ad01118f39693e2ce43706e2b5937c9746bf2e003ee850dd98aa176352",
-      "size_bytes": 964726,
-      "artifact": "package-windows-devel-x86_64",
-      "artifact_id": 17504637925,
-      "attempt": 1,
-      "inherited": false,
-      "os": "windows",
-      "distro": "windows",
-      "arch": "x86_64",
-      "config": "windows-devel-x86_64",
-      "image": null,
-      "r_version": "4.7.0",
-      "check": "OK",
-      "job_id": 157314355910,
-      "source_sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
+      "job_id": 157340777991,
+      "source_artifact_id": 17507918408,
+      "source_sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
     },
     {
       "file": "gesel_1.1.1_R_x86_64-pc-linux-gnu.tar.gz",
-      "sha256": "1a9bb4b37f06392223c532fe38bacfdbcb7dfad58c2c5cd52c7d68a400fcfbe8",
-      "size_bytes": 520983,
+      "sha256": "ef7d1ecd9b704e28ef0eec463329e5bb87dd7d5858c3ccf3307a8e4c37ce450e",
+      "size_bytes": 521352,
       "artifact": "package-linux-devel-x86_64",
-      "artifact_id": 17506060400,
+      "artifact_id": 17509325466,
       "attempt": 1,
       "inherited": false,
       "os": "linux",
@@ -311,15 +296,35 @@
       "image": "ghcr.io/r-universe-org/base-image@sha256:0b63a8b894f552bde6c0628f8fbdf5065c45a2a1912a303cb9faad4269f492c6",
       "r_version": "4.7.0",
       "check": "OK",
-      "job_id": 157314355974,
-      "source_sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
+      "job_id": 157340778025,
+      "source_artifact_id": 17507918408,
+      "source_sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
+    },
+    {
+      "file": "gesel_1.1.1.zip",
+      "sha256": "f2cfeb0c000c46dfa891b485f850e546a5b99680c2faddc4e34a3ea0f3bc5266",
+      "size_bytes": 965155,
+      "artifact": "package-windows-devel-x86_64",
+      "artifact_id": 17509235685,
+      "attempt": 1,
+      "inherited": false,
+      "os": "windows",
+      "distro": "windows",
+      "arch": "x86_64",
+      "config": "windows-devel-x86_64",
+      "image": null,
+      "r_version": "4.7.0",
+      "check": "OK",
+      "job_id": 157340778039,
+      "source_artifact_id": 17507918408,
+      "source_sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
     },
     {
       "file": "gesel_1.1.1_R_aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "4a5b733541cdc61cd56c8cf8f9c890ca22fd134558e6adba1c43628800910c48",
-      "size_bytes": 509845,
+      "sha256": "ea3556d55596620c2dc3ec413ef47565a9452d93136ad03a8c890c3989713b04",
+      "size_bytes": 509707,
       "artifact": "package-linux-devel-arm64",
-      "artifact_id": 17505142630,
+      "artifact_id": 17509665100,
       "attempt": 1,
       "inherited": false,
       "os": "linux",
@@ -329,15 +334,16 @@
       "image": "ghcr.io/r-universe-org/base-image@sha256:0b63a8b894f552bde6c0628f8fbdf5065c45a2a1912a303cb9faad4269f492c6",
       "r_version": "4.7.0",
       "check": "OK",
-      "job_id": 157314356052,
-      "source_sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
+      "job_id": 157340778041,
+      "source_artifact_id": 17507918408,
+      "source_sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
     },
     {
       "file": "gesel_1.1.1_R_aarch64-unknown-linux-gnu.tar.gz",
-      "sha256": "d34392c4b96bf8223de5ec853c65baf59b2ceea38691bde4ef348822a18bd8fe",
-      "size_bytes": 1547067,
+      "sha256": "39c868b75310c6ed288b51ea6755c0dc851d56195316ecb4bf1083c59d1432a5",
+      "size_bytes": 1547561,
       "artifact": "package-docker-devel-arm64",
-      "artifact_id": 17505836494,
+      "artifact_id": 17509226308,
       "attempt": 1,
       "inherited": false,
       "os": "linux",
@@ -347,15 +353,16 @@
       "image": "bioconductor/bioconductor_docker@sha256:8a174908d11390c35f74cba7fa4a03985a48e02680dc6789f80aeb0d4e711fc9",
       "r_version": "4.7.0",
       "check": "OK",
-      "job_id": 157317312608,
-      "source_sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
+      "job_id": 157344135435,
+      "source_artifact_id": 17507918408,
+      "source_sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
     },
     {
       "file": "gesel_1.1.1_R_x86_64-pc-linux-gnu.tar.gz",
-      "sha256": "6dad0a41fe77c431cae4912ed029b0727537563a0998616c9ce34f4ead36d2f5",
-      "size_bytes": 1598384,
+      "sha256": "dfa2c5d32ac9cba8e8746fe367a8d2ae3993a611b53e9180b6d5d982be7e9404",
+      "size_bytes": 1598842,
       "artifact": "package-docker-devel-x86_64",
-      "artifact_id": 17506420683,
+      "artifact_id": 17507914286,
       "attempt": 1,
       "inherited": false,
       "os": "linux",
@@ -365,8 +372,9 @@
       "image": "bioconductor/bioconductor_docker@sha256:69ebf944612c043505dde0a27fe322681f4ccd5385a2952b00045e5cfec91a0c",
       "r_version": "4.7.0",
       "check": "OK",
-      "job_id": 157317312625,
-      "source_sha256": "b8b5b1748f50225e5165e63c29fc91745eff8c07261e0d93343e3d1b61d3bddf"
+      "job_id": 157344135488,
+      "source_artifact_id": 17507918408,
+      "source_sha256": "78ee02bbb39206843626f1929388fac3a4803b063841a7765fd6dadd6dae9163"
     }
   ]
 }

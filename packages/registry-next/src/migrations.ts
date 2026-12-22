@@ -1,9 +1,11 @@
 // Schema migrations, as SQL in TypeScript so the same list runs under node --test and in the
 // Worker (POST /admin/migrate) without a bundler rule for .sql files. Append only: never edit
 // a migration that has been applied anywhere.
-import type { Sql } from "postgres";
+import type { Sql, TransactionSql } from "postgres";
 
-export const MIGRATIONS: { id: string; sql: string }[] = [
+// `online`: statements for a table in use, that cannot be in a transaction or would hold its locks too long
+// in one. Each must be harmless to repeat, and to stop after.
+export const MIGRATIONS: { id: string; sql: string; online?: string[] }[] = [
   {
     id: "0001_init",
     sql: `
@@ -412,41 +414,76 @@ create index build_runs_run on build_runs (run_id, run_attempt);
   {
     id: "0018_publish_pushed_builds",
     sql: `
+-- Applied before the Worker that needs it takes traffic, so the one before runs on it for a while: only
+-- additions, and nothing that reads a table while it holds the table's lock (0019 does that part).
 -- What the registry decided about a stored build of an assigned package (builds.ts), with every rule's
--- result: null until it was looked at, 'waiting' while it is looked at again.
+-- result: null until it was looked at, 'waiting' while it is looked at again, 'failed' once it no longer is.
 alter table build_runs
-  add column outcome text check (outcome in ('published', 'waiting', 'superseded', 'rejected')),
+  add column outcome text,
   add column decision jsonb,                   -- [{rule, ok, detail}], public
   add column decided_at timestamptz,
-  add column attempts int not null default 0;  -- times taken up since one last ended
+  add column attempts int not null default 0;  -- times taken up in a row without coming to an end
+alter table build_runs add constraint build_runs_outcome_check
+  check (outcome in ('published', 'waiting', 'superseded', 'rejected', 'failed')) not valid;
 -- The build a publication came from, '<run_id>-<run_attempt>', whose builder is then its origin.
 alter table publications add column build_id text;
-create unique index publications_build on publications (build_id) where build_id is not null;
 alter table publications drop constraint publications_origin_check,
   add constraint publications_origin_check
-    check (origin in ('r-universe', 'bioc-build', 'bioconductor') or build_id is not null);
+    check (origin in ('r-universe', 'bioc-build', 'bioconductor') or build_id is not null) not valid;
+-- ASSIGNMENTS (record.ts) as the cron last saw it (syncAssignments()), where publish() can check it.
+create table assignments (
+  bioc_version text not null,
+  package      text not null,
+  builder      text not null,
+  primary key (bioc_version, package)
+);
 `,
+  },
+  {
+    id: "0019_publish_pushed_builds_online",
+    sql: "",
+    // The first undoes an index that a call stopped half way left unusable.
+    online: [
+      "drop index concurrently if exists publications_build",
+      "create unique index concurrently publications_build on publications (build_id) where build_id is not null",
+      "alter table build_runs validate constraint build_runs_outcome_check",
+      "alter table publications validate constraint publications_origin_check",
+    ],
   },
 ];
 
-// Applies pending migrations in one transaction, under an advisory lock so two callers
-// cannot interleave. Returns the ids it applied.
-export async function migrate(sql: Sql): Promise<string[]> {
-  return sql.begin(async (tx) => {
-    await tx`select pg_advisory_xact_lock(7203113)`;
-    // A migration waiting for a table's lock holds up every query that comes after it. So give up
-    // soon: the transaction rolls back, nothing is applied, and the call can be made again.
-    await tx`set local lock_timeout = '5s'`;
-    await tx`create table if not exists schema_migrations (
-      id text primary key, applied_at timestamptz not null default now())`;
-    const done = new Set((await tx`select id from schema_migrations`).map((r) => r.id as string));
-    const applied: string[] = [];
-    for (const m of MIGRATIONS) {
-      if (done.has(m.id)) continue;
-      await tx.unsafe(m.sql);
-      await tx`insert into schema_migrations (id) values (${m.id})`;
-      applied.push(m.id);
-    }
-    return applied;
-  }) as Promise<string[]>;
+// Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an
+// advisory lock so two callers cannot interleave. An `online` one is run statement by statement, each on
+// its own, and noted once all are done. Returns the ids it applied.
+export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
+  const applied: string[] = [];
+  const pending = async (db: Sql | TransactionSql) => {
+    const done = new Set((await db`select id from schema_migrations`).map((r) => r.id as string));
+    return list.filter((m) => !done.has(m.id));
+  };
+  for (;;) {
+    const ran = await sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(7203113)`;
+      // A migration waiting for a table's lock holds up every query that comes after it. So give up
+      // soon: the transaction rolls back, nothing of it is applied, and the call can be made again.
+      await tx`set local lock_timeout = '5s'`;
+      await tx`create table if not exists schema_migrations (
+        id text primary key, applied_at timestamptz not null default now())`;
+      const ids: string[] = [];
+      for (const m of await pending(tx)) {
+        if (m.online) break;
+        await tx.unsafe(m.sql);
+        await tx`insert into schema_migrations (id) values (${m.id})`;
+        ids.push(m.id);
+      }
+      return ids;
+    }) as string[];
+    applied.push(...ran);
+    const [next] = await pending(sql);
+    if (!next) return applied;
+    if (!next.online) continue;
+    for (const statement of next.online) await sql.unsafe(statement);
+    await sql`insert into schema_migrations (id) values (${next.id}) on conflict do nothing`;
+    applied.push(next.id);
+  }
 }

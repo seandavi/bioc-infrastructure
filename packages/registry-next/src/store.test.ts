@@ -321,6 +321,51 @@ test("migration 0008 puts every existing publication and version at revision 1",
   }
 });
 
+// The schema before migration `id`, as migrate() left it.
+async function schemaBefore(id: string) {
+  const old = await testDb({ migrate: false }), before = MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.id === id));
+  await migrate(old.sql, before);
+  return old;
+}
+
+test("migrations 0018 and 0019: the Worker of before goes on publishing on them, and no table is read under a lock that shuts it", async () => {
+  const old = await schemaBefore("0018_publish_pushed_builds");
+  try {
+    const run = (o: string) => old.sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status) values ('a/b', ${o}, 1, 'x', 'stored')`;
+    const pub = async (pkg: string) => { // as the Worker of before writes one
+      await old.sql`insert into cas_objects (sha256, size_bytes) values (${hex(pkg)}, 1)`;
+      await old.sql`insert into package_versions (src_sha256, package, version, description) values (${hex(pkg)}, ${pkg}, '1.0', '{}')`;
+      return old.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, bioccheck, archs, revision)
+        values ('3.24', 'bioc', ${pkg}, '1.0', ${hex(pkg)}, 'r-universe', null, '{linux}', 1)`;
+    };
+    await pub("a");
+    await run("1");
+    const [first, online] = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.id === "0018_publish_pushed_builds"));
+    const checks = async () => (await old.sql`select convalidated as v from pg_constraint
+      where conname in ('build_runs_outcome_check', 'publications_origin_check')`).map((r) => r.v);
+    await migrate(old.sql, MIGRATIONS.slice(0, MIGRATIONS.indexOf(first) + 1));
+    assert.deepEqual([await checks(), (await old.sql`select to_regclass('publications_build') as i`)[0].i], [[false, false], null], "0018 reads no table");
+    await pub("b");
+    await run("2");
+    await assert.rejects(old.sql`update publications set origin = 'someone'`, /publications_origin_check/, "new rows are checked all the same");
+    await assert.rejects(old.sql`update build_runs set outcome = 'other'`, /build_runs_outcome_check/);
+
+    // 0019 goes on under the Worker's own locks, and after a call that died in it.
+    await old.sql`update publications set build_id = '1-1' where package in ('a', 'b')`;
+    await assert.rejects(migrate(old.sql), { code: "23505" });
+    assert.equal((await old.sql`select indisvalid as v from pg_index where indexrelid = 'publications_build'::regclass`)[0].v, false);
+    await old.sql`update publications set build_id = null`;
+    assert.deepEqual(await migrate(old.sql), [online.id]);
+    assert.equal((await old.sql`select indisvalid as v from pg_index where indexrelid = 'publications_build'::regclass`)[0].v, true);
+    assert.deepEqual(await checks(), [true, true]);
+    assert.ok(online.online!.every((s) => /\bconcurrently\b|\bvalidate constraint\b/.test(s)));
+    await pub("c");
+    assert.deepEqual(await migrate(old.sql), []);
+  } finally {
+    await old.close();
+  }
+});
+
 test("migrate() gives up on a table another transaction holds, applies nothing, and works when called again", async () => {
   const old = await testDb({ migrate: false });
   try {

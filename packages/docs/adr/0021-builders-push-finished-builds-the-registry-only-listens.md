@@ -74,7 +74,9 @@ and publish nothing.
 
 The token says which run delivered a build, not that what the build says is true. Check verdicts are
 the package job's own claim, as on r-universe: that job runs the package's code, which can write any
-result. A package can misreport itself, but it must not be able to affect another package.
+result. A package can misreport itself, but it must not be able to affect another package. And what is
+missing or unknown is never read as good: a build without a verdict or an R version from every job it must
+have is not published.
 
 So before publishing, the registry checks for itself what it can: that the commit is the branch's head
 on git.bioconductor.org at that moment, that the source tarball is that package and version, and that
@@ -82,10 +84,12 @@ each binary is a built package of the same name, version, platform and R line. A
 say what it must (whether platforms were skipped, for one) is not published. The build's page says which rule
 stopped it.
 
-For an assigned package the Linux binaries are the builder's own, from r-universe's workflow and image,
-in the layout and with the load check of
+A binary that failed, or is not what it should be, is left out, and the source still published. For an
+assigned package the Linux binaries are to be the builder's own, from r-universe's workflow and image, in
+the layout and with the load check of
 [ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html),
-which takes them from r-universe. Those built in the container image stay evidence.
+which takes them from r-universe. Until that check runs each package apart from the others, they are not
+published. Those built in the container image stay evidence.
 
 ### The scheduler
 
@@ -139,6 +143,6 @@ code until the results match.
 - 2026-12-21: no automatic retries until #365 defines failure categories; the first draft had one
   after an infrastructure failure.
 - 2026-12-21: what the registry checks before it publishes, one producer per package and version, and
-  whose Linux binaries an assigned package has.
+  whose Linux binaries an assigned package has: none, until the load check runs packages apart.
 - 2026-12-21: check verdicts are the package job's own claim; the registry's pull of builders' GitHub
   Actions runs is removed.

@@ -277,7 +277,8 @@ export function gate(
     rule("version-parse", R_VER.test(c.version), c.version);
     // hasOwn: a package named constructor or toString is not an Object.prototype member.
     const prev = Object.hasOwn(published, c.package) ? published[c.package] : undefined;
-    const vg = versionGate(c.version, prev, config.replace_seed);
+    // publish() refuses a pushed build the seed's own version, and nobody else may publish an assigned package.
+    const vg = versionGate(c.version, prev, config.replace_seed && !c.assigned_to);
     rule("version-gate", vg.ok, vg.detail);
     if (c.manifest !== undefined) {
       const m = c.manifest;

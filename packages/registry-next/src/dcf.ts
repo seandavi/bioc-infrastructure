@@ -74,7 +74,7 @@ export const normArch = (s: string) => {
   return t === "aarch64" ? "arm64" : t === "amd64" ? "x86_64" : t;
 };
 
-export function matchSel(b: Binary, s: Sel): boolean {
+export function matchSel(b: Pick<Binary, "os" | "r_minor" | "arch" | "distro">, s: Sel): boolean {
   if (b.os !== s.os) return false;
   if (s.r && rMinor(b.r_minor) !== s.r) return false;
   // A package with no compiled code builds one arch-independent binary and r-universe omits

@@ -9,7 +9,8 @@
   (the registry writes bytes)
 - **Amended by:** [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html)
   (draft): a package assigned to a builder of ours takes its Linux binaries from that builder, built
-  by r-universe's workflow in r-universe's image
+  by r-universe's workflow in r-universe's image, once the load check runs each package apart; none
+  until then
 
 ## Context
 

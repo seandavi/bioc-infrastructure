@@ -24,8 +24,9 @@ export const BUILDERS: Builder[] = [{
 
 // Which builder publishes a package in a Bioconductor version, in place of r-universe. Being assigned
 // a package and being trusted to publish are independent, and a build needs both. An assigned
-// package's r-universe records are still observed but publish nothing; with the line gone, the next
-// observation publishes again. A line is a reviewed pull request, as BUILDERS is.
+// package's r-universe records are still observed but publish nothing; with the line gone, the newest
+// observation is planned again (syncAssignments(), store.ts, which keeps the list where publish() checks
+// it). A line is a reviewed pull request, as BUILDERS is.
 export type Assignment = { package: string; bioc_version: string; builder: Builder["id"] };
 export const ASSIGNMENTS: Assignment[] = [];
 export const assignedTo = (pkg: string, bioc_version: string, list = ASSIGNMENTS): Builder["id"] | undefined =>
