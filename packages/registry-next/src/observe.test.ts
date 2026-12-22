@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DB_SOCKETS, connect } from "./db.ts";
+import { DB_SOCKETS, connect, drop, lost } from "./db.ts";
 import { COPIES, branchVersion, classify, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
 import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
@@ -19,6 +19,7 @@ import { drain } from "./capture.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import type { BiocVersion, CurrentPub } from "./store.ts";
 import { testDb } from "./testdb.ts";
+import { cutProxy } from "./testproxy.ts";
 import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
@@ -739,4 +740,31 @@ test("#261: a failure-only package files under its newest publication's reposito
   // With no jobs row to say, checkRows falls back on the newest publication itself.
   await db.sql`delete from jobs where package = 'HMP2Data'`;
   assert.equal((await packageDoc(sql, "3.24", "HMP2Data"))!.repo, "data/experiment");
+});
+
+test("observe: a lost database connection ends the call; the next publishes what is left and writes every file (#372)", async () => {
+  const proxy = await cutProxy(db.url), names = ["Lb", "Lc", "Ld"];
+  try {
+    const digest = await observed("bioc", await Promise.all(names.map((p) => source("bioc", p, "1.0", { RemoteRef: "HEAD" }))));
+    const calls: string[] = [];
+    const once = async () => {
+      const s = connect({ HYPERDRIVE: { connectionString: proxy.url } });
+      try {
+        return await observe(env, s, "bioc", { limit: 10, fetch: noNetwork, write: async (t) => (calls.push(...t.map((x) => x.join("/"))), []) });
+      } finally { await drop(s); }
+    };
+    const mine = async () => (await db.sql`select package from publications where package in ('Lb', 'Lc', 'Ld') order by 1`).map((r) => r.package);
+    // The first publication's commit went through, and its answer was lost; then nothing of the second's.
+    proxy.cuts = [{ at: /insert into publications/, when: "commit" }];
+    await assert.rejects(once(), lost);
+    assert.deepEqual([await mine(), calls], [["Lb"], []]);
+    proxy.cuts = [{ at: /insert into publications/, when: "before" }];
+    await assert.rejects(once(), lost);
+    assert.deepEqual([await mine(), calls], [["Lb"], []]);
+    const r = await once();
+    assert.deepEqual([r.status, r.digest, r.published!.map((p) => p.package), await mine()], ["processed", digest, ["Lc", "Ld"], names]);
+    assert.ok(calls.includes("3.25/bioc"));
+  } finally {
+    await proxy.close();
+  }
 });
