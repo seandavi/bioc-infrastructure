@@ -109,7 +109,8 @@ test("readSource: with limits the documents it writes are bounded; it leaves the
   const gz = tgz({ DESCRIPTION: "Package: demo\nVersion: 3.0\nLicense: MIT\n", ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`inst/doc/${i}.R`, "x"])) });
   await bucket.put(`cas/${sha(gz)}`, gz);
   await assert.rejects(readSource(bucket, sha(gz), {}, want, { ...PUSHED, docs: 5 }), /over 5 documents/);
-  assert.equal([...objects.keys()].filter((k) => k.startsWith("docs/")).length, 5);
+  // None, when tar(1) happened to put them ahead of DESCRIPTION.
+  assert.ok([...objects.keys()].filter((k) => k.startsWith("docs/")).length <= 5);
   const row = await readSource(bucket, sha(gz), { git_branch: "devel" }, want, PUSHED);
   assert.deepEqual([row.src_sha256, row.package, row.version, row.git_branch, row.description.License], [sha(gz), "demo", "3.0", "devel", "MIT"]);
   assert.equal((await db.sql`select 1 from package_versions where src_sha256 = ${sha(gz)}`).length, 0);
