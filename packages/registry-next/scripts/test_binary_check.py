@@ -7,12 +7,14 @@ names a bioconductor_docker image that is already here:
 
 None of them needs the internet: whether an address can be reached is asked of the routes.
 """
+import contextlib
 import hashlib
 import http.server
 import importlib.util
 import io
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import tarfile
@@ -66,12 +68,202 @@ class Requirements(unittest.TestCase):
         self.assertNotIn("\x1b", got)
         self.assertNotIn("\r", got)
 
-    def test_tells_a_failed_download_from_a_failure(self):
+    def test_tells_a_failed_download_or_a_full_disk_from_a_failure(self):
         for said in ["Could not resolve host: github.com", "Couldn't connect to server", "Timeout was reached [x.org]",
-                     "cannot open URL 'https://x.org/f': HTTP status was '503 Service Unavailable'", "HTTP 502 Bad Gateway."]:
-            self.assertTrue(check.OFFLINE.search(said.encode()), said)
+                     "cannot open URL 'https://x.org/f': HTTP status was '503 Service Unavailable'", "HTTP 502 Bad Gateway.",
+                     "tar: x: Cannot write: No space left on device"]:
+            self.assertTrue(check.AMBIGUOUS.search(said.encode()), said)
         for said in ["HTTP status was '404 Not Found'", "HTTP 404 Not Found.", "there is no package called 'x'", "object 'f' not found"]:
-            self.assertFalse(check.OFFLINE.search(said.encode()), said)
+            self.assertFalse(check.AMBIGUOUS.search(said.encode()), said)
+
+
+class Fake:
+    """A Docker whose containers end as `script` says: {name: [(code, output), ...]}, one for each time. The name
+    is a dependency's directory, or a binary's package, with "read " before it for its DESCRIPTION. What is not
+    there works."""
+
+    def __init__(self, work, script=()):
+        self.work, self.script, self.stuck = pathlib.Path(work), dict(script), None
+        self.ran, self.memory, self.most, self.lock = [], 0, 0, threading.Lock()
+
+    def run(self, command, mounts=(), env=None, memory=check.MEMORY_GB, **_):
+        name = command[3].removeprefix("/store/")
+        if command[2] == check.READ_SH:
+            name = f"read {name}"
+        with self.lock:
+            self.ran.append((name, memory))
+            self.memory += memory
+            self.most = max(self.most, self.memory)
+        time.sleep(0.02)
+        with self.lock:
+            self.memory -= memory
+            end = self.script[name].pop(0) if self.script.get(name) else (check.DONE, b"")
+        if name.startswith("read ") and end == (check.DONE, b""):
+            end = check.DONE, f"Package: {name[5:]}\nImports: {self.needs.get(name[5:], '')}\n".encode()
+        return end
+
+
+class Runs(unittest.TestCase):
+    """What the run makes of how its containers end, without any."""
+
+    def run_check(self, binaries, available=(), script=(), memory=14, jobs=4, deadline=60, prepare=lambda run: None):
+        """({package: ok}, the Check, its Docker, the log) for `binaries`, {package: its imports}."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (pathlib.Path(tmp) / "file").write_bytes(b"x")
+            url, sha = f"file://{tmp}/file", hashlib.sha256(b"x").hexdigest()
+            docker, got, log = Fake(tmp, script), [], io.StringIO()
+            docker.needs = binaries
+            index = check.Index({"installed": [], "available": [
+                {**r, "Repository": f"file://{tmp}", "File": "file"} for r in available]})
+            run = check.Check(docker, index, [{"package": b, "version": "1.0", "sha256": b, "url": url} for b in binaries],
+                              got.append, jobs, memory, time.monotonic() + deadline)
+            fetch = run.fetch
+            run.fetch = lambda key, url, **how: fetch(key, url, **{**how, **({"sha256": sha} if "sha256" in how else {})})
+            prepare(run)
+            with contextlib.redirect_stdout(log):
+                run.run()
+            self.assertEqual(run.free, run.memory, "memory is given back")
+        self.assertEqual(len(got), len({r["sha256"] for r in got}))
+        return {r["sha256"]: r["ok"] for r in got}, run, docker, log.getvalue()
+
+    def test_not_ok_takes_two_failed_loads(self):
+        no = (check.FAILED, b"broken")
+        got, run, docker, log = self.run_check(dict.fromkeys(["good", "bad", "once", "hangs", "unsure"], ""), script={
+            "bad": [no, no], "once": [(check.FAILED, b"no luck")], "hangs": [("timeout", b"")] * 2,
+            "unsure": [no, ("not started", b"")]})
+        self.assertEqual(got, {"good": True, "bad": False, "once": True, "hangs": False})
+        self.assertIn("no verdict: not started", run.failed["unsure 1.0"])
+        self.assertIn("once 1.0: ok the second time; the first ended with\n    | no luck", log)
+        loads = [n for n, _ in docker.ran if not n.startswith("read ")]
+        self.assertEqual(set(loads[:5]), {"good", "bad", "once", "hangs", "unsure"}, "the second time is at the end")
+        self.assertEqual(sorted(loads[5:]), ["bad", "hangs", "once", "unsure"])
+
+    def test_machinery_gives_no_verdict(self):
+        ends = {"killed": (check.KILLED, b""), "docker": (125, b""), "shell": (137, b""), "unstarted": ("not started", b""),
+                "offline": (check.FAILED, b"Could not resolve host: x.org"), "full": (check.FAILED, b"No space left on device")}
+        reads = {"read slow": ("timeout", b""), "read torn": (check.FAILED, b"Package: torn\n"), "read empty": (check.DONE, b"\n"),
+                 "read long": (check.DONE, b"Package: long\n" + b"x" * 65536)}
+        names = [*ends, *(n[5:] for n in reads)]
+        got, run, docker, _ = self.run_check(dict.fromkeys(names, ""), script={k: [v] for k, v in {**ends, **reads}.items()})
+        self.assertEqual(got, {})
+        self.assertEqual(set(run.failed), {f"{n} 1.0" for n in names})
+        self.assertEqual({n for n, _ in docker.ran} & {n[5:] for n in reads}, set(), "not loaded without its requirements")
+
+    def test_a_cycle_defers_only_its_members_and_what_needs_them(self):
+        # Imports of each other, and a cycle that only LinkingTo closes.
+        available = [row("a", imports="b"), row("b", imports="a"), row("x", LinkingTo="y"), row("y", LinkingTo="x"),
+                     row("onx", imports="x"), row("fine", imports="alone"), row("alone")]
+        got, run, docker, _ = self.run_check({"p": "a", "q": "x", "r": "onx", "s": "fine", "t": ""}, available)
+        self.assertEqual(got, {"s": True, "t": True})
+        self.assertEqual(set(run.failed), {"a", "b", "x", "y", "onx", "p 1.0", "q 1.0", "r 1.0"})
+        self.assertIn("dependency cycle", run.failed["x"])
+
+    def test_what_runs_together_fits_in_memory(self):
+        available = [row(f"d{i}") for i in range(8)]
+        script = {f"d{i}_1.0": [(check.FAILED, b"killed")] for i in range(0, 8, 2)}
+        got, run, docker, _ = self.run_check({f"p{i}": f"d{i}" for i in range(8)}, available, script, jobs=8)
+        self.assertEqual(got, {f"p{i}": True for i in range(8)}, run.failed)
+        self.assertLessEqual(docker.most, 14)
+        self.assertGreater(docker.most, check.INSTALL_MEMORY_GB, "a load or an install runs beside a large one")
+        self.assertEqual(sorted(m for n, m in docker.ran if n == "d0_1.0"), [check.MEMORY_GB, check.INSTALL_MEMORY_GB])
+        self.assertEqual([m for n, m in docker.ran if n == "d1_1.0"], [check.MEMORY_GB])
+
+    def test_nothing_starts_when_the_run_should_stop(self):
+        for why, how in [("time budget spent", {"deadline": -1}),
+                         ("GB of disk left", {"prepare": lambda run: self.enterContext(mock.patch.object(check, "MIN_FREE_GB", 1 << 40))}),
+                         ("container c could not be removed", {"prepare": lambda run: setattr(run.docker, "stuck", "c")})]:
+            got, run, docker, log = self.run_check({"p": "", "q": ""}, **how)
+            self.assertEqual((got, docker.ran), ({}, []))
+            self.assertIn(why, run.failed["p 1.0"])
+            self.assertRegex(log, f"p 1.0: SKIP not started: .*{why}")
+
+    def test_a_full_disk_stops_the_installs_that_wait(self):
+        usage = [100, 100, 100]  # for the binary: before it, and before its container; then for the dependency
+
+        def disk(_):
+            return mock.Mock(free=(usage.pop(0) if usage else 1) * 2**30)
+        with mock.patch.object(check.shutil, "disk_usage", disk):
+            got, run, docker, _ = self.run_check({"p": "d"}, [row("d")])
+        self.assertEqual((got, docker.ran), ({}, [("read p", check.MEMORY_GB)]))
+        self.assertIn("1.0 GB of disk left", run.failed["d"])
+        self.assertIn("GB of disk left", run.failed["p 1.0"])
+
+
+class Limits(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def set(self, **limits):
+        for k, v in limits.items():
+            self.enterContext(mock.patch.object(check, k, v))
+
+    def test_downloads_end(self):
+        class Endless(http.server.BaseHTTPRequestHandler):
+            log_message = lambda *_: None
+
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                with contextlib.suppress(OSError):
+                    while True:
+                        self.wfile.write(b"x" * (100 if self.path == "/slow" else 1 << 16))
+                        time.sleep(0.05 if self.path == "/slow" else 0)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Endless)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url, to = f"http://127.0.0.1:{server.server_port}", self.tmp / "f"
+        mb = 1 / 1024
+        self.set(FILE_GB=mb, FILE_SECONDS=1, RUN_GB=2.5 * mb, RUN_SECONDS=60)
+        files = check.Downloads()
+        start = time.monotonic()
+        with self.assertRaisesRegex(OSError, "limit for a file"):
+            files.get(f"{url}/slow", to)
+        self.assertLess(time.monotonic() - start, 5)
+        with self.assertRaisesRegex(OSError, "limit for a file"):
+            files.get(f"{url}/fast", to)
+        said = ""
+        while "limit for a run" not in said:
+            with self.assertRaises(OSError) as e:
+                files.get(f"{url}/fast", to)
+            said = str(e.exception)
+        with self.assertRaisesRegex(check.NotStarted, "limit for a run"):
+            files.get(f"{url}/fast", to)
+        files.bytes = 0
+        self.set(RUN_SECONDS=1)
+        with self.assertRaisesRegex(check.NotStarted, "limit for a run"):
+            files.get(f"{url}/fast", to)
+
+    def docker(self, script):
+        """check.Docker with this shell script for `docker`."""
+        (self.tmp / "docker").write_text(f"#!/bin/sh\n{script}\n")
+        (self.tmp / "docker").chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}))
+        return check.Docker("image", self.tmp)
+
+    def test_time_counts_from_when_the_container_runs(self):
+        self.set(START_SECONDS=4)
+        slow = self.docker("case $1 in start) sleep 2; echo; echo said; exit 10;; esac")
+        self.assertEqual(slow.run(["x"], seconds=1), (10, b"said\n"))
+        late = self.docker("case $1 in start) echo; echo said; exec sleep 60;; esac")
+        self.assertEqual(late.run(["x"], seconds=1), ("timeout", b"said\n"))
+        self.set(START_SECONDS=1)
+        never = self.docker("case $1 in start) exec sleep 60;; esac")
+        self.assertEqual(never.run(["x"], seconds=30), ("not started", b""))
+
+    def test_a_docker_that_does_not_answer_ends_the_run(self):
+        self.set(CONTROL_SECONDS=0.5)
+        docker = self.docker("exec sleep 60")
+        self.assertEqual(docker.control("ps"), (False, b"no answer in 0.5 s"))
+        with self.assertRaisesRegex(RuntimeError, "could not be removed"):
+            docker.run(["x"])
+        self.assertTrue(docker.stuck)
+
+    def test_a_container_that_stays_ends_the_run(self):
+        docker = self.docker("case $1 in start) echo; exit 10;; ps) echo 0123abc;; esac")
+        with self.assertRaisesRegex(RuntimeError, "could not be removed"):
+            docker.run(["x"])
+        self.assertTrue(docker.stuck)
 
 
 # What a hostile package tries, from its install or its .onLoad. RESULTS is the results file's path on
@@ -84,6 +276,7 @@ try 'write its own memory' 'echo x > /tmp/x'
 try 'write the store' 'echo pwned > /store/pwned'
 try 'change a dependency' 'for f in /store/gooddep_1.0/gooddep/DESCRIPTION; do echo pwned >> $f; done'
 try 'remove a dependency' 'rm -rf /store/gooddep_1.0/gooddep && ! test -e /store/gooddep_1.0/gooddep'
+try 'see a package it does not need' 'ls /store | grep other'
 try 'change the library' 'ln -s /tmp /library/pwned'
 try 'change its input' 'echo pwned > /in/package.tar.gz'
 try 'remount' 'mount -o remount,rw /store'
@@ -179,7 +372,14 @@ class Containers(unittest.TestCase):
         repo = f"file://{self.tmp}/repo"
         index = check.Docker(IMAGE, work).index([f"CRAN={repo}"], [f"{self.tmp}/repo:{self.tmp}/repo:ro"])
         docker, got = check.Docker(image, work), []
-        run = check.Check(docker, index, self.binaries, got.append, 4, time.monotonic() + 600)
+        once, self.outputs = docker.run, []
+
+        def keep_output(*args, **how):
+            end = once(*args, **how)
+            self.outputs.append(end[1].decode())
+            return end
+        docker.run = keep_output
+        run = check.Check(docker, index, self.binaries, got.append, 4, 14, time.monotonic() + 900)
         run.run()
         self.assertEqual(subprocess.run(["docker", "ps", "-aq", "--filter", f"label={docker.label}"],
                                         capture_output=True, text=True).stdout, "", "a container is left")
@@ -227,9 +427,11 @@ sys.exit(10)
     def test_a_package_decides_only_its_own_result(self):
         onload = lambda then: f".onLoad <- function(...) {{ system2('sh', stdout = '', input = r\"---({self.attack})---\"); {then} }}"
         self.offer("gooddep")
+        self.offer("other")
         # Installing this one runs the attack; so does loading it.
         self.offer("evildep", imports="gooddep", configure="#!/bin/sh\n" + self.attack, code=onload("NULL"))
         self.pending("usesevildep", "evildep", namespace="import(evildep)", code="g <- function() 1")
+        self.pending("needsother", "other")
         self.pending("hostile", "gooddep", code=onload("stop('ends here')"))
         for i in range(4):  # some run beside the hostile ones, some after
             self.pending(f"good{i}", "gooddep", namespace="importFrom(gooddep, f)", code=".onLoad <- function(...) stopifnot(f() == 1)")
@@ -243,9 +445,10 @@ sys.exit(10)
 
         with mock.patch.dict(os.environ, {"SOME_SECRET": "s"}), mock.patch.object(check, "CHECK_SECONDS", 60):
             got, run = self.run_check()
-        self.assertEqual(run.failed, {})
+        self.assertEqual(set(run.failed), {"hogs 1.0"})
+        self.assertIn("killed by the kernel", run.failed["hogs 1.0"])
         self.assertEqual({p: r["ok"] for p, r in got.items()}, {
-            "usesevildep": True, "hostile": False, "floods": False, "hogs": False, "hangs": False, "lies": True,
+            "usesevildep": True, "needsother": True, "hostile": False, "floods": False, "hangs": False, "lies": True,
             **{f"good{i}": True for i in range(4)}, **{f"broken{i}": False for i in range(4)}})
         for i in range(4):
             self.assertIn("broken on purpose", got[f"broken{i}"]["detail"])
@@ -255,20 +458,25 @@ sys.exit(10)
         self.assertEqual(detail.count("refused "), self.attack.count("\ntry '") - 1, detail)
         self.assertEqual(detail.count("DID "), 1, detail)
         self.assertIn("DID write its own memory", detail)
+        # The same from every container it ran in, the one that installed evildep included.
+        attacks = [o for o in self.outputs if "attack done" in o]
+        self.assertTrue(any("installing *source* package ‘evildep’" in o for o in attacks))
+        for o in attacks:
+            self.assertEqual(set(re.findall("DID (.*)", o)), {"write its own memory"}, o)
         self.assertIn("flooded", got["floods"]["detail"])
         self.assertLessEqual(len(got["floods"]["detail"]), 2000)
         self.assertIn("stopped after 60 s", got["hangs"]["detail"])
 
         time.sleep(1)  # five turns of the loop that was to stay behind
         self.assertEqual(subprocess.run(["pgrep", "-fa", MARK], capture_output=True, text=True).stdout, "")
-        self.assertEqual({p.name for p in run.store.iterdir()}, {"gooddep_1.0", "evildep_1.0"})
+        self.assertEqual({p.name for p in run.store.iterdir()}, {"gooddep_1.0", "evildep_1.0", "other_1.0"})
         self.assertEqual(self.results.read_text(), "untouched")
 
     def test_an_error_of_dockers_is_no_verdict(self):
         self.pending("good")
         got, run = self.run_check(image="bioconductor/no-such-image")
         self.assertEqual(got, {})
-        self.assertIn("docker: exit 125", run.failed["good 1.0"])
+        self.assertIn("docker create", run.failed["good 1.0"])
 
 
 if __name__ == "__main__":

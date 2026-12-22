@@ -862,32 +862,53 @@ from that image by digest:
 1. **What it needs.** Its `Depends`, `Imports` and `LinkingTo`, version constraints included and
    recursively, from the image where the image's copy will do, else from r-universe's Linux binaries,
    Bioconductor's annotation and experiment data repositories and the image's CRAN.
-2. **Its dependencies**, each installed once for the run, in a container of its own.
+2. **Its dependencies**, each installed once for the run, in a container of its own. One that does not install
+   is tried once more, with 8 GB of memory instead of 3.
 3. **The check.** A new container installs the binary into an empty library and runs `library()` in a new R
    process. Its exit code is the verdict, with the last 2,000 characters of its output for a failure. It can
    reach the internet, since a package may download a file each time it is loaded (waddR does).
+4. **What did not load, once more**, at the end of the run. It is recorded as failed only when it fails both
+   times. The log says when the second one passed.
 
-Several containers run at once, and nothing new starts after four hours.
+**A failure of the machinery is no verdict.** Only two results are: that it loaded, and that it did not, as the
+check's own script says with its exit code or by still running after ten minutes, counted from when the
+container runs. For anything else the binary is not recorded, the log says why, and a later run tries it
+again:
 
-**A failure of the machinery is no verdict.** Only two exit codes, which the check's own script gives, are.
-When a download, a dependency's installation or Docker fails, the binary is not recorded, and a later run
-tries it again; the log says why. So it is when a package fails to load and the end of its output says that
-a connection failed or a server had an error (`OFFLINE` in the script; a 404 is a failure). That is told from
-the text alone: a package that hides the reason is recorded as failed, and one whose server is gone for good
-stays pending and is tried in every run. A binary that is still loading after ten minutes, or needs over 3 GB
-of memory, is recorded as failed, as R's own errors are.
+- a download, a dependency's installation or Docker failed, or the package's `DESCRIPTION` could not be read;
+- the container did not start, or the kernel killed something in it, as it does over 3 GB of memory;
+- it does not load, and the end of its output says that a connection failed, a server had an error or there
+  was no space (`AMBIGUOUS` in the script; a 404 is a failure). That is told from the text alone: a package that
+  hides the reason is recorded as failed.
+
+A binary that needs over 3 GB to load, or whose server is gone for good, is thus tried in every run. The
+registry's list does not rotate: outside a change of image a handful are pending, and each one skipped is in the log.
+
+**The run stays within the machine.** What stops for a limit stays pending, with that reason in the log:
+
+| Limit | Value |
+|---|---|
+| Containers at once | One per CPU, as long as their memory limits fit in the machine's memory less 1.5 GB |
+| A dependency's installation | 1 hour |
+| Downloads by the script | 3 GB and 15 min for a file; 30 GB and 2 h, added up over all files, for a run |
+| Free disk | With under 5 GB, nothing new starts |
+| New work | None after four hours |
+| Docker | 2 min for a container to start, 1 min for any other command |
+
+When Docker does not confirm that a container is gone, the run takes no new work, reports what it has and
+fails. Packages in a dependency cycle, and those that need them, are left out; the others are checked.
 
 ### What a package can do
 
 Each container has a read-only image, a network of its own, no Linux capabilities, no way to gain privileges, an
 unprivileged user, no secret or token, no Docker socket, and limits on memory, CPU, processes and time. It sees
-its own file, the installed dependencies, and a library of links to the ones it needs, all read-only, and
-writes only to its own `/tmp`, in memory. A dependency being installed can also write the directory it is
-installed to. The results file is written outside, by a program that opens no package file; when a
-container's first process ends, so does everything it started.
+its own file, the directories of the installed dependencies it needs, and a library of links to them, all
+read-only, and writes only to its own `/tmp`, in memory. A dependency being installed can also write the directory
+it is installed to, which no other container sees until it is done. The results file is written outside, by a
+program that opens no package file; when a container's first process ends, so does everything it started.
 
-**The network** reaches the internet and nothing nearer. Each container is alone in a Docker network, where
-private, shared and link-local addresses, Azure's service address (168.63.129.16) and every address of the
+**The network**, the same for a check and for an installation, reaches the internet and nothing nearer. Each
+container is alone in a Docker network, where private, shared and link-local addresses, Azure's service address (168.63.129.16) and every address of the
 machine itself are unreachable: other containers, the machine's own services, and the cloud's metadata. A
 second container in that network, which runs nothing of a package's, sets those routes; the package's has no
 privilege to change them. There is no IPv6. The one exception is the resolver, 1.1.1.1 unless `DNS` names
@@ -900,7 +921,8 @@ another. So:
 - **It can use the internet** as any program on a GitHub runner can, and send out what it sees: its own files
   and the installed dependencies, all public.
 - **It can cost time.** Installing a dependency from source can use up to an hour of a CPU, or fill the
-  machine's disk. What is then not checked stays pending; no verdict changes.
+  machine's disk: what a container writes or downloads itself is not counted while it runs. What is then not
+  checked stays pending; no verdict changes.
 - The containers share the machine's kernel. A package that breaks out of one could forge the results of
   that run, but not reach the key, which is in another job on another machine.
 

@@ -3,7 +3,7 @@
     MAINT_KEY=... IMAGE=bioconductor/bioconductor_docker@sha256:<digest> IMAGE_TAG=devel \\
       ARCH=x86_64 BIOC_VERSION=3.25 LIMIT=150 python3 scripts/binary-check-report.py results.json
 
-results.json is what scripts/binary-check.R wrote in the check job. That job installed and
+results.json is what scripts/binary-check.py wrote in the check job. That job installed and
 loaded third-party packages, so its file is untrusted: this runs in a separate job, with the
 maintenance key, and runs no package code. It takes from the file only results that are well
 formed and name a binary that GET /api/v1/binary-checks/pending, asked here with the same

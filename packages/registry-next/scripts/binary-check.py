@@ -10,12 +10,16 @@ This program opens no package file and runs no package code. Containers do both,
 says is its exit code and the end of its output, both read here. A container (see Docker.run) has no
 privileges, and can write only to its own memory-backed /tmp. It reaches the internet, since some packages
 download a file when they load, but no other container, nor this machine or its network (Docker.network).
-A dependency is installed once, in a container that can also write its own directory of the store and
-nothing else; every container sees the store read-only, and in its library only the packages it needs.
+A dependency is installed once, in a container that can also write its own directory of the store. Every
+container sees, read-only, the installed directories of the packages it needs and no others.
 
-Only an exit code that the check's own script gives is a verdict. A failed download, a dependency that
-does not install or an error of Docker's is not one: the binary is left out, and stays pending. Nor is a
-failure to load whose output says that a connection failed (OFFLINE).
+Only an exit code that the check's own script gives is a verdict, and "not ok" takes two of them: what does
+not load is tried again at the end of the run. A failed download, a dependency that does not install, a kill
+by the kernel or an error of Docker's is not one: the binary is left out, and stays pending. Nor is a failure
+to load whose output says that a connection failed or that there was no space (AMBIGUOUS).
+
+The run stays within the machine: what runs at once fits in its memory, downloads have a limit, and nothing
+starts when the disk is nearly full or when a container could not be removed.
 
 Environment:
   IMAGE                 bioconductor/bioconductor_docker@sha256:<digest>
@@ -24,7 +28,7 @@ Environment:
   LIMIT                 binaries to ask for (default 150)
   OUT_FILE              results JSON, rewritten after each binary (default binary-check-results.json)
   TIME_BUDGET_SECONDS   start nothing new after this (default 4 h)
-  JOBS                  containers at once (default one per CPU, as far as memory allows)
+  JOBS                  containers at once (default one per CPU), as far as memory allows
   DNS                   the containers' resolver (default 1.1.1.1), for a network that allows only its own
   RECHECK               "true": take binaries already checked too, to try this script out
 
@@ -40,6 +44,7 @@ import os
 import pathlib
 import platform
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -54,23 +59,50 @@ NAME = re.compile(r"[A-Za-z][A-Za-z0-9.]*")
 VERSION = re.compile(r"\d+([.-]\d+)*")
 REQUIREMENT = re.compile(r"([A-Za-z][A-Za-z0-9.]*) ?(?:\( ?(>=|<=|==|!=|>|<) ?([^ )]+) ?\))?")
 
-MEMORY_GB = 3           # for each container; as many run at once as fit in the machine's
-# Compiling rstan takes over 3. Should installs together want more than there is, the kernel stops one of
-# them (OOM_FIRST), never a check: an install that failed is no verdict.
-INSTALL_MEMORY_GB = 8
-OOM_FIRST = ("--oom-score-adj", "1000")
-CHECK_SECONDS = 600     # to install and load one binary
+MEMORY_GB = 3           # for each container
+INSTALL_MEMORY_GB = 8   # for a dependency that did not install with that: compiling rstan takes over 3
+HOST_MEMORY_GB = 1.5    # left for this machine itself, Docker and the containers that hold a network
+CHECK_SECONDS = 600     # to install and load one binary, once its container runs
 INSTALL_SECONDS = 3600  # to install one dependency, compiling it if there is no binary
+START_SECONDS = 120     # for a container to start
+CONTROL_SECONDS = 60    # for any other Docker command
+MIN_FREE_GB = 5         # of disk: with less, nothing new starts
+# Downloads by this script, for one file and for the whole run; the run's seconds are added up over all files.
+FILE_GB, FILE_SECONDS = 3, 900
+RUN_GB, RUN_SECONDS = 30, 7200
 DETAIL = 2000           # characters of output kept, as the registry keeps them
 # What the scripts below exit with. Docker and a shell have codes of their own (1, 125 to 127, 137),
 # so an error of theirs is never read as one of these.
-DONE, FAILED = 10, 11
+DONE, FAILED, KILLED = 10, 11, 12
 
-# What R, curl and the system say when there was no connection or the server had an error of its own. Not a
-# 404: that file is gone for users too.
-OFFLINE = re.compile(rb"could(n't| not) (resolve|connect)|failed to connect|timeout was reached|timed out"
-                     rb"|connection (reset|refused)|temporary failure in name resolution"
-                     rb"|HTTP (status was '|error |status |)(429|5\d\d)\b", re.I)
+# What R, curl and the system say when there was no connection, the server had an error of its own or a limit
+# of the container's was reached. Not a 404: that file is gone for users too.
+AMBIGUOUS = re.compile(rb"could(n't| not) (resolve|connect)|failed to connect|timeout was reached|timed out"
+                       rb"|connection (reset|refused)|temporary failure in name resolution"
+                       rb"|HTTP (status was '|error |status |)(429|5\d\d)\b"
+                       rb"|no space left on device|cannot allocate memory", re.I)
+
+# Prints DESCRIPTION of package $0, or fails: a part of one would be read as fewer requirements.
+READ_SH = f"""
+set -o pipefail
+tar --occurrence=1 -xzOf /in/package.tar.gz "$0/DESCRIPTION" 2>/dev/null | head -c 65536 && exit {DONE}
+exit {FAILED}
+"""
+# Installs a dependency at $0, the path it is used from, since a package may keep it. Its temporary files can
+# outgrow memory.
+INSTALL_SH = f"""
+mkdir "$TMPDIR" && R CMD INSTALL -l "$0" /in/package.tar.gz && exit {DONE}
+exit {FAILED}
+"""
+# Installs and loads package $0. The kernel may have killed a process that R started, and not R.
+LOAD_SH = f"""
+mkdir /tmp/library || exit 1
+R CMD INSTALL -l /tmp/library /in/package.tar.gz &&
+  R --no-save --quiet -e "suppressPackageStartupMessages(library($0))" && exit {DONE}
+[ $? = 137 ] && exit {KILLED}
+grep -qs '^oom_kill [1-9]' /sys/fs/cgroup/memory.events && exit {KILLED}
+exit {FAILED}
+"""
 
 # Where this machine, its network and its cloud's services are: private, shared and link-local addresses, and
 # the one public address Azure, where GitHub's runners are, has a service at. Docker.network adds this
@@ -113,6 +145,10 @@ cat(jsonlite::toJSON(list(
 
 class Unmet(Exception):
     """A requirement that neither the image nor the repositories meet."""
+
+
+class NotStarted(Exception):
+    """The run takes no new work now, or none of this kind."""
 
 
 # ---------- requirements ----------
@@ -196,73 +232,101 @@ class Docker:
         self.image, self.work, self.dns = image, pathlib.Path(work), dns
         self.label = f"bioc-binary-check={os.getpid()}-{time.time_ns()}"
         self.count = itertools.count()
+        self.stuck = None  # the container that could not be removed: nothing may start after it
+
+    def control(self, *args):
+        """A Docker command that does not wait for a package: (whether it worked, its output)."""
+        try:
+            p = subprocess.run(["docker", *args], capture_output=True, timeout=CONTROL_SECONDS)
+        except subprocess.TimeoutExpired:
+            return False, f"no answer in {CONTROL_SECONDS} s".encode()
+        return p.returncode == 0, p.stderr if p.returncode else p.stdout
+
+    def must(self, *args):
+        worked, out = self.control(*args)
+        if not worked:
+            raise RuntimeError(f"docker {args[0]}{quoted(out)}")
+
+    def remove(self, name):
+        """Returns once Docker says that the container is gone, however it ended."""
+        for _ in range(3):
+            self.control("rm", "--force", name)
+            worked, out = self.control("ps", "--all", "--quiet", "--filter", f"name=^{name}$")
+            if worked and not out.strip():
+                return
+            time.sleep(1)
+        self.stuck = name
+        raise RuntimeError(f"container {name} could not be removed")
 
     @contextlib.contextmanager
     def network(self, name):
         """The internet for one container, as its --network: a Docker network of its own, and in it a container
         that runs nothing of a package's and has the privilege to say what cannot be reached from there."""
         # ponytail: Docker's default address pools hold about 30 networks; give them subnets if JOBS nears that.
-        def docker(*args):
-            p = subprocess.run(["docker", *args], capture_output=True)
-            if p.returncode:
-                raise RuntimeError(f"docker {args[0]}: exit {p.returncode}{quoted(p.stderr)}")
-
         name += "-net"
         own = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=True).stdout.split()
         try:
-            docker("network", "create", "--label", self.label, "--ipv6=false", name)
-            docker("run", "--detach", "--name", name, "--label", self.label, "--pull", "never", "--network", name,
-                   "--dns", self.dns, "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only",
-                   self.image, "sleep", "infinity")
-            docker("exec", name, "python3", "-I", "-c", ROUTES_PY, self.dns, *BLOCKED, *(a for a in own if ":" not in a))
+            self.must("network", "create", "--label", self.label, "--ipv6=false", name)
+            self.must("run", "--detach", "--name", name, "--label", self.label, "--pull", "never", "--network", name,
+                      "--dns", self.dns, "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only",
+                      self.image, "sleep", "infinity")
+            self.must("exec", name, "python3", "-I", "-c", ROUTES_PY, self.dns, *BLOCKED, *(a for a in own if ":" not in a))
             yield f"container:{name}"
         finally:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
-            subprocess.run(["docker", "network", "rm", name], capture_output=True)
+            try:
+                self.remove(name)
+            finally:
+                self.control("network", "rm", name)
 
     def run(self, command, mounts=(), env=None, seconds=None, keep=4 * DETAIL, network=False,
-            stderr=subprocess.STDOUT, memory=MEMORY_GB, options=()):
-        """Runs `command` in a new container. Returns (exit code, the last `keep` bytes of its output),
-        the code "timeout" when it was still running after `seconds` (CHECK_SECONDS). A negative code or one of Docker's
-        own means that Docker failed."""
+            stderr=subprocess.STDOUT, memory=MEMORY_GB):
+        """Runs `command` in a new container, which is gone afterwards. Returns (exit code, the last `keep` bytes
+        of its output), the code "timeout" when it was still running after `seconds` (CHECK_SECONDS), and "not
+        started" when it was not running after START_SECONDS. Raises an exception when Docker fails."""
         name = f"{self.label.replace('=', '-')}-{next(self.count)}"
         with self.network(name) if network else contextlib.nullcontext("none") as joined:
-            p = subprocess.Popen([
-                "docker", "run", "--rm", "--name", name, "--label", self.label, "--pull", "never",
-                "--network", joined, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
-                "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-                "--memory", f"{memory}g", "--memory-swap", f"{memory}g", "--cpus", "1", "--pids-limit", "512", *options,
-                # Else Docker keeps all of the output on the disk.
-                "--log-driver", "none", "--workdir", "/tmp",
-                *(x for k, v in {"HOME": "/tmp", **(env or {})}.items() for x in ("--env", f"{k}={v}")),
-                *(x for m in mounts for x in ("--volume", m)),
-                self.image, *command,
-            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr)
-            timed_out = threading.Event()
+            try:
+                self.must(
+                    "create", "--name", name, "--label", self.label, "--pull", "never",
+                    "--network", joined, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
+                    "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                    "--memory", f"{memory}g", "--memory-swap", f"{memory}g", "--cpus", "1", "--pids-limit", "512",
+                    # Else Docker keeps all of the output on the disk.
+                    "--log-driver", "none", "--workdir", "/tmp",
+                    *(x for k, v in {"HOME": "/tmp", **(env or {})}.items() for x in ("--env", f"{k}={v}")),
+                    *(x for m in mounts for x in ("--volume", m)),
+                    # The empty line says that the container runs.
+                    self.image, "bash", "-c", 'echo; exec "$0" "$@"', *command)
+                return self.follow(name, seconds or CHECK_SECONDS, keep, stderr)
+            finally:
+                self.remove(name)
 
-            def stop():
-                # Nothing to kill: the container never started, or has just ended.
-                if subprocess.run(["docker", "kill", name], capture_output=True).returncode == 0:
-                    timed_out.set()
-                else:
-                    p.kill()
-
-            timer = threading.Timer(seconds or CHECK_SECONDS, stop)
-            timer.start()
-            tail = b""
-            with p:
-                while chunk := p.stdout.read1(1 << 16):
-                    tail = (tail + chunk)[-keep:]
-            timer.cancel()
-            return "timeout" if timed_out.is_set() else p.returncode, tail
+    def follow(self, name, seconds, keep, stderr):
+        """Starts a container and reads its output until it ends or its time is up."""
+        p = subprocess.Popen(["docker", "start", "--attach", name], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr)
+        try:
+            tail, late, end = b"", "not started", time.monotonic() + START_SECONDS
+            while True:
+                left = end - time.monotonic()
+                if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                    return late, tail
+                chunk = os.read(p.stdout.fileno(), 1 << 16)
+                if not chunk:
+                    return p.wait(CONTROL_SECONDS), tail
+                if late == "not started" and chunk[:1] == b"\n":
+                    chunk, late, end = chunk[1:], "timeout", time.monotonic() + seconds
+                tail = (tail + chunk)[-keep:]
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
 
     def remove_all(self):
         """Any container or network a failed Docker command left."""
-        ids = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={self.label}"],
-                             capture_output=True, text=True).stdout.split()
+        ids = self.control("ps", "--all", "--quiet", "--filter", f"label={self.label}")[1].decode().split()
         if ids:
-            subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
-        subprocess.run(["docker", "network", "prune", "--force", "--filter", f"label={self.label}"], capture_output=True)
+            self.control("rm", "--force", *ids)
+        self.control("network", "prune", "--force", "--filter", f"label={self.label}")
 
     def index(self, repos, mounts=()):
         # Runs R and jsonlite from the image, no package from elsewhere.
@@ -282,76 +346,132 @@ def quoted(output, lines=8):
     return "".join(f"\n    | {line}" for line in clean.splitlines()[-lines:])
 
 
-def download(url, to, agent=UA["user-agent"], sha256=None):
-    h = hashlib.sha256()
-    with urllib.request.urlopen(urllib.request.Request(url, headers={"user-agent": agent}), timeout=120) as r, \
-            open(to, "wb") as f:
-        while chunk := r.read(1 << 20):
-            h.update(chunk)
-            f.write(chunk)
-        size = r.headers.get("content-length")
-        if size and int(size) != f.tell():
-            raise OSError(f"{url}: {f.tell()} of {size} bytes")
-    if sha256 and h.hexdigest() != sha256:
-        raise OSError(f"{url}: sha256 mismatch")
+class Downloads:
+    """Files, within the limits for one and for all of a run."""
+
+    def __init__(self):
+        self.bytes, self.seconds, self.lock = 0, 0.0, threading.Lock()
+
+    def get(self, url, to, agent=UA["user-agent"], sha256=None):
+        h, size, start = hashlib.sha256(), 0, time.monotonic()
+        if self.bytes > RUN_GB * 2**30 or self.seconds > RUN_SECONDS:
+            raise NotStarted(f"{self} already, the limit for a run")
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers={"user-agent": agent}), timeout=120) as r, \
+                    open(to, "wb") as f:
+                while chunk := r.read1(1 << 20):  # what is there: a slow server must not hide the time
+                    size += len(chunk)
+                    with self.lock:
+                        self.bytes += len(chunk)
+                    if size > FILE_GB * 2**30 or time.monotonic() - start > FILE_SECONDS:
+                        raise OSError(f"{url}: over the limit for a file, {FILE_GB} GB and {FILE_SECONDS} s")
+                    if self.bytes > RUN_GB * 2**30:
+                        raise OSError(f"{url}: over the limit for a run, {RUN_GB} GB")
+                    h.update(chunk)
+                    f.write(chunk)
+                length = r.headers.get("content-length")
+        finally:
+            with self.lock:
+                self.seconds += time.monotonic() - start
+        if length and int(length) != size:
+            raise OSError(f"{url}: {size} of {length} bytes")
+        if sha256 and h.hexdigest() != sha256:
+            raise OSError(f"{url}: sha256 mismatch")
+
+    def __str__(self):
+        return f"{self.bytes / 2**30:.1f} GB downloaded in {self.seconds:.0f} s"
 
 
 # ---------- the check ----------
 
 class Check:
-    """Checks `binaries` ({package, version, sha256, url}), calling record({sha256, ok, detail}) for each verdict."""
+    """Checks `binaries` ({package, version, sha256, url}), calling record({sha256, ok, detail}) for each verdict.
+    `jobs` containers run at once at most, and no more than fit together in `memory` GB."""
 
-    def __init__(self, docker, index, binaries, record, jobs, deadline):
+    def __init__(self, docker, index, binaries, record, jobs, memory, deadline):
         self.docker, self.index, self.binaries, self.record = docker, index, binaries, record
-        self.jobs, self.deadline = jobs, deadline
+        self.jobs, self.memory, self.deadline = jobs, max(int(memory), MEMORY_GB), deadline
+        self.free, self.changed, self.turn = self.memory, threading.Condition(), threading.Lock()
+        self.downloads = Downloads()
         self.store, self.inputs, self.libraries = (docker.work / d for d in ("store", "in", "libraries"))
         for d in (self.store, self.inputs, self.libraries):
             d.mkdir()
-        self.failed = {}  # dependency: why it is not there
+        self.failed = {}  # dependency or binary: why there is no result
+
+    def may_start(self):
+        """Raises NotStarted when the run takes no new work."""
+        if self.docker.stuck:
+            raise NotStarted(f"container {self.docker.stuck} could not be removed")
+        if time.monotonic() > self.deadline:
+            raise NotStarted("time budget spent")
+        free = shutil.disk_usage(self.docker.work).free / 2**30
+        if free < MIN_FREE_GB:
+            raise NotStarted(f"{free:.1f} GB of disk left, under {MIN_FREE_GB}")
+
+    def run_container(self, *args, memory=MEMORY_GB, **how):
+        """Docker.run, once its memory fits beside that of the containers running."""
+        with self.turn, self.changed:  # one waits at a time, so that small ones do not keep a large one waiting
+            self.changed.wait_for(lambda: self.free >= memory)
+            self.free -= memory
+        try:
+            self.may_start()
+            return self.docker.run(*args, memory=memory, **how)
+        finally:
+            with self.changed:
+                self.free += memory
+                self.changed.notify_all()
 
     def directory(self, pkg):
         return f"{pkg}_{self.index.available[pkg]['Version']}"
 
     def mounts(self, key, packages):
-        """This container's input file, the store, and a library of links to `packages` in it."""
+        """This container's input file, the directories `packages` are installed in, and a library of links to them."""
         library = self.libraries / key
-        library.mkdir()
-        for p in packages:
-            (library / p).symlink_to(f"/store/{self.directory(p)}/{p}")
-        return [f"{self.inputs / key}:/in:ro", f"{self.store}:/store:ro", f"{library}:/library:ro"]
+        if not library.exists():
+            library.mkdir()
+            for p in packages:
+                (library / p).symlink_to(f"/store/{self.directory(p)}/{p}")
+        return [f"{self.inputs / key}:/in:ro", f"{library}:/library:ro",
+                *(f"{self.store / d}:/store/{d}:ro" for d in map(self.directory, sorted(packages)))]
 
     def fetch(self, key, url, **how):
         (self.inputs / key).mkdir()
-        download(url, self.inputs / key / "package.tar.gz", **how)
+        try:
+            self.downloads.get(url, self.inputs / key / "package.tar.gz", **how)
+        except BaseException:
+            shutil.rmtree(self.inputs / key, ignore_errors=True)
+            raise
 
     def read(self, b):
         """Downloads a binary; returns the packages its library needs."""
         if not NAME.fullmatch(b["package"]):
             raise Unmet("not a package name")
         self.fetch(b["sha256"], b["url"], sha256=b["sha256"])
-        code, out = self.docker.run(
-            ["bash", "-c", f'tar --occurrence=1 -xzOf /in/package.tar.gz "$0/DESCRIPTION" 2>/dev/null | head -c 65536; exit {DONE}',
-             b["package"]], [f"{self.inputs / b['sha256']}:/in:ro"], keep=1 << 16)
-        if code not in (DONE, "timeout"):
-            raise RuntimeError(f"docker: exit {code}{quoted(out)}")
-        # A file that cannot be read has no requirements; R CMD INSTALL then says what is wrong with it.
-        return self.index.library(requirements(dcf(out.decode("utf-8", "replace")) if code == DONE else {}))
+        code, out = self.run_container(["bash", "-c", READ_SH, b["package"]], [f"{self.inputs / b['sha256']}:/in:ro"], keep=1 << 17)
+        desc = dcf(out.decode("utf-8", "replace"))
+        if code != DONE or len(out) >= 65536 or desc.get("Package") != b["package"]:
+            raise RuntimeError(f"cannot read its DESCRIPTION: {code}, {len(out)} bytes")
+        return self.index.library(requirements(desc))
 
     def install(self, pkg, needs):
         """One dependency into the store. R CMD INSTALL only unpacks a binary, but a source package runs
-        its own code and that of the packages it needs."""
+        its own code and that of the packages it needs, and may download more (tiledb)."""
         for p in needs:
             if p in self.failed:
                 raise Unmet(f"{p}, which did not install")
         row, key = self.index.available[pkg], self.directory(pkg)
         self.fetch(key, f"{row['Repository']}/{row.get('File') or key + '.tar.gz'}", agent=self.index.agent)
-        (self.store / key).mkdir()
-        # At the path it is used from, since a package may keep it. Its temporary files can outgrow memory.
-        # Compiling some fetches a library (tiledb).
-        code, out = self.docker.run(
-            ["bash", "-c", f'mkdir "$TMPDIR" && R CMD INSTALL -l "$0" /in/package.tar.gz && exit {DONE}; exit {FAILED}', f"/store/{key}"],
-            [*self.mounts(key, needs), f"{self.store / key}:/store/{key}:rw"],
-            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS, network=True, memory=INSTALL_MEMORY_GB, options=OOM_FIRST)
+        target = self.store / key
+        for memory in (MEMORY_GB, min(INSTALL_MEMORY_GB, self.memory)):
+            target.mkdir()
+            code, out = self.run_container(
+                ["bash", "-c", INSTALL_SH, f"/store/{key}"], [*self.mounts(key, needs), f"{target}:/store/{key}:rw"],
+                {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, network=True, memory=memory,
+                seconds=min(INSTALL_SECONDS, max(1, self.deadline - time.monotonic())))
+            # What a failed one wrote could fill the disk.
+            shutil.rmtree(target if code != DONE else target / ".tmp", ignore_errors=True)
+            if code != FAILED:
+                break
         shutil.rmtree(self.inputs / key, ignore_errors=True)
         if code != DONE:
             raise RuntimeError(f"install ended with {code}{quoted(out)}")
@@ -361,61 +481,74 @@ class Check:
         for p in needs:
             if p in self.failed:
                 raise Unmet(f"{p}, which did not install")
-        code, out = self.docker.run(
-            ["bash", "-c", "mkdir /tmp/library || exit 1; "
-             "R CMD INSTALL -l /tmp/library /in/package.tar.gz && "
-             f"R --no-save --quiet -e 'suppressPackageStartupMessages(library({b['package']}))' && exit {DONE}; exit {FAILED}"],
-            self.mounts(b["sha256"], needs), {"R_LIBS": "/tmp/library:/library"}, network=True)
-        shutil.rmtree(self.inputs / b["sha256"], ignore_errors=True)
+        code, out = self.run_container(["bash", "-c", LOAD_SH, b["package"]], self.mounts(b["sha256"], needs),
+                                       {"R_LIBS": "/tmp/library:/library"}, network=True)
+        if code == DONE:
+            shutil.rmtree(self.inputs / b["sha256"], ignore_errors=True)
+            return {"sha256": b["sha256"], "ok": True, "detail": ""}
         if code == "timeout":
-            return {"sha256": b["sha256"], "ok": False, "detail": text(out + f"\nstopped after {CHECK_SECONDS} s".encode())}
-        if code == FAILED and OFFLINE.search(out):
-            raise RuntimeError(f"no verdict: a download failed{quoted(out)}")
-        if code not in (DONE, FAILED):
-            raise RuntimeError(f"no verdict: exit {code}{quoted(out)}")
-        return {"sha256": b["sha256"], "ok": code == DONE, "detail": "" if code == DONE else text(out)}
+            out += f"\nstopped after {CHECK_SECONDS} s".encode()
+        elif code == KILLED:
+            raise RuntimeError(f"no verdict: killed by the kernel, with {MEMORY_GB} GB of memory{quoted(out)}")
+        elif code != FAILED:
+            raise RuntimeError(f"no verdict: {code}{quoted(out)}")
+        elif AMBIGUOUS.search(out):
+            raise RuntimeError(f"no verdict: a download failed, or there was no space{quoted(out)}")
+        return {"sha256": b["sha256"], "ok": False, "detail": text(out)}
 
     def attempt(self, label, f, *args):
         """f(*args), or None with the reason in the log and in `failed`: what goes wrong with one package
         stops only what needs it."""
         try:
-            if time.monotonic() > self.deadline:
-                raise Unmet("time budget spent")
+            self.may_start()
             return f(*args)
+        except NotStarted as e:
+            why = f"not started: {e}"
         except Unmet as e:
             why = f"requirements not met: {e}"
         except Exception as e:  # whatever it is, it is no verdict
             why = f"{type(e).__name__}: {e}"
+        self.fail(label, why)
+        return None
+
+    def fail(self, label, why):
         self.failed[label] = why
         print(f"{label}: SKIP {why}", flush=True)
-        return None
+
+    def dependencies(self, wanted):
+        """{package: the packages its library needs} for `wanted` and all they need, LinkingTo included, without
+        a cycle: what is in one, or needs what is, has failed."""
+        installs, todo = {}, list(wanted)
+        while todo:
+            p = todo.pop()
+            if p in installs:
+                continue
+            try:
+                installs[p] = self.index.library(requirements(self.index.available[p]))
+            except Unmet as e:
+                installs[p] = set()
+                self.fail(p, f"requirements not met: {e}")
+            todo += installs[p]
+        ordered = set()
+        while ready := {p for p, needs in installs.items() if p not in ordered and needs <= ordered}:
+            ordered |= ready
+        for p in installs.keys() - ordered:
+            self.fail(p, f"in a dependency cycle, or needs a package in one: {', '.join(sorted(installs[p] - ordered))}")
+            installs[p] = set()
+        return installs
 
     def run(self):
         by_label = {f"{b['package']} {b['version']}": b for b in self.binaries}
         with concurrent.futures.ThreadPoolExecutor(self.jobs) as pool:
             read = list(pool.map(lambda x: self.attempt(x[0], self.read, x[1]), by_label.items()))
             checks = {label: needs for label, needs in zip(by_label, read) if needs is not None}
-
-            # Every dependency's own library, LinkingTo included, down to those that need nothing more.
-            installs, todo = {}, [p for needs in checks.values() for p in needs]
-            while todo:
-                p = todo.pop()
-                if p in installs:
-                    continue
-                try:
-                    installs[p] = self.index.library(requirements(self.index.available[p]))
-                    if p in installs[p]:
-                        raise Unmet("itself")
-                except Unmet as e:
-                    installs[p], self.failed[p] = set(), f"requirements not met: {e}"
-                    print(f"{p}: SKIP {self.failed[p]}", flush=True)
-                todo += installs[p]
-            print(f"{len(checks)} binaries to load, {len(installs)} dependencies to install", flush=True)
+            installs = self.dependencies(p for needs in checks.values() for p in needs)
+            print(f"{len(checks)} binaries to load, {len(installs)} dependencies to install; {self.downloads}", flush=True)
 
             # A label has a space in it, so it is never a dependency's name.
             order = graphlib.TopologicalSorter({**installs, **checks})
             order.prepare()
-            running = {}
+            running, again = {}, {}
             while order.is_active():
                 for node in order.get_ready():
                     if node in checks:
@@ -425,10 +558,20 @@ class Check:
                     running[f] = node
                 for f in concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED).done:
                     node, result = running.pop(f), f.result()
-                    if result:
+                    if result and result["ok"]:
                         self.record(result)
-                        print(f"{node}: {'ok' if result['ok'] else 'NOT OK'}", flush=True)
+                        print(f"{node}: ok", flush=True)
+                    elif result:
+                        again[node] = result
+                        print(f"{node}: did not load; once more at the end", flush=True)
                     order.done(node)
+
+            # A download that failed for a moment, or a busy machine, is no fault of the package's.
+            for node, result in zip(again, pool.map(lambda n: self.attempt(n, self.load, by_label[n], checks[n]), again)):
+                if result:
+                    self.record(result)
+                    print(f"{node}: " + ("NOT OK, twice" if not result["ok"] else
+                                         f"ok the second time; the first ended with{quoted(again[node]['detail'].encode())}"), flush=True)
 
 
 def main():
@@ -436,7 +579,8 @@ def main():
     bioc, limit, image = os.environ.get("BIOC_VERSION", "3.25"), os.environ.get("LIMIT", "150"), os.environ["IMAGE"]
     out_file = pathlib.Path(os.environ.get("OUT_FILE", "binary-check-results.json"))
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
-    jobs = int(os.environ.get("JOBS") or max(1, min(os.cpu_count(), int(memory / (MEMORY_GB + 0.5)))))
+    memory -= HOST_MEMORY_GB
+    jobs = int(os.environ.get("JOBS") or max(1, min(os.cpu_count(), int(memory / MEMORY_GB))))
     start = time.monotonic()
     arch = platform.machine()  # x86_64 | aarch64, as R.version$arch and the public Linux path spell it
 
@@ -449,15 +593,18 @@ def main():
     if pending["arch"] != arch:
         sys.exit("pending response is for another arch")
     binaries = [{**b, "url": origin + b["path"]} for b in pending["binaries"]]
-    print(f"{len(binaries)} pending {arch} binaries for Bioconductor {bioc} (R {pending['r_minor']}); {jobs} containers at once", flush=True)
+    print(f"{len(binaries)} pending {arch} binaries for Bioconductor {bioc} (R {pending['r_minor']}); {jobs} containers at once, in {memory:.1f} GB of memory", flush=True)
 
     results = []
 
     def record(*result):
         results.extend(result)
         part = out_file.with_suffix(".part")
-        part.write_text(json.dumps({"image": image, "arch": arch, "results": results}))
-        part.replace(out_file)
+        try:
+            part.write_text(json.dumps({"image": image, "arch": arch, "results": results}))
+            part.replace(out_file)
+        except OSError as e:  # a dependency being installed can fill the disk; the next time writes these too
+            print(f"cannot write the results yet: {e}", flush=True)
 
     record()
     if not binaries:
@@ -470,12 +617,19 @@ def main():
     # A hostile build can leave directories that cannot be removed; the runner is thrown away anyway.
     with tempfile.TemporaryDirectory(prefix="binary-check-", ignore_cleanup_errors=True) as work:
         docker = Docker(image, work, os.environ.get("DNS") or "1.1.1.1")
+        free = lambda: f"{shutil.disk_usage(work).free / 2**30:.0f} GB of disk free"
+        print(free(), flush=True)
         try:
-            Check(docker, docker.index(repos), binaries, record, jobs,
-                  start + float(os.environ.get("TIME_BUDGET_SECONDS", "14400"))).run()
+            check = Check(docker, docker.index(repos), binaries, record, jobs, memory,
+                          start + float(os.environ.get("TIME_BUDGET_SECONDS", "14400")))
+            check.run()
+            print(f"{check.downloads}; {free()}", flush=True)
         finally:
             docker.remove_all()
+    record()
     print(f"checked {len(results)} of {len(binaries)} in {time.monotonic() - start:.0f} s; results in {out_file}")
+    if docker.stuck:
+        sys.exit(f"stopped taking new work: container {docker.stuck} could not be removed")
 
 
 if __name__ == "__main__":
