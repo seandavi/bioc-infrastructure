@@ -87,6 +87,21 @@ test("parseBiocConfig: an unmapped version takes its R line from the two-version
   assert.throws(() => parseBiocConfig("release_version: 3.1\ndevel_version: 3.2\n"), /no r_ver_for_bioc_ver/);
 });
 
+test("release dates are read month first; an impossible one is skipped, and a known one is kept", async () => {
+  const dates = `release_dates: # old info
+  "3.22": "4/7/2025"
+  "3.23": "04/29/2026"
+  "3.24": "11/31/2026"
+release_last_built_dates:
+  "3.25": "1/1/2026"
+`;
+  assert.deepEqual(parseBiocConfig(CONFIG + dates).released, { "3.22": "2025-04-07", "3.23": "2026-04-29" });
+  await setBiocVersions(sql, CONFIG + dates);
+  await setBiocVersions(sql, CONFIG);
+  assert.deepEqual((await db.sql`select bioc_version, released::text from bioc_versions where released is not null
+    order by 1`).map((r) => [r.bioc_version, r.released]), [["3.22", "2025-04-07"], ["3.23", "2026-04-29"]]);
+});
+
 test("setBiocVersions moves the roles so exactly release and devel hold them", async () => {
   await setBiocVersions(sql, CONFIG);
   const roles = async () => Object.fromEntries((await biocVersions(sql)).map((v) => [v.bioc_version, v.role]));

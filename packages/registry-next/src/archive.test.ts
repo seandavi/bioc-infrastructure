@@ -110,7 +110,7 @@ test("a package listed twice keeps every record and is reported", async () => {
   // 2.5: GenomicFeatures in two repositories. 3.5: greengenes13.5MgDb at two versions in one file.
   site["2.5/bioc"] = utf8("Package: GenomicFeatures\nVersion: 0.2.0\n");
   site["2.5/data/experiment"] = utf8("Package: GenomicFeatures\nVersion: 0.0.9\n");
-  site["3.5/data/annotation"] = utf8("Package: greengenes13.5MgDb\nVersion: 0.99.0\n\nPackage: greengenes13.5MgDb\nVersion: 1.0.0\n");
+  site["3.5/data/annotation"] = utf8("Package: greengenes13.5MgDb\nVersion: 0.99.0\nsource.ver: src/contrib/greengenes13.5MgDb_1.0.0.tar.gz\n\nPackage: greengenes13.5MgDb\nVersion: 1.0.0\n");
   assert.deepEqual((await call("2.5", "bioc")).repeated, []);
   assert.deepEqual((await call("2.5", "data/experiment")).repeated, [{ package: "GenomicFeatures",
     listings: [{ repo: "bioc", version: "0.2.0" }, { repo: "data/experiment", version: "0.0.9" }] }]);
@@ -144,4 +144,19 @@ test("publish() refuses an archived release and leaves no trace of it", async ()
   assert.equal((await publish(sql, { ...p, bioc_version: "3.23" })).changed, true);
   assert.deepEqual([...await sql`select distinct bioc_version from publications`], [{ bioc_version: "3.23" }]);
   assert.deepEqual([...await sql`select distinct bioc_version from version_revisions`], [{ bioc_version: "3.23" }]);
+});
+
+test("release_packages: archived and live releases in one shape, listed told from having a source", async () => {
+  // 3.5 as imported above, with BGmix as removed packages are: still in VIEWS, without a source.ver.
+  site["3.5/bioc"] = utf8("Package: BGmix\nVersion: 1.62.0\nPackageStatus: Deprecated\n\nPackage: aCGH\nVersion: 1.54.0\nsource.ver: src/contrib/aCGH_1.54.0.tar.gz\nMD5sum: abc\n");
+  await call("3.5", "bioc");
+  const rows = await sql`select bioc_version, package, version, origin, has_source, md5 from release_packages
+    where bioc_version in ('3.5', '3.23') order by string_to_array(bioc_version, '.')::int[], package collate "C", version`;
+  assert.deepEqual(rows.map((r) => Object.values(r)), [
+    ["3.5", "BGmix", "1.62.0", "archive", false, null],
+    ["3.5", "aCGH", "1.54.0", "archive", true, "abc"],
+    ["3.5", "greengenes13.5MgDb", "0.99.0", "archive", false, null],
+    ["3.5", "greengenes13.5MgDb", "1.0.0", "archive", true, null],
+    ["3.23", "aCGH", "1.99.0", "r-universe", true, null],
+  ]);
 });

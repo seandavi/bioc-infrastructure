@@ -69,6 +69,7 @@ export async function putPackageVersion(sql: Db, v: {
 // file's shape for these keys has been stable for a decade.
 export function parseBiocConfig(yaml: string): {
   release: string; devel: string; ruRelease: string; ruDevel: string; r: Record<string, string>;
+  released: Record<string, string>;   // ISO dates
 } {
   const top = (k: string) => yaml.match(new RegExp(`^${k}:\\s*"?([\\d.]+)"?`, "m"))?.[1];
   const r: Record<string, string> = {};
@@ -78,6 +79,14 @@ export function parseBiocConfig(yaml: string): {
     const m = line.match(/^\s+"?([\d.]+)"?\s*:\s*"?([\d.]+)"?/);
     if (!m) break; // the next top-level key ends the block
     r[m[1]] = m[2];
+  }
+  // "3.24": "11/26/2026", month first. A line that is not a real date is skipped: a typo there must
+  // not stop the roles from moving.
+  const released: Record<string, string> = {};
+  const dates = (yaml.split(/^release_dates:.*$/m)[1] ?? "").split(/^[^\s#]/m)[0];
+  for (const [, v, m, d, y] of dates.matchAll(/^\s+"?([\d.]+)"?\s*:\s*"?(\d{1,2})\/(\d{1,2})\/(\d{4})\b/gm)) {
+    const iso = `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`, t = new Date(iso);
+    if (!Number.isNaN(t.getTime()) && t.toISOString().startsWith(iso)) released[v] = iso;
   }
   const release = top("release_version"), devel = top("devel_version");
   if (!release || !devel) throw new Error("config.yaml: release_version or devel_version missing");
@@ -98,7 +107,7 @@ export function parseBiocConfig(yaml: string): {
     r[v] = before !== undefined && r[before] === r[last] ? nextMinor(r[last]) : r[last];
     known.push(v);
   }
-  return { release, devel, ruRelease, ruDevel, r };
+  return { release, devel, ruRelease, ruDevel, r, released };
 }
 
 export type BiocVersion = {
@@ -111,7 +120,7 @@ export type BiocVersion = {
 export async function setBiocVersions(sql: Sql, configYaml: string): Promise<BiocVersion[]> {
   const c = parseBiocConfig(configYaml);
   const rows = Object.entries(c.r).map(([bioc_version, r_minor]) => ({
-    bioc_version, r_minor,
+    bioc_version, r_minor, released: c.released[bioc_version] ?? null,
     role: bioc_version === c.release ? "release" : bioc_version === c.devel ? "devel" : null,
     universe: bioc_version === c.ruRelease ? "bioc-release" : bioc_version === c.ruDevel ? "bioc" : null,
   }));
@@ -123,11 +132,13 @@ export async function setBiocVersions(sql: Sql, configYaml: string): Promise<Bio
         select 1 from jsonb_to_recordset(${tx.json(rows)}) as x(bioc_version text, role text, universe text)
         where x.bioc_version = b.bioc_version
           and x.role is not distinct from b.role and x.universe is not distinct from b.universe)`;
-    await tx`insert into bioc_versions (bioc_version, r_minor, role, universe)
-      select x.bioc_version, x.r_minor, x.role, x.universe
-      from jsonb_to_recordset(${tx.json(rows)}) as x(bioc_version text, r_minor text, role text, universe text)
+    await tx`insert into bioc_versions (bioc_version, r_minor, role, universe, released)
+      select x.bioc_version, x.r_minor, x.role, x.universe, x.released
+      from jsonb_to_recordset(${tx.json(rows)})
+        as x(bioc_version text, r_minor text, role text, universe text, released date)
       on conflict (bioc_version) do update set r_minor = excluded.r_minor, role = excluded.role,
-        universe = excluded.universe, updated_at = now()`;
+        universe = excluded.universe, released = coalesce(excluded.released, bioc_versions.released),
+        updated_at = now()`;
   });
   return biocVersions(sql);
 }

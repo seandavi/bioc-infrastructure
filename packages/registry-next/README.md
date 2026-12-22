@@ -515,8 +515,9 @@ loop once more with no `after`: it retries only what failed. `GET /admin/status`
 Releases up to 3.22 are a closed archive
 ([ADR 0017](https://seandavi.github.io/bioc-infrastructure/adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.html)):
 their package files are not here, and `publish()` refuses those versions. Their metadata is
-([#302](https://github.com/seandavi/bioc-infrastructure/issues/302)), in two tables that nothing
-else reads yet:
+([#302](https://github.com/seandavi/bioc-infrastructure/issues/302)), in two tables. **Query the
+`release_packages` view, not the tables** ([below](#questions-across-releases)). No route reads
+any of them yet.
 
 - `archive_packages`: one row per record of `https://bioconductor.org/packages/{version}/{repo}/VIEWS`,
   its fields in `description` as the file gives them. File paths are relative to the repository. A
@@ -528,7 +529,8 @@ else reads yet:
 
 **A release can list a package twice**, so a row's key is the version, repository, package and
 package version, and a reader must choose. In 16 cases a package is in two repositories of one
-release (`GenomicFeatures` in 2.5: `bioc` 0.2.0 and `data/experiment` 0.0.9), and `greengenes13.5MgDb` has two versions in the annotation file of 3.5 and 3.6, where
+release (`GenomicFeatures` in 2.5: `bioc` 0.2.0 and `data/experiment` 0.0.9), and
+`greengenes13.5MgDb` has two versions in the annotation file of 3.5 and 3.6, where
 `packages.json` has the newer. The import keeps them all and reports them as `repeated`.
 
 Run it by hand, once, after `/admin/migrate` and with the versions known (`/admin/refresh`). It is
@@ -546,12 +548,36 @@ jq -s 'map(.records // 0) | add' import-archive.jsonl   # 91788
 ```
 
 A changed file is refused rather than imported over the old one. To read the files again, after a
-parser fix say, empty both tables in a migration and repeat the loop. The first release a package
-is recorded in (not when it was accepted: releases before 1.8 have no `VIEWS`):
+parser fix say, empty both tables in a migration and repeat the loop.
+
+### Questions across releases
+
+The `release_packages` view has every release from 1.8 to devel in one shape: `bioc_version`, `repo`,
+`package`, `version`, `origin` (`archive` up to 3.22), `has_source`, `md5` (the source tarball's),
+`git_url`, `git_branch`, `git_commit` and `description`. `bioc_versions.released` has the release
+dates, from `config.yaml`; one can be in the future.
+
+- **Listed is not installable.** `VIEWS` keeps the records of packages removed during a release.
+  `has_source` is false for the 559 records for whose version `VIEWS` names no source tarball. By
+  `has_source`, 70 software packages of 3.21 are not in 3.22; by listing alone, 39. Some of the 559
+  still have a Windows or macOS binary. It agrees with each release's source `PACKAGES` but for two
+  packages, where `VIEWS` has an older version: `cn.farms` in 2.9 (1.3.5, not 1.3.6) and
+  `BiocInstaller` in 3.0 (1.16.3, not 1.16.5).
+- **An archived release is its final state.** `VIEWS` does not record the versions a release had
+  before its last. From 3.23 on, the view has the current publication; `publications` has the rest.
+- **The first release here is not when a package was accepted**: releases before 1.8 have no `VIEWS`.
+- `description` has the `DESCRIPTION` fields under the same names on both sides, but archived ones
+  also have what `VIEWS` adds (file paths, reverse dependencies, `vignettes`), and only live ones
+  keep their line breaks.
 
 ```sql
-select bioc_version from archive_packages where package = 'limma'
-order by string_to_array(bioc_version, '.')::int[] limit 1;
+-- A package's history, with dates
+select bioc_version, released, repo, version, has_source
+from release_packages join bioc_versions using (bioc_version)
+where package = 'limma' order by string_to_array(bioc_version, '.')::int[];
+-- Software removed between two releases
+select package from release_packages where bioc_version = '3.21' and repo = 'bioc' and has_source
+except select package from release_packages where bioc_version = '3.22' and has_source;
 ```
 
 ## Build record and capture
