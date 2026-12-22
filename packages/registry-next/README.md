@@ -139,8 +139,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish` and `capture`. A step that has not run for two days is
-  left out: every step runs at least daily, so it is one the cron no longer has.
+  `dispatch/binary-check`, `dispatch/checks-publish` and `capture`. A step that stops running stays listed
+  with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
   tokens); it goes to the Worker's log, and `code` classifies it:

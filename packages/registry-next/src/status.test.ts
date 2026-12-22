@@ -93,9 +93,12 @@ test("the status snapshot: cron steps, the capture queue, observations and cover
   await db.sql`insert into cron_state values ('capture', now(), false, 'http_401', ${db.sql.json({ done: 0, gone: 0, present: 0 })})`;
   // A step the cron no longer has.
   await db.sql`insert into cron_state values ('intake', now() - interval '3 days', false, 'no_token', '{}')`;
+  // A step that died: still listed.
+  await db.sql`insert into cron_state values ('versions', now() - interval '3 days', true, null, '{}')`;
 
   const s = await snapshot();
-  assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), [["capture", false, "http_401", { done: 0, gone: 0, present: 0 }]]);
+  assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), [
+    ["capture", false, "http_401", { done: 0, gone: 0, present: 0 }], ["versions", true, null, {}]]);
   assert.deepEqual(s.capture.queue, [
     { kind: "check", status: "gone", count: 1, last_24h: 0 },
     { kind: "check", status: "pending", count: 1, last_24h: 0 },
