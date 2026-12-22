@@ -174,7 +174,13 @@ def _registry_next(d: dict) -> str:
     return s
 
 
+def _expected(d: dict) -> str:
+    cols = ["role", "version", "manifest", "published", "blocked", "failed", "unexplained", "missed", "unbuilt"]
+    return _table(cols, [[v[c] for c in cols] for v in d["versions"]])
+
+
 SECTIONS = {
+    "expected": _expected,
     "registry_next": _registry_next,
     "host": _host, "endpoints": _endpoints, "systemd": _systemd, "checkouts": _checkouts,
     "issues": _issues, "actions": _actions, "access_logs": _access_logs,

@@ -1,0 +1,151 @@
+import json
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from bioc_health import report
+from bioc_health.model import Status
+from bioc_health.sources import expected
+
+OK, INFO, WARN, FAIL = Status.OK, Status.INFO, Status.WARN, Status.FAIL
+NOW = datetime(2026, 12, 22, 17, 0, tzinfo=timezone.utc)
+PKGS = [f"p{i}" for i in range(20)]
+
+
+def ago(hours):
+    return (NOW - timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+
+
+def healthy():
+    """Every package committed 60 h ago, built 50 h ago (p0 an hour ago) and published."""
+    return {
+        "manifest": set(PKGS),
+        "feed": {p: (NOW - timedelta(hours=60), f"sha-{p}") for p in PKGS},
+        "built": [{"Package": p, "RemoteRef": "HEAD", "RemoteSha": f"sha-{p}",
+                   "_published": ago(1 if p == "p0" else 50)} for p in PKGS],
+        "checks": {p: {"jobs": [{"commit": f"sha-{p}"}], "failure": None, "published": {"version": "1.0"},
+                       "gate": {"propagate": True, "version": "1.0", "decided_at": ago(49)}} for p in PKGS},
+    }
+
+
+def run(s, th, role="devel", version="3.25"):
+    fs, row = expected.evaluate(role, version, s["manifest"], s["feed"], s["built"], s["checks"], NOW, th)
+    return {f.id.removeprefix(f"expected/{role}/"): f.status for f in fs}, row
+
+
+def test_healthy(th):
+    st, row = run(healthy(), th)
+    assert set(st.values()) == {OK}
+    assert row["published"] == row["manifest"] == 20 and row["missed"] == row["unexplained"] == 0
+    assert "| devel | 3.25 | 20 | 20 | 0 | 0 | 0 | 0 | 0 |" in report._expected({"versions": [row]})
+
+
+@pytest.mark.parametrize("hours,want", [(3, OK), (3.1, WARN), (12, WARN), (12.1, FAIL)])
+def test_a_build_the_registry_never_noticed(th, hours, want):
+    s = healthy()
+    s["built"][3] |= {"RemoteSha": "new", "_published": ago(hours)}
+    assert run(s, th)[0]["missed-builds"] == want
+
+
+def test_a_failed_build_the_registry_never_noticed(th):
+    s = healthy()
+    s["built"][3]["_failure"] = {"version": "1.1", "date": ago(20), "commit": {"id": "bad"}}
+    assert run(s, th)[0]["missed-builds"] == FAIL
+    s["checks"]["p3"]["failure"] = {"commit": "bad", "version": "1.1"}
+    assert run(s, th)[0]["missed-builds"] == OK
+
+
+def test_another_versions_leftovers_are_not_missed_builds(th):
+    s = healthy()
+    for r in s["built"]:
+        r["RemoteRef"] = "RELEASE_3_24"
+    s["built"][3] |= {"RemoteRef": "RELEASE_3_23", "RemoteSha": "old"}
+    assert run(s, th, "release", "3.24")[0]["missed-builds"] == OK
+    s["built"][3]["RemoteRef"] = "RELEASE_3_24"
+    assert run(s, th, "release", "3.24")[0]["missed-builds"] == FAIL
+
+
+def test_approved_but_not_published(th):
+    s = healthy()
+    s["checks"]["p3"]["gate"] = {"propagate": True, "version": "1.1", "decided_at": ago(20)}
+    assert run(s, th)[0]["approved-unpublished"] == FAIL
+    s["checks"]["p3"]["gate"]["propagate"] = False  # blocked: an older version stays published
+    assert run(s, th)[0]["approved-unpublished"] == OK
+
+
+@pytest.mark.parametrize("hours,want", [(36, OK), (37, WARN), (72, WARN), (73, FAIL)])
+def test_r_universe_stopped_building(th, hours, want):
+    s = healthy()
+    for r in s["built"]:
+        r["_published"] = ago(hours)
+    assert run(s, th)[0]["universe-quiet"] == want
+
+
+def test_r_universe_lists_nothing(th):
+    st, _ = run(healthy() | {"built": []}, th)
+    assert st["universe-quiet"] == st["universe-coverage"] == FAIL
+
+
+@pytest.mark.parametrize("n,want", [(0, OK), (4, INFO), (5, WARN), (9, WARN), (10, FAIL)])
+def test_commits_r_universe_never_built(th, n, want):
+    s = healthy()
+    for p in PKGS[:n]:
+        s["feed"][p] = (NOW - timedelta(hours=60), "unbuilt")
+    assert run(s, th)[0]["commits-unbuilt"] == want
+
+
+def test_commits_too_new_too_old_or_unlisted_do_not_count(th):
+    s = healthy()
+    for p, h in (("p1", 47), ("p2", 169), ("not-in-manifest", 60)):
+        s["feed"][p] = (NOW - timedelta(hours=h), "unbuilt")
+    assert run(s, th)[0]["commits-unbuilt"] == OK
+
+
+def test_a_dead_feed(th):
+    s = healthy()
+    s["feed"] = {"p1": (NOW - timedelta(days=8), "sha-p1")}
+    assert run(s, th)[0]["feed"] == WARN
+    assert run(healthy() | {"feed": {}}, th)[0]["feed"] == WARN
+
+
+def test_a_blocked_or_failed_package_is_explained_and_a_silent_one_is_not(th):
+    s = healthy()
+    s["checks"]["p1"] |= {"published": None, "gate": {"propagate": False, "version": "1.0", "decided_at": ago(49)}}
+    s["checks"]["p2"] |= {"published": None, "gate": None, "failure": {"commit": "sha-p2", "version": "1.0"}}
+    st, row = run(s, th)
+    assert st["unexplained"] == OK and (row["blocked"], row["failed"]) == (1, 1)
+    del s["checks"]["p3"]
+    assert run(s, th)[0]["unexplained"] == INFO
+    for p in PKGS[4:15]:
+        del s["checks"][p]
+    assert run(s, th)[0]["unexplained"] == WARN
+
+
+def test_parse_feed_keeps_each_packages_newest_commit():
+    item = "<item><title>a</title><pubDate>{}</pubDate><guid>{}</guid></item>"
+    xml = "<rss><channel>" + item.format("2026-12-20 10:00:00 +0100", "old") \
+        + item.format("2026-12-21 10:00:00 -0500", "new") + "</channel></rss>"
+    assert expected.parse_feed(xml.encode()) == {"a": (datetime(2026, 12, 21, 15, tzinfo=timezone.utc), "new")}
+
+
+def test_collect_reads_each_roles_own_sources(monkeypatch, th):
+    s, asked = healthy(), []
+
+    def fetch(url):
+        asked.append(url)
+        if url.endswith("versions.json"):
+            return json.dumps({"release": "3.24", "devel": "3.25", "versions": {
+                "3.24": {"universe": None}, "3.25": {"universe": "bioc"}}}).encode()
+        if "r-universe" in url:
+            return json.dumps(s["built"]).encode()
+        if url.endswith("checks.json"):
+            return json.dumps({"packages": s["checks"] if "/3.25/bioc/" in url else {}}).encode()
+        return b"<rss/>"
+    monkeypatch.setattr(expected, "_fetch", fetch)
+    monkeypatch.setattr(expected, "_manifest", lambda url, branch: s["manifest"] if branch == "devel" else set())
+    cfg = {"expected": {"packages_url": "https://x/packages", "manifest_url": "m", "release_feed": "https://x/r",
+                        "devel_feed": "https://x/d"}, "thresholds": th}
+    res = expected.collect(cfg, NOW)
+    st = {f.id: f.status for f in res.findings}
+    assert st["expected/release/universe"] == WARN and st["expected/devel/missed-builds"] == OK
+    assert "https://x/d" in asked and "https://x/r" not in asked

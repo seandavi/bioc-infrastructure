@@ -338,3 +338,41 @@ def capture_margin_status(margin_days: float | None, th: dict) -> Status:
 def observation_lag_status(lag_hours: float, th: dict) -> Status:
     """Hours the newest observation has waited unprocessed (0 once processed)."""
     return Status.WARN if lag_hours > th["observation_lag_warn_hours"] else Status.OK
+
+
+# --- expected against published -------------------------------------------------------
+
+
+def expected_age_status(hours: float, th: dict) -> Status:
+    """Hours the oldest build has gone unnoticed, or the oldest approval unpublished (0: none)."""
+    if hours > th["expected_missed_fail_hours"]:
+        return Status.FAIL
+    return Status.WARN if hours > th["expected_missed_warn_hours"] else Status.OK
+
+
+def expected_quiet_status(hours: float | None, th: dict) -> Status:
+    """Hours since r-universe last published a build or a failure; None: it lists none."""
+    if hours is None or hours > th["expected_universe_quiet_fail_hours"]:
+        return Status.FAIL
+    return Status.WARN if hours > th["expected_universe_quiet_warn_hours"] else Status.OK
+
+
+def expected_unbuilt_status(unbuilt: int, recent: int, th: dict) -> Status:
+    """A few packages always lag; most of them lagging is r-universe not following commits."""
+    if not unbuilt:
+        return Status.OK
+    if recent < th["expected_unbuilt_min_packages"]:
+        return Status.INFO
+    share = unbuilt / recent
+    if _ge(share, th["expected_unbuilt_share_fail"]):
+        return Status.FAIL
+    return Status.WARN if _ge(share, th["expected_unbuilt_share_warn"]) else Status.INFO
+
+
+def expected_silent_status(n: int, th: dict) -> Status:
+    """Manifest packages the registry says nothing about. A few are never built upstream."""
+    if n > th["expected_unexplained_fail"]:
+        return Status.FAIL
+    if n > th["expected_unexplained_warn"]:
+        return Status.WARN
+    return Status.INFO if n else Status.OK

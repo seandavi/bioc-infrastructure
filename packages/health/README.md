@@ -41,12 +41,17 @@ broke), fail, warn, info, ok.
 | `host` | Free space on `disk_paths`; accumulated sync logs. |
 | `endpoints` | The bioc-edge `health.yml` probes of bioconductor.org, plus BiocManager's `config.yaml`, `BiocInstaller.dcf` and the bioc-registry release `PACKAGES`: status, body check, latency. The live `bioc_<year>_stats.tab`: this month's downloads against last month's, pro-rated to the complete days so far (#114). |
 | `registry_next` | bioc-registry-next's public `GET /status` (`[registry_next] url`; its shape is documented in that package's README). Fail when no cron step ran in `registry_cron_stale_minutes`; warn per step not ok, with its error code (never the message, which /status does not publish); the oldest pending capture's days before it expires upstream (warn under `capture_margin_warn_days`, fail under `capture_margin_fail_days`); warn when captures went `gone` in the last 7 days (`gone_last_7d`, so reports up to a week apart still see a loss; the source keeps no state between reports); warn when a universe's newest observation has waited unprocessed past `observation_lag_warn_hours`. Info: publications and blocked packages by failing rule for release and devel. An unreachable `/status` is a fail. (#265) |
+| `expected` | What should be published against what registry-next has, for release and devel, from Bioconductor's git (the manifest and the commit feeds), r-universe's package API and the registry's `checks.json`. **The registry missed something**: an r-universe build or failure whose commit the registry shows no trace of, or a version the gate approved that is not published (`expected_missed_*`). **r-universe stopped**: no new build (`expected_universe_quiet_*`), few of the manifest's packages known to it, or most packages committed to two to seven days ago not built from that commit. **No explanation**: manifest packages neither published, blocked nor failed; info for a few, since some are never on r-universe. A blocked package is not a finding. It does not check what bioconductor.org serves. (#379) |
 
 Cross-references (`bioc_health/crossref.py`) compare `<unit> is failing` issues filed by
 `bioc-notify@` in `failure_issue_repo` with live unit state: an issue whose unit has
 recovered (`stale-issue`, close it by hand), a failing unit with no issue (`unfiled`),
 and an issue naming a unit that is not loaded (`unknown-unit`). An issue for a unit that
 is still failing is attached to that unit's finding as a ref.
+
+`expected` needs nothing from this host, so it also runs daily in GitHub Actions
+(`.github/workflows/health-expected.yml`): red means a fail, and the run's summary has the report.
+A warn does not turn it red.
 
 ## Layout
 

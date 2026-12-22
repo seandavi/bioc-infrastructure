@@ -37,6 +37,13 @@ url = "https://bioconductor.org/packages/stats/bioc/bioc_{year}_stats.tab"
 [registry_next]
 url = "https://bioc-registry-next.seandavi.workers.dev/status"
 
+# What should be published against what registry-next has (#379).
+[expected]
+packages_url = "https://bioc-registry-next.seandavi.workers.dev/packages"
+manifest_url = "https://git.bioconductor.org/admin/manifest"
+release_feed = "https://bioconductor.org/developers/rss-feeds/gitlog.release.xml"
+devel_feed = "https://bioconductor.org/developers/rss-feeds/gitlog.xml"
+
 [[endpoints]]
 name = "homepage"
 url = "https://bioconductor.org/"
@@ -120,3 +127,16 @@ registry_cron_stale_minutes = 45    # the cron runs every 15 minutes
 capture_margin_warn_days = 14       # days before the oldest pending capture expires upstream
 capture_margin_fail_days = 3
 observation_lag_warn_hours = 2      # the newest observation unprocessed this long
+expected_missed_warn_hours = 3      # an r-universe build not in the registry, or an approved one not published
+expected_missed_fail_hours = 12
+expected_universe_quiet_warn_hours = 36   # 26 h was the longest gap in the records of 2026-12-22
+expected_universe_quiet_fail_hours = 72
+expected_universe_share_fail = 0.9  # of the manifest's packages, those r-universe has a record of
+expected_commit_min_hours = 48      # packages whose newest commit is this old should be built from it
+expected_commit_max_hours = 168
+expected_unbuilt_min_packages = 5   # fewer recently committed packages than this say nothing
+expected_unbuilt_share_warn = 0.25
+expected_unbuilt_share_fail = 0.5
+expected_feed_quiet_warn_days = 7   # then the feed itself has probably stopped
+expected_unexplained_warn = 10      # 4 in devel and 1 in release on 2026-12-22, none of them on r-universe
+expected_unexplained_fail = 100
