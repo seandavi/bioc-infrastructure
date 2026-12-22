@@ -1,0 +1,100 @@
+// Build record v2 (#288), what a builder pushes (push.ts), and the allowlist of builders: which
+// workflow may push, and how far its records are trusted. Pure.
+// This z, so that /openapi.json can name RecordV2 whichever module loads first.
+import { z } from "@hono/zod-openapi";
+import { R_PKG } from "./gate.ts";
+
+export type Trust = "report" | "publish";
+// One allowlist entry. A push's token must be of this workflow on this branch, of a run started by
+// `event`, from a job in the GitHub environment `environment`: that names the one job that delivers,
+// where the workflow alone does not.
+export type Builder = {
+  id: string; gh_repo: string; gh_repo_id: number; workflow: string; branch: string; event: string; environment: string;
+  trust: Trust;
+};
+// ponytail: in code, so a change to who may build is a reviewed pull request. Moves to
+// bioc-manifest when it has a schema for builders (#289).
+export const BUILDERS: Builder[] = [{
+  id: "bioc-builder-toy", gh_repo: "seandavi/bioc-builder-toy", gh_repo_id: 1472217773,
+  workflow: ".github/workflows/build-package.yml", branch: "main", event: "workflow_dispatch", environment: "registry-push",
+  trust: "report",
+}];
+
+const SHA256 = z.string().regex(/^[0-9a-f]{64}$/);
+// Names are capped so that an accepted record always fits the indexes on build_runs and build_files.
+const NAME_MAX = 255, FILES_MAX = 64;
+const Name = z.string().min(1).max(NAME_MAX);
+const PkgFile = z.object({ file: Name, sha256: SHA256, size_bytes: z.number().int().nonnegative(), artifact: Name });
+// The fields of record v2 this reads; the rest is kept as written. A failed build's record
+// (status `failed:*`) may name no package, version, commit or tarball.
+export const RecordV2 = z.looseObject({
+  schema_version: z.literal("2"),
+  builder: z.looseObject({ id: z.string(), gh_repo: z.string(), run_id: z.number().int(), run_attempt: z.number().int() }),
+  package: z.string().max(NAME_MAX).regex(R_PKG).nullable(),
+  version: z.string().max(NAME_MAX).regex(/^\d+([.-]\d+)+$/).nullable(),
+  status: z.string(),
+  source: z.looseObject({
+    git_url: z.string().nullable(), branch: z.string().nullable().optional(),
+    commit: z.string().regex(/^[0-9a-f]{40}$/).nullable(),
+  }),
+  tarball: PkgFile.nullable(),
+  jobs: z.array(z.looseObject({})),
+  binaries: z.array(PkgFile.extend({
+    os: z.string().nullable(), distro: z.string().nullable(), arch: z.string().nullable(),
+    config: z.string().nullable(), r_version: z.string().nullable(), check: z.string().nullable(),
+    image: z.string().nullable().optional(), source_sha256: SHA256.nullable().optional(),
+  })),
+}).refine((r) => r.status !== "ok" || (r.package && r.version && r.source.commit && r.tarball),
+  "an ok record names its package, version, commit and tarball")
+  .refine((r) => recordFiles(r).length <= FILES_MAX, `a record names at most ${FILES_MAX} files`)
+  .refine((r) => new Set(recordFiles(r).map((f) => `${f.sha256} ${f.size_bytes}`)).size === new Set(recordFiles(r).map((f) => f.sha256)).size,
+    "a record gives one sha256 two sizes");
+export type RecordV2 = z.infer<typeof RecordV2>;
+
+export type Run = { id: number; run_attempt: number };
+
+// The registry's trust in a record pushed by one run of builder b. A record naming another run is
+// refused. A source other than git.bioconductor.org's repository of that package (the builder
+// takes any git URL, forks included; #297) lowers it to `report`.
+export function judge(b: Builder, run: Run, rec: RecordV2): { refused: string } | { trust: Trust; reasons: string[] } {
+  if (rec.builder.gh_repo !== b.gh_repo || rec.builder.run_id !== run.id || rec.builder.run_attempt !== run.run_attempt)
+    return { refused: "the record names another run" };
+  const reasons: string[] = [];
+  const canonical = rec.package ? `https://git.bioconductor.org/packages/${rec.package}` : null;
+  const url = rec.source.git_url?.replace(/\.git$/, "") ?? null;
+  // Reasons are public, and the URL is the builder's: it may hold a credential, so it is not repeated.
+  if (!canonical || url !== canonical) reasons.push("source is not the package's repository on git.bioconductor.org");
+  return { trust: b.trust === "publish" && !reasons.length ? "publish" : "report", reasons };
+}
+
+// Every package file the record names: the tarball, then the binaries, each by its artifact.
+export const recordFiles = <T extends object, B>(rec: { tarball: T | null; binaries: B[] }) => [
+  ...(rec.tarball ? [{ ...rec.tarball, config: "source" }] : []),
+  ...rec.binaries,
+];
+
+// ---------- reading a record ----------
+
+export const RECORD_MAX = 1_000_000;
+// The text of a record, or null once it passes RECORD_MAX bytes: nothing past that is read, so
+// a body without a length cannot fill memory.
+export async function recordText(body: ReadableStream<Uint8Array> | null): Promise<string | null> {
+  const utf8 = new TextDecoder();
+  let text = "", size = 0;
+  for await (const chunk of body ?? []) {
+    if ((size += chunk.length) > RECORD_MAX) return null; // leaving the loop cancels the stream
+    text += utf8.decode(chunk, { stream: true });
+  }
+  return text + utf8.decode();
+}
+
+// Throws on text that is not JSON.
+export function parseRecord(text: string): { rec: RecordV2 } | { error: string } {
+  const parsed = RecordV2.safeParse(JSON.parse(text));
+  return parsed.success ? { rec: parsed.data }
+    : { error: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ") };
+}
+
+// JSON that jsonb cannot hold: class 22, data exception (\u0000 in a string, a number out of
+// range), or 54, program limit exceeded (nested too deep).
+export const notJsonb = (e: unknown) => /^(22|54)/.test((e as { code?: string }).code ?? "");

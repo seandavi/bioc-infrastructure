@@ -8,10 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import app from "./index.ts";
 import { ingestSource } from "./ingest.ts";
-import { BUILDERS, hint, sweep } from "./intake.ts";
-import type { GhRun } from "./intake.ts";
 import { AUDIENCE, jwksCache, verifyToken } from "./oidc.ts";
 import { pushBuild } from "./push.ts";
+import { BUILDERS } from "./record.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -349,7 +348,7 @@ test("a record's body is read no further than its cap", async () => {
   assert.ok(sent < 15, `${sent} chunks of 100,000 bytes`);
 });
 
-const who = (run: number) => ({ b: toy, run: { id: run, run_attempt: 1, path: toy.workflow, head_branch: "main", repository: { full_name: REPO } } });
+const who = (run: number) => ({ b: toy, run: { id: run, run_attempt: 1 } });
 
 test("64 files are stored by one insert, and only by the call that finished the build", async () => {
   await fresh();
@@ -444,49 +443,23 @@ test("/openapi.json has the three routes and the record's schema", async () => {
   assert.equal(body.components.securitySchemes.ActionsOidc.scheme, "bearer");
 });
 
-// ---------- beside the pull (intake.ts) ----------
-
-// GitHub with runs that have completed and no artifacts, so the pull refuses each it looks at.
-const run = (id: number): GhRun => ({
-  id, run_attempt: 1, status: "completed", path: toy.workflow, head_branch: "main", repository: { full_name: REPO },
-});
-const API = `https://api.github.com/repos/${REPO}/actions`;
-const gh = (ids: number[], onArtifacts?: () => Promise<unknown>) => (async (u: string) => {
-  if (u.startsWith(`${API}/workflows/`)) return Response.json({ workflow_runs: ids.map(run) });
-  if (u.endsWith("/artifacts?per_page=100")) {
-    await onArtifacts?.();
-    return Response.json({ artifacts: [] });
+test("rows the removed pull left: a push replaces one that failed or was refused, and gives an ingested one its receipt", async () => {
+  await fresh();
+  const old = (run: number, status: string, rec: object | null = null) => sql`insert into build_runs
+      (gh_repo, run_id, run_attempt, builder, status, reasons, error, record)
+    values (${REPO}, ${run}, 1, ${toy.id}, ${status}, '["no record artifact"]', 'HTTP 502', ${rec && sql.json(rec as never)})`;
+  await old(29, "failed", record(29, { jobs: [{}] }));
+  await old(30, "refused");
+  for (const run of [29, 30]) {
+    assert.equal((await call("GET", `/v1/builds/${run}-1`)).status, 404, "pulled, not pushed");
+    const r = await post(record(run), sign(claims(run)));
+    assert.deepEqual([r.status, r.body.status, r.body.reasons], [200, "incomplete", []]);
+    const [row] = await sql`select error, record, received_at is not null as pushed from build_runs where run_id = ${run}`;
+    assert.deepEqual({ ...row }, { error: null, record: record(run), pushed: true });
   }
-  return Response.json(run(Number(u.split("/").pop())));
-}) as typeof fetch;
-const state = async (id: number) => (await sql`select status, tries, record is not null as has_record from build_runs where run_id = ${id}`).map((r) => ({ ...r }));
 
-test("the sweep and the hint leave pushed builds alone, even one pushed while they read its run", async () => {
-  await fresh();
-  const env = { BUCKET: store.bucket, GITHUB_TOKEN: "t" };
-  await post(record(20), sign(claims(20)));
-  await post(record(21, failed), sign(claims(21)));
-  const none = { status: "swept", ingested: 0, refused: 0, failed: 0 };
-  assert.deepEqual(await sweep(env, sql, gh([20, 21])), none);
-  assert.equal((await hint(env, sql, REPO, 20, gh([])))?.status, "incomplete");
-  assert.equal((await hint(env, sql, REPO, 21, gh([])))?.status, "stored");
-  assert.deepEqual(await sweep(env, sql, gh([22], () => post(record(22), sign(claims(22))))), none);
-  for (const [id, status] of [[20, "incomplete"], [21, "stored"], [22, "incomplete"]] as const)
-    assert.deepEqual(await state(id), [{ status, tries: 1, has_record: true }]);
-});
-
-test("a push replaces a pull that failed or was refused, and gives an ingested run its receipt", async () => {
-  await fresh();
-  const env = { BUCKET: store.bucket, GITHUB_TOKEN: "t" };
-  assert.deepEqual(await sweep(env, sql, gh([30])), { status: "swept", ingested: 0, refused: 1, failed: 0 });
-  assert.equal((await call("GET", "/v1/builds/30-1")).status, 404, "pulled, not pushed");
-  assert.equal((await post(record(30), sign(claims(30)))).body.status, "incomplete");
-
-  const rec = record(31, failed);
-  await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, record)
-    values (${REPO}, 31, 1, ${toy.id}, 'ingested', 'report', ${sql.json(rec as never)})`;
+  await old(31, "ingested", record(31, failed));
   assert.equal((await post(record(31, { ...failed, status: "failed:build" }), sign(claims(31)))).status, 409);
-  assert.equal((await state(31))[0].status, "ingested");
-  assert.equal((await post(rec, sign(claims(31)))).body.status, "stored");
+  assert.equal((await post(record(31, failed), sign(claims(31)))).body.status, "stored");
   assert.ok((await call("GET", "/v1/builds/31-1")).body.received_at);
 });

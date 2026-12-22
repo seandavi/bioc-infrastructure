@@ -1,0 +1,34 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { BUILDERS, RecordV2, judge } from "./record.ts";
+import type { Builder } from "./record.ts";
+
+const toy = BUILDERS[0], COMMIT = "a".repeat(40);
+const record = (o: Record<string, unknown> = {}) => ({
+  schema_version: "2",
+  builder: { id: toy.id, trust: "publish", gh_repo: toy.gh_repo, run_id: 1, run_attempt: 1 },
+  package: "Toy", version: "1.0.0", status: "ok",
+  source: { git_url: "https://git.bioconductor.org/packages/Toy", branch: "devel", commit: COMMIT },
+  tarball: { file: "Toy_1.0.0.tar.gz", sha256: "b".repeat(64), size_bytes: 1, artifact: "package-source" },
+  jobs: [], binaries: [], ...o,
+});
+
+test("judge: the allowlist decides trust, never the record", () => {
+  const pub: Builder = { ...toy, trust: "publish" }, run = { id: 1, run_attempt: 1 };
+  const rec = RecordV2.parse(record());
+  assert.deepEqual(judge(pub, run, rec), { trust: "publish", reasons: [] });
+  assert.deepEqual(judge(toy, run, rec), { trust: "report", reasons: [] }, "a report builder's records stay report");
+  for (const other of [{ id: 2, run_attempt: 1 }, { id: 1, run_attempt: 2 }])
+    assert.deepEqual(judge(pub, other, rec), { refused: "the record names another run" });
+  assert.deepEqual(judge({ ...pub, gh_repo: "someone/else" }, run, rec), { refused: "the record names another run" });
+  const fork = RecordV2.parse(record({ source: { git_url: "https://github.com/someone/Toy", commit: COMMIT } }));
+  assert.deepEqual(judge(pub, run, fork),
+    { trust: "report", reasons: ["source is not the package's repository on git.bioconductor.org"] });
+});
+
+test("RecordV2: an ok record names its tarball; a failed one may name nothing", () => {
+  assert.equal(RecordV2.safeParse(record({ tarball: null })).success, false);
+  assert.equal(RecordV2.safeParse(record({ status: "failed:resolve", package: null, version: null, tarball: null,
+    source: { git_url: "https://git.bioconductor.org/packages/Toy", commit: null } })).success, true);
+  assert.equal(RecordV2.safeParse(record({ schema_version: "1" })).success, false);
+});

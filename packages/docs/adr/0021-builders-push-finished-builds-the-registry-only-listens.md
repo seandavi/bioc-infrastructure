@@ -68,6 +68,10 @@ The push runs in its own job. Jobs that run package code never get permission to
 A build counts for publishing only if its builder is trusted to publish and is the one assigned to
 that package. Every other build is kept as a report.
 
+The token says which run delivered a build, not that what the build says is true. Check verdicts are
+the package job's own claim, as on r-universe: that job runs the package's code, which can write any
+result. A package can misreport itself, but it must not be able to affect another package.
+
 ### The scheduler
 
 It lives with the build workflow, as a Cloudflare Worker with one Durable Object. The object holds
@@ -82,7 +86,9 @@ It builds when the commit wanted differs from the commit last tried:
 - **a setting we change on purpose**, for a new R version or container image;
 - **a person**, at any time.
 
-A failed build is not retried for the same commit, except once after an infrastructure failure.
+There are no automatic retries: a failed build waits for a new commit, a changed setting or a person,
+until [#365](https://github.com/seandavi/bioc-infrastructure/issues/365) defines which failures a
+retry can fix.
 A finished build without a receipt is reported as undelivered.
 
 ### r-universe becomes an adapter
@@ -93,7 +99,9 @@ code until the results match.
 
 ## Consequences
 
-- The registry loses its r-universe and GitHub code once the adapter is in place.
+- The registry no longer reads builders' GitHub Actions runs. That way in had no identity check: a
+  package's job could upload a false record and have it stored before the real push. The registry
+  loses its r-universe code, log capture included, once the adapter is in place.
 - A registry that only listens cannot tell "no commits" from "the builder died". The health check
   has to compare what should be published with what is.
 - The registry trusts the adapter's account of r-universe's builds. Each record links to the
@@ -113,3 +121,7 @@ code until the results match.
 
 - 2026-12-21: first draft.
 - 2026-12-21: the scheduler's state is in a Durable Object, not D1.
+- 2026-12-21: no automatic retries until #365 defines failure categories; the first draft had one
+  after an infrastructure failure.
+- 2026-12-21: check verdicts are the package job's own claim; the registry's pull of builders' GitHub
+  Actions runs is removed.

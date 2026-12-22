@@ -748,7 +748,9 @@ export async function status(sql: Db) {
 // ponytail: the capture group is one scan of capture_queue per tick; if that table outgrows it,
 // keep the counts in cron_state from the drain instead.
 export async function statusSnapshot(sql: Db) {
-  const cron = await sql`select step, at, ok, code, counts from cron_state order by step`;
+  // `intake` left the cron with the pull (ADR 0021); its last row stays. Named, not aged out: a step
+  // that stops running must stay visible here.
+  const cron = await sql`select step, at, ok, code, counts from cron_state where step <> 'intake' order by step`;
   const queue = await sql`select kind, status, count(*)::int as count,
       count(*) filter (where done_at > now() - interval '24 hours')::int as last_24h,
       count(*) filter (where done_at > now() - interval '7 days')::int as last_7d,
