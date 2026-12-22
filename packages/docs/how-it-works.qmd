@@ -15,6 +15,8 @@ Since 2026-09-28 (about 20:09 UTC) `bioconductor.org` is answered by a Cloudflar
 master.bioconductor.org still runs and still produces the package repositories; the edge
 copies them every hour. The registry does not serve `bioconductor.org` yet.
 
+Our own package builds, on trial, have [a page of their own](build-system/index.html).
+
 ## Terms {#terms}
 
 Other pages use these words with these meanings.
