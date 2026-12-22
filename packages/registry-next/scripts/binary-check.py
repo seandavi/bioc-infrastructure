@@ -50,7 +50,11 @@ NAME = re.compile(r"[A-Za-z][A-Za-z0-9.]*")
 VERSION = re.compile(r"\d+([.-]\d+)*")
 REQUIREMENT = re.compile(r"([A-Za-z][A-Za-z0-9.]*) ?(?:\( ?(>=|<=|==|!=|>|<) ?([^ )]+) ?\))?")
 
-MEMORY_GB = 3
+MEMORY_GB = 3           # for each container; as many run at once as fit in the machine's
+# Compiling rstan takes over 3. Should installs together want more than there is, the kernel stops one of
+# them (OOM_FIRST), never a check: an install that failed is no verdict.
+INSTALL_MEMORY_GB = 8
+OOM_FIRST = ("--oom-score-adj", "1000")
 CHECK_SECONDS = 600     # to install and load one binary
 INSTALL_SECONDS = 3600  # to install one dependency, compiling it if there is no binary
 DETAIL = 2000           # characters of output kept, as the registry keeps them
@@ -162,7 +166,7 @@ class Docker:
         self.count = itertools.count()
 
     def run(self, command, mounts=(), env=None, seconds=None, keep=4 * DETAIL, network="none",
-            stderr=subprocess.STDOUT):
+            stderr=subprocess.STDOUT, memory=MEMORY_GB, options=()):
         """Runs `command` in a new container. Returns (exit code, the last `keep` bytes of its output),
         the code "timeout" when it was still running after `seconds` (CHECK_SECONDS). A negative code or one of Docker's
         own means that Docker failed."""
@@ -171,7 +175,7 @@ class Docker:
             "docker", "run", "--rm", "--name", name, "--label", self.label, "--pull", "never",
             "--network", network, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--memory", f"{MEMORY_GB}g", "--memory-swap", f"{MEMORY_GB}g", "--cpus", "1", "--pids-limit", "512",
+            "--memory", f"{memory}g", "--memory-swap", f"{memory}g", "--cpus", "1", "--pids-limit", "512", *options,
             # Else Docker keeps all of the output on the disk.
             "--log-driver", "none", "--workdir", "/tmp",
             *(x for k, v in {"HOME": "/tmp", **(env or {})}.items() for x in ("--env", f"{k}={v}")),
@@ -289,7 +293,7 @@ class Check:
         code, out = self.docker.run(
             ["bash", "-c", f'mkdir "$TMPDIR" && R CMD INSTALL -l "$0" /in/package.tar.gz && exit {DONE}; exit {FAILED}', f"/store/{key}"],
             [*self.mounts(key, needs), f"{self.store / key}:/store/{key}:rw"],
-            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS)
+            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS, memory=INSTALL_MEMORY_GB, options=OOM_FIRST)
         shutil.rmtree(self.inputs / key, ignore_errors=True)
         if code != DONE:
             raise RuntimeError(f"install ended with {code}{quoted(out)}")
