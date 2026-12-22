@@ -9,6 +9,7 @@ import {
 } from "./store.ts";
 import type { JobRun } from "./store.ts";
 import { testDb } from "./testdb.ts";
+import { lossLog } from "./testproxy.ts";
 import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
@@ -132,17 +133,24 @@ test("errors are {error} JSON with CORS; a 500 says nothing of its cause", async
   assert.equal(bad.status, 400);
   assert.equal(bad.headers.get("access-control-allow-origin"), "*");
   assert.ok((await body(bad)).error);
-  // Nothing listens on port 1, so the query fails with a connection error.
-  const down = { ...env, HYPERDRIVE: { connectionString: "postgres://x:y@127.0.0.1:1/x" } };
-  const logged = console.error;
+  // Nothing listens on port 1: a database that cannot be reached is a 503 on a public route, and a 500 on /admin.
+  const down = { ...env, MAINT_KEY: "k", HYPERDRIVE: { connectionString: "postgres://x:y@127.0.0.1:1/x" } };
+  const broken = { ...env, BUCKET: { get() { throw new Error("secret"); } } };
+  const logged = console.error, log = lossLog();
   console.error = () => {};
   try {
-    const res = await app.request(`/api/v1/cas/${S4}`, {}, down);
+    const res = await app.request("/status", {}, broken);
     assert.equal(res.status, 500);
     assert.equal(res.headers.get("access-control-allow-origin"), "*");
     assert.deepEqual(await body(res), { error: "internal server error" });
+    const away = await app.request(`/api/v1/cas/${S4}`, {}, down);
+    assert.deepEqual([away.status, away.headers.get("retry-after"), away.headers.get("access-control-allow-origin"), await body(away)],
+      [503, "5", "*", { error: "the database cannot be reached now; try again" }]);
+    assert.equal((await app.request("/admin/status", { headers: { "x-maint-key": "k" } }, down)).status, 500);
+    assert.deepEqual(log.lines.map((l) => [l.step, l.attempt, l.gave_up, l.error]), [1, 2, 3].map((n) => ["GET /api/v1/cas/:sha256", n, n === 3, "ECONNREFUSED"]));
   } finally {
     console.error = logged;
+    log.restore();
   }
 });
 

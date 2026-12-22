@@ -847,6 +847,8 @@ test("the preview: slots claimed, slots served and what bioconductor.org would s
   assert.deepEqual(builds.map((b: any) => [b.id, b.bioc_version]).sort(), [["1-1", "3.25"], ["5-1", "3.24"]]);
   const { claimed, ...rest } = builds.find((b: any) => b.id === "1-1").slots;
   assert.deepEqual(claimed.sort(), ["linux|4.7|arm64|resolute", "linux|4.7|x86_64|resolute", "win|4.7|arm64|", "win|4.7|x86_64|"]);
+  rest.lost.sort(); // the database gives a publication's slots in no order
+  rest.bioconductor_org.lost.sort();
   assert.deepEqual(rest, { served: ["win|4.7|x86_64|"], lost: ["linux|4.7|arm64|resolute", "linux|4.7|x86_64|resolute", "win|4.6|x86_64|"],
     bioconductor_org: { served: [], lost: ["linux|4.7|arm64|resolute", "linux|4.7|x86_64|resolute"] } });
 });

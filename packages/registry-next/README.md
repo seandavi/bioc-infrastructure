@@ -44,7 +44,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | path | what |
 |---|---|
 | `src/migrations.ts` | the schema, as append-only migrations, and `migrate()` |
-| `src/db.ts` | bindings and the database client |
+| `src/db.ts` | bindings, the database client, and `retry()` for a [lost connection](#lost-database-connections) |
 | `src/index.ts` | the Worker: a Hono app whose routes also generate `/openapi.json` |
 | `src/gate.ts` | the propagation gate ([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)), pure |
 | `src/store.ts` | every query, including `publish()`, the one write path for a publication |
@@ -68,6 +68,8 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)) |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
+| `scripts/db-loss.py` | how often the database connection is lost, as a client and as the Worker sees it |
+| `src/testproxy.ts` | a TCP proxy that cuts a test's database connections at a given statement |
 | `src/testdb.ts` | a fresh database per test file, migrated unless asked not to be |
 | `src/*.test.ts` | `node:test` suites; database tests need `DATABASE_URL` |
 
@@ -93,7 +95,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
-| `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys cannot be read. See [Pushing a build](#pushing-a-build). |
+| `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys or [the database](#lost-database-connections) cannot be reached: send the same again. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
 | `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, received_at, stored_at, publication}`. `publication` is `{outcome, reasons: [{rule, ok, detail}], decided_at}`: whether and why the build was or was not published, `published` meaning that the repository's files are written ([below](#publishing-a-pushed-build)). 404 for a build that was not pushed. |
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
@@ -948,6 +950,24 @@ When no migration is pending, `npx wrangler deploy` as above does it all.
 | Maintenance key | Google Secret Manager, `cdsci-bioc-registry-next-maint-key`; the Worker secret `MAINT_KEY` |
 | GitHub token (read-only) | Google Secret Manager, `cdsci-github-actions-read-token`; the Worker secret `GITHUB_TOKEN` |
 | GitHub dispatch token (Actions write, this repository only) | Google Secret Manager, `cdsci-bioc-registry-next-dispatch-token`; the Worker secret `GITHUB_DISPATCH_TOKEN` |
+
+### Lost database connections
+
+Hyperdrive now and then closes a session with a statement in flight, in bursts of minutes, mostly where the Worker
+runs at IAD ([#372](https://github.com/seandavi/bioc-infrastructure/issues/372)). The statement may have been applied.
+A public route that only reads, and the two routes of a [push](#pushing-a-build), whose writes change nothing the
+second time, are run again on a new client, at most twice; then the answer is 503 with `Retry-After`. Any other
+error is a 500, and so is a lost connection on `/admin`. The cron runs nothing again within a tick.
+
+Each loss on those routes is one line in the Worker's log:
+`{"event":"db_lost","step","attempt","colo","elapsed_ms","gave_up","error"}`. `colo` is where the request entered
+Cloudflare; where the Worker ran is in the response's `cf-placement`. To count them:
+
+```bash
+python3 scripts/db-loss.py probe --minutes 20                    # what a client sees from here
+npx wrangler tail bioc-registry-next --format json > tail.json   # then Ctrl-C
+python3 scripts/db-loss.py count tail.json                       # what the Worker saw
+```
 
 The database answers on the Postgres ports only. A network that blocks outbound 5432 cannot reach
 it with `psql`; the Worker always can, through Hyperdrive, and Google Cloud Shell works for

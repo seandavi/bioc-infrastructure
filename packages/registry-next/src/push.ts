@@ -63,7 +63,7 @@ function checkSizes(files: File[], have: Map<string, number>) {
       throw err(422, `${f.file}: size_bytes is ${f.size_bytes}, but ${f.sha256} has ${have.get(f.sha256)} bytes`);
 }
 
-async function readRecord(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; rec: RecordV2 }> {
+export async function readRecord(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; rec: RecordV2 }> {
   const text = await recordText(body);
   if (text === null) throw err(422, `record: over ${RECORD_MAX} bytes`);
   let parsed;
@@ -98,8 +98,10 @@ async function insertFiles(tx: TransactionSql, { b, run }: Caller, rec: RecordV2
 
 // POST /v1/builds. The first call records the build; any call that finds every file stored
 // finishes it, and says so again each time after.
-export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStream<Uint8Array> | null): Promise<Receipt> {
-  const { text, rec } = await readRecord(body);
+// Safe to run again when its connection was lost (#372), whatever was applied: the insert changes only a row
+// that is `failed` or `refused`, and leaves it `incomplete`; the update changes only one not yet `stored`; and
+// the files are inserted in that update's transaction.
+export async function pushBuild(sql: Sql, { b, run }: Caller, { text, rec }: { text: string; rec: RecordV2 }): Promise<Receipt> {
   const j = judge(b, run, rec);
   if ("refused" in j) throw err(403, j.refused);
   const files = recordFiles(rec);
@@ -143,6 +145,10 @@ export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStre
 // PUT /v1/builds/{id}/files/{sha256}. R2 checks the bytes against the sha256. For a file already
 // stored the body is not read, whatever it holds: `stored` says that the bytes with this sha256 are
 // here, which is true, and nothing sent can change them.
+// Safe to run again when its connection was lost (#372), though the body can be read only once: it is not
+// touched before the database has said that the file is not here, and the one write, the object's row (which
+// changes nothing when there is one, but an md5 it lacks), comes when R2 has the object. The next run finds
+// it there.
 export async function pushFile(
   env: Pick<Env, "BUCKET">, sql: Sql, { b, run }: Caller, id: string, sha256: string,
   contentLength: string | undefined, body: ReadableStream<Uint8Array> | null,

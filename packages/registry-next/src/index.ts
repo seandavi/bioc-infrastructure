@@ -2,8 +2,9 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
+import type { Context, Handler, Next } from "hono";
 import type { Sql } from "postgres";
-import { connect } from "./db.ts";
+import { closeLater, connect, retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import { ORIGIN, gate } from "./gate.ts";
 import type { GateConfig, Origin } from "./gate.ts";
@@ -11,7 +12,7 @@ import admin, { cron } from "./admin.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
-import { build, caller, pushBuild, pushFile } from "./push.ts";
+import { build, caller, pushBuild, pushFile, readRecord } from "./push.ts";
 import { RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
 import {
@@ -21,7 +22,8 @@ import {
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
-const app = new OpenAPIHono<{ Bindings: Env; Variables: { sql: Sql } }>({
+type AppEnv = { Bindings: Env; Variables: { sql: Sql } };
+const app = new OpenAPIHono<AppEnv>({
   defaultHook: (r, c) => {
     if (!r.success)
       return c.json({ error: r.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ") }, 400);
@@ -45,14 +47,17 @@ app.use(async (c, next) => {
   try {
     await next();
   } finally {
-    const done = sql.end({ timeout: 5 });
-    try {
-      c.executionCtx.waitUntil(done);
-    } catch {
-      await done; // no ExecutionContext under app.request() in tests
-    }
+    await closeLater(c, sql);
   }
 });
+
+// app.openapi() for a route that only reads the database: its handler is run again when the connection is lost
+// (retry() in db.ts), with that try's client as `sql`.
+const reads: typeof app.openapi = (route, handler, hook) => app.openapi(route, ((c: Context<AppEnv>, next: Next) =>
+  retry(c, async (sql) => {
+    c.set("sql", sql);
+    return (handler as Handler<AppEnv>)(c, next);
+  })) as typeof handler, hook);
 
 // Everything that writes needs the maintenance key. Unset means closed, not open.
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -155,6 +160,8 @@ app.doc("/openapi.json", {
     "",
     "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
     "`data/experiment`, `workflows` or `books`. Install packages from bioconductor.org, with BiocManager.",
+    "",
+    "Any route that reads the database answers 503 `{error}` with `Retry-After` while it cannot be reached.",
   ].join("\n") },
 });
 
@@ -198,7 +205,7 @@ const Decision = z.object({
   reasons: z.array(z.object({ rule: z.string(), ok: z.boolean(), detail: z.string().optional() })),
 });
 
-app.openapi(createRoute({
+reads(createRoute({
   method: "post", path: "/gate",
   summary: "A simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. Read-only",
   description: "It believes what the body says. It does not look at any build, so it does not say whether a stored one is published: that is GET /v1/builds/{id}.",
@@ -282,7 +289,7 @@ const ID = z.string().openapi({ description: "<run_id>-<run_attempt>", example: 
 const pushErrors = {
   401: json(Err, "No token, or one that is invalid or expired"),
   403: json(Err, "Not an allowlisted builder, workflow, branch, event and environment, or a token for another run"),
-  503: json(Err, "GitHub's signing keys cannot be read now; try again"),
+  503: json(Err, "GitHub's signing keys or the database cannot be reached now; send the same request again"),
 };
 
 app.openapi(createRoute({
@@ -298,7 +305,8 @@ app.openapi(createRoute({
   },
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
-  return c.json(await pushBuild(c.get("sql"), who, c.req.raw.body), 200);
+  const rec = await readRecord(c.req.raw.body);
+  return c.json(await retry(c, (sql) => pushBuild(sql, who, rec)), 200);
 });
 
 app.openapi(createRoute({
@@ -317,11 +325,11 @@ app.openapi(createRoute({
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
   const { id, sha256 } = c.req.valid("param");
-  await pushFile(c.env, c.get("sql"), who, id, sha256, c.req.header("content-length"), c.req.raw.body);
+  await retry(c, (sql) => pushFile(c.env, sql, who, id, sha256, c.req.header("content-length"), c.req.raw.body));
   return c.json({ sha256, status: "stored" as const }, 200);
 });
 
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/v1/builds/{id}",
   summary: "One pushed build: who built it, what is missing, how far it is trusted, and why it was or was not published",
   request: { params: z.object({ id: ID }) },
@@ -338,7 +346,7 @@ const Doc = z.object({}).passthrough();
 
 // A package is addressed by version and name; its repository is an attribute, and a filter on
 // the routes that list (#259).
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/packages/{bioc_version}/{package}",
   summary: "One package: its repository, current publication, history, latest gate decisions and its checks.json entry",
   request: { params: z.object({ bioc_version: VERSION, package: z.string().regex(/^[A-Za-z][A-Za-z0-9.]*$/) }) },
@@ -369,7 +377,7 @@ const PackageRecord = z.object({
 const REPO = z.enum(REPOS).optional().openapi({ description: "Only this repository's packages", example: "bioc" });
 // Version-wide, with no repo filter: each entry carries its repo, so a move is a changed repo.
 const Change = z.object({ package: z.string(), repo: z.string(), version: z.string(), revision: z.number() });
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/changes/{bioc_version}",
   summary: "The version's current publications whose revision is above since, and the version's revision to resume from",
   request: {
@@ -397,7 +405,7 @@ app.openapi(createRoute({
 
 // Under metadata/, not packages/: a package name can contain a dot, so packages.json there
 // would be ambiguous.
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/metadata/{bioc_version}/packages.json",
   summary: "packages.json, the landing pages' metadata, rendered from the current publications",
   request: { params: z.object({ bioc_version: VERSION }), query: z.object({ repo: REPO }) },
@@ -433,7 +441,7 @@ const TreeNode: z.ZodType<TreeNodeSchema> = z.lazy(() => z.object({
   children: z.array(TreeNode),
 })).openapi("TreeNode");
 
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/metadata/{bioc_version}/tree.json",
   summary: "tree.json, the biocViews category hierarchy, rendered from the version's vocabulary and current publications",
   request: { params: z.object({ bioc_version: VERSION }) },
@@ -449,7 +457,7 @@ app.openapi(createRoute({
   return c.json(treeJson(vocab, await repoRows(sql, v.bioc_version!)), 200);
 });
 
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/cas/{sha256}",
   summary: "One stored object and every publication that references it",
   request: { params: z.object({ sha256: z.string().regex(/^[0-9a-f]{64}$/) }) },
@@ -471,7 +479,7 @@ const PendingBinary = z.object({
   package: z.string(), version: z.string(), sha256: z.string(), repo: z.string(),
   path: z.string().openapi({ description: "Where to download it, relative to this Worker", example: "/packages/3.25/bioc/bin/linux/resolute-x86_64/4.7/src/contrib/limma_4.1.3.tar.gz" }),
 });
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/binary-checks/pending",
   summary: "Compiled Linux binaries of a version's current publications not yet load-checked in an image, dependencies first",
   request: {
@@ -555,7 +563,7 @@ app.openapi(createRoute({
   "content-type": "application/vnd.apache.parquet", "cache-control": "public, max-age=300",
 }) as never);
 
-app.openapi(createRoute({
+reads(createRoute({
   method: "get", path: "/api/v1/jobs/{job}",
   summary: "One build job: its verdict, its branch, the other configs of the same version, the last passing job of its config, and what is captured",
   request: { params: z.object({ job: JOB }) },
