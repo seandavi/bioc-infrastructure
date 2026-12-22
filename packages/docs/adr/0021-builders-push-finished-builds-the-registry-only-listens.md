@@ -70,8 +70,10 @@ that package. Every other build is kept as a report.
 
 ### The scheduler
 
-It lives with the build workflow, as a Cloudflare Worker with its own D1 database. Its GitHub
-credential can start workflows in the builder's repository and nothing else.
+It lives with the build workflow, as a Cloudflare Worker with one Durable Object. The object holds
+the scheduler's state in its own SQLite storage, wakes itself by alarm, and handles one event at a
+time, so two triggers cannot start the same build twice. It also streams live state to the builder
+dashboard. Its GitHub credential can start workflows in the builder's repository and nothing else.
 
 It builds when the commit wanted differs from the commit last tried:
 
@@ -110,3 +112,4 @@ code until the results match.
 ## Revisions
 
 - 2026-12-21: first draft.
+- 2026-12-21: the scheduler's state is in a Durable Object, not D1.
