@@ -9,6 +9,7 @@ import { DB_SOCKETS, connect } from "./db.ts";
 import { COPIES, branchVersion, classify, jobRuns, observe, planWave, refresh, storeBinaries } from "./observe.ts";
 import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
+import type { Assignment } from "./record.ts";
 import {
   biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
   statusSnapshot,
@@ -128,6 +129,32 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
   assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "bioc", package: "late", publication_id: 7, archs: ["linux", "win"], widened: true, moved: false,
     binaries: [{ os: "win", r_minor: "4.6", arch: "", distro: "", filename: "late_1.0.zip", sha256: "4".repeat(64),
       check: null, built_at: null, build_url: null }] }]);
+});
+
+test("planWave: an assignment takes out its package and version, and changes nothing else in the wave", () => {
+  const records = [
+    r("lib", "2.0", { _binaries: [bin("linux", "2.0", "1", "x86_64")] }), r("user", "1.0", { imports: ["lib"] }),
+    { ...r("strict", "1.0"), _dependencies: [{ package: "lib", version: ">= 2.0", role: "Imports" }] },
+    r("late", "1.0", { _binaries: [bin("linux", "1.0", "3", "x86_64")] }), r("moved", "1.0", { repository: "workflows" }),
+    r("mine", "1.0", { _binaries: [bin("linux", "1.0", "4", "x86_64")] }), r("bad", "1.0", { _status: "failure" }),
+    r("lib", "2.1", { RemoteRef: "HEAD" }), r("other", "1.0", { RemoteRef: "HEAD" }),
+  ];
+  const pubs = { "3.24": [pub("bioc", "lib", "1.0"), pub("bioc", "late", "1.0"), pub("bioc", "moved", "1.0"), pub("bioc", "mine", "1.0")] };
+  const plan = (a?: Assignment[]) => planWave(records, VERSIONS, pubs, {}, a);
+  const before = plan([]);
+  assert.deepEqual(plan(), before, "the list shipped is empty");
+  assert.deepEqual(plan([{ package: "elsewhere", bioc_version: "3.24", builder: "bioc-x" }]), before);
+  assert.deepEqual(plan([{ package: "late", bioc_version: "3.23", builder: "bioc-x" }]), before, "another version's");
+  // mine: no top-up. Nothing depends on it, so the rest is what it was.
+  const without = (p: string) => before.map((x) => ({ ...x, decisions: x.decisions.filter((d) => d.package !== p),
+    approved: x.approved.filter((c) => c.package !== p), topups: x.topups.filter((t) => t.package !== p) }));
+  assert.deepEqual(plan([{ package: "mine", bioc_version: "3.24", builder: "bioc-x" }]), without("mine"));
+  assert.equal(before.flatMap((p) => p.topups).filter((t) => t.package === "mine").length, 1);
+  // lib 2.0 is not coming, so what needs it is not approved on the strength of it; 3.25's lib is untouched.
+  const [v324, v325] = plan([{ package: "lib", bioc_version: "3.24", builder: "bioc-x" }]);
+  assert.deepEqual(v324.approved.map((c) => c.package), ["user"]);
+  assert.match(v324.decisions.find((d) => d.package === "strict")!.reasons.at(-1)!.detail!, /lib \(>= 2\.0\), published 1\.0/);
+  assert.deepEqual(v325, before[1]);
 });
 
 test("planWave: a Linux binary's slot includes its distro, and carries r-universe's check, date and run", () => {

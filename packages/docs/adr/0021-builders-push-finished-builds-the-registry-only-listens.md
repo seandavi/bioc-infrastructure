@@ -8,7 +8,9 @@
   [#288](https://github.com/seandavi/bioc-infrastructure/issues/288) (build record v2),
   [#297](https://github.com/seandavi/bioc-infrastructure/issues/297) (builds from GitHub Actions)
 - **Amends:** [ADR 0010](https://seandavi.github.io/bioc-infrastructure/adr/0010-two-new-repos-for-the-build-system-and-the-manifest-name.html)
-  (the dispatcher moves out of the registry) and
+  (the dispatcher moves out of the registry),
+  [ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)
+  (whose Linux binaries, for an assigned package) and
   [ADR 0020](https://seandavi.github.io/bioc-infrastructure/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.html)
   (producers push; pulling moves into adapters)
 
@@ -66,11 +68,24 @@ record's, so a token can only push its own run.
 The push runs in its own job. Jobs that run package code never get permission to request the token.
 
 A build counts for publishing only if its builder is trusted to publish and is the one assigned to
-that package. Every other build is kept as a report.
+that package, in that Bioconductor version. Every other build is kept as a report. A package has one
+producer at a time: while it is assigned to a builder of ours, r-universe's builds of it are recorded
+and publish nothing.
 
 The token says which run delivered a build, not that what the build says is true. Check verdicts are
 the package job's own claim, as on r-universe: that job runs the package's code, which can write any
 result. A package can misreport itself, but it must not be able to affect another package.
+
+So before publishing, the registry checks for itself what it can: that the commit is the branch's head
+on git.bioconductor.org at that moment, that the source tarball is that package and version, and that
+each binary is a built package of the same name, version, platform and R line. A record that does not
+say what it must (whether platforms were skipped, for one) is not published. The build's page says which rule
+stopped it.
+
+For an assigned package the Linux binaries are the builder's own, from r-universe's workflow and image,
+in the layout and with the load check of
+[ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html),
+which takes them from r-universe. Those built in the container image stay evidence.
 
 ### The scheduler
 
@@ -113,7 +128,7 @@ code until the results match.
 ## Open
 
 - Where the assignment of packages to builders lives. The manifest is the natural place; the trial
-  uses a list in code.
+  uses a list in the registry's code, empty for now.
 - The adapter's credential, since a Worker has no Actions token.
 - Pushing logs and check output with the build, in place of capture.
 
@@ -123,5 +138,7 @@ code until the results match.
 - 2026-12-21: the scheduler's state is in a Durable Object, not D1.
 - 2026-12-21: no automatic retries until #365 defines failure categories; the first draft had one
   after an infrastructure failure.
+- 2026-12-21: what the registry checks before it publishes, one producer per package and version, and
+  whose Linux binaries an assigned package has.
 - 2026-12-21: check verdicts are the package job's own claim; the registry's pull of builders' GitHub
   Actions runs is removed.

@@ -409,6 +409,24 @@ alter table build_runs drop constraint build_runs_status_check,
 create index build_runs_run on build_runs (run_id, run_attempt);
 `,
   },
+  {
+    id: "0018_publish_pushed_builds",
+    sql: `
+-- What the registry decided about a stored build of an assigned package (builds.ts), with every rule's
+-- result: null until it was looked at, 'waiting' while it is looked at again.
+alter table build_runs
+  add column outcome text check (outcome in ('published', 'waiting', 'superseded', 'rejected')),
+  add column decision jsonb,                   -- [{rule, ok, detail}], public
+  add column decided_at timestamptz,
+  add column attempts int not null default 0;  -- times taken up since one last ended
+-- The build a publication came from, '<run_id>-<run_attempt>', whose builder is then its origin.
+alter table publications add column build_id text;
+create unique index publications_build on publications (build_id) where build_id is not null;
+alter table publications drop constraint publications_origin_check,
+  add constraint publications_origin_check
+    check (origin in ('r-universe', 'bioc-build', 'bioconductor') or build_id is not null);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

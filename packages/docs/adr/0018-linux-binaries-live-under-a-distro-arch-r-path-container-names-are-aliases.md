@@ -7,6 +7,9 @@
   (one gate),
   [ADR 0015](https://seandavi.github.io/bioc-infrastructure/adr/0015-the-registry-writes-bytes-a-publisher-writes-projections.html)
   (the registry writes bytes)
+- **Amended by:** [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html)
+  (draft): a package assigned to a builder of ours takes its Linux binaries from that builder, built
+  by r-universe's workflow in r-universe's image
 
 ## Context
 

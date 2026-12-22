@@ -162,6 +162,13 @@ test("errors", async () => {
   await assert.rejects(inspectTarball(stream(gzipSync(tar({ DESCRIPTION: "Package: x\n" })))), /no Version/);
 });
 
+test("maxUnpacked: an archive that unpacks to more is refused, not read to its end", async () => {
+  const gz = gzipSync(tar({ ...base, "R/zeros": Buffer.alloc(50_000_000) }));
+  assert.ok(gz.length < 100_000);
+  await assert.rejects(inspectTarball(stream(gz), { maxUnpacked: 1_000_000 }), /unpacks to over 1000000 bytes/);
+  assert.equal((await inspectTarball(stream(gz), { maxUnpacked: 60_000_000 })).package, "demo");
+});
+
 test("a blocked consumer stops the inspector from pulling the body (backpressure)", async () => {
   // NEWS first, then 24 MB that does not compress, then DESCRIPTION. While onDoc is pending the
   // inspector must not keep reading: without backpressure it buffers the whole body in memory.

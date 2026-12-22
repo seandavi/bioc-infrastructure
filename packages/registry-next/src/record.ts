@@ -3,13 +3,15 @@
 // This z, so that /openapi.json can name RecordV2 whichever module loads first.
 import { z } from "@hono/zod-openapi";
 import { R_PKG } from "./gate.ts";
+import type { Origin } from "./gate.ts";
 
 export type Trust = "report" | "publish";
 // One allowlist entry. A push's token must be of this workflow on this branch, of a run started by
 // `event`, from a job in the GitHub environment `environment`: that names the one job that delivers,
 // where the workflow alone does not.
 export type Builder = {
-  id: string; gh_repo: string; gh_repo_id: number; workflow: string; branch: string; event: string; environment: string;
+  id: Exclude<Origin, "r-universe" | "bioconductor">;   // the origin of what it publishes
+  gh_repo: string; gh_repo_id: number; workflow: string; branch: string; event: string; environment: string;
   trust: Trust;
 };
 // ponytail: in code, so a change to who may build is a reviewed pull request. Moves to
@@ -19,6 +21,15 @@ export const BUILDERS: Builder[] = [{
   workflow: ".github/workflows/build-package.yml", branch: "main", event: "workflow_dispatch", environment: "registry-push",
   trust: "report",
 }];
+
+// Which builder publishes a package in a Bioconductor version, in place of r-universe. Being assigned
+// a package and being trusted to publish are independent, and a build needs both. An assigned
+// package's r-universe records are still observed but publish nothing; with the line gone, the next
+// observation publishes again. A line is a reviewed pull request, as BUILDERS is.
+export type Assignment = { package: string; bioc_version: string; builder: Builder["id"] };
+export const ASSIGNMENTS: Assignment[] = [];
+export const assignedTo = (pkg: string, bioc_version: string, list = ASSIGNMENTS): Builder["id"] | undefined =>
+  list.find((a) => a.package === pkg && a.bioc_version === bioc_version)?.builder;
 
 const SHA256 = z.string().regex(/^[0-9a-f]{64}$/);
 // Names are capped so that an accepted record always fits the indexes on build_runs and build_files.

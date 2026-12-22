@@ -100,7 +100,7 @@ function dcf(text: string): Record<string, string> {
 }
 
 // The DESCRIPTION, parsed and checked against the directory it sits in and what the caller expects.
-function checkedDescription(text: string, top: string | undefined, expect?: { package: string; version: string }) {
+export function checkedDescription(text: string, top: string | undefined, expect?: { package: string; version: string }) {
   const d = dcf(text);
   if (!d.Package) throw new Error("DESCRIPTION has no Package field");
   if (!d.Version) throw new Error("DESCRIPTION has no Version field");
@@ -123,6 +123,7 @@ export async function inspectTarball(
     onDoc?: (path: string, bytes: Uint8Array) => void | Promise<void>; maxDocBytes?: number;
     // The package and version the caller believes this is: checked before any onDoc() call.
     expect?: { package: string; version: string };
+    maxUnpacked?: number;   // refuse an archive that unpacks to more bytes than this
   } = {},
 ): Promise<Inspection> {
   const maxDoc = opts.maxDocBytes ?? 20 * 1024 * 1024;
@@ -167,12 +168,17 @@ export async function inspectTarball(
 
   let chunk: Uint8Array = new Uint8Array(0);
   let pos = 0;
+  let unpacked = 0;
   const read = async () => {
+    let res;
     try {
-      return await r.read();
+      res = await r.read();
     } catch (e) {
       throw new Error(notGzip ? "not a gzip stream" : `truncated or corrupt gzip stream: ${(e as Error).message}`);
     }
+    unpacked += res.value?.length ?? 0;
+    if (unpacked > (opts.maxUnpacked ?? Infinity)) throw new Error(`unpacks to over ${opts.maxUnpacked} bytes`);
+    return res;
   };
   const fill = async () => {
     const res = await read();

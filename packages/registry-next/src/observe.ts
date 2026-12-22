@@ -17,6 +17,7 @@ import {
   recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab, setKnownExternal,
 } from "./store.ts";
 import { parseBiocViewsVocab } from "./metadata.ts";
+import { ASSIGNMENTS, assignedTo } from "./record.ts";
 import type { BinaryIn, BiocVersion, CurrentPub, DecisionRow, JobRow, JobRun } from "./store.ts";
 
 // The fields of an r-universe /api/packages record this reads.
@@ -76,7 +77,7 @@ export function branchVersion(ref: string | undefined, versions: BiocVersion[]):
 }
 
 // One binary per (os, R minor, arch, distro), as published_artifacts keys it.
-const slot = (b: BinaryIn) => `${b.os}|${b.r_minor}|${b.arch}|${b.distro}`;
+export const slot = (b: BinaryIn) => `${b.os}|${b.r_minor}|${b.arch}|${b.distro}`;
 
 // What the tarball cannot say about itself.
 function metaOf(r: ObsRecord): Record<string, unknown> {
@@ -117,6 +118,7 @@ function commitAt(time: number | undefined): string | null {
 export function planWave(
   records: ObsRecord[], versions: BiocVersion[],
   publishedByVersion: Record<string, CurrentPub[]>, knownByVersion: Record<string, Set<string> | undefined>,
+  assignments = ASSIGNMENTS,
 ): Plan[] {
   const built = new Map(versions.filter((v) => v.universe).map((v) => [v.bioc_version, v]));
   const byVersion = new Map<string, Map<string, ObsRecord>>();
@@ -125,6 +127,9 @@ export function planWave(
     // A version r-universe is not building is a leftover of a release roll.
     const v = branchVersion(r.RemoteRef, versions);
     if (!v || !built.has(v)) continue;
+    // Another builder's to publish (builds.ts). Left out here, before the gate, so that nothing is
+    // approved for depending on a build that will not be published.
+    if (assignedTo(r.Package, v, assignments)) continue;
     if (!byVersion.has(v)) byVersion.set(v, new Map());
     byVersion.get(v)!.set(r.Package, r);
   }

@@ -56,8 +56,9 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
-| `src/record.ts` | build record v2, the allowlist of builders and how far a record is trusted, pure |
+| `src/record.ts` | build record v2, the allowlist of builders, which packages are assigned to which, and how far a record is trusted, pure |
 | `src/push.ts` | builds pushed by an allowlisted builder: the record, its files, the receipt ([below](#pushing-a-build)) |
+| `src/builds.ts` | pushed builds of assigned packages decided and published ([below](#publishing-a-pushed-build)), and the preview of it |
 | `src/oidc.ts` | GitHub Actions OIDC tokens verified against GitHub's published keys |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
@@ -80,7 +81,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 |---|---|
 | `GET /` | A landing page: what the registry is, links to the API reference, status and source, and an install example. |
 | `GET /docs` | The API reference: `/openapi.json` rendered by Scalar in the browser. |
-| `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
+| `POST /gate` | Read-only: would these candidates propagate, and if not why. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`. A candidate's `origin` is `r-universe` (the default) or a builder's id; for a package [assigned](#publishing-a-pushed-build) to a builder, an `assignment` rule says that only that builder's build propagates. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
@@ -93,7 +94,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys cannot be read. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
-| `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, received_at, stored_at}`. 404 for a build that was not pushed. |
+| `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, received_at, stored_at, publication}`. `publication` is `{outcome, reasons: [{rule, ok, detail}], decided_at}`: whether and why the build was or was not published ([below](#publishing-a-pushed-build)). 404 for a build that was not pushed. |
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations, all or none. Waits at most 5 seconds for a table another transaction holds, then answers 500 with nothing applied: call it again. Needs `x-maint-key`, as every `/admin` route does. |
@@ -105,6 +106,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
 | `POST /admin/materialize?bioc_version=3.24&repo=bioc&pointers=1000` | Rewrites one repository's files from the database, making at most `pointers` (0..5000) [pointer](#package-file-pointers) changes. Returns `{written, pointers_pending}`. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered, and for the pointer backfill. |
+| `GET /admin/builds/preview?limit=10&after=` | What the cron would decide about pushed builds were each package assigned to the builder that built it, with every rule that fails and not only the first. Writes nothing. The newest stored build of each package after `after`, by name, `limit` (1..50) of them, or the builds named by `id=<run_id>-<run_attempt>` (repeated or comma-separated, at most 50). Returns `{assumes, builds, next}`; pass `next` back as `after`. See [Preview](#preview). |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
 
 ### GET /status
@@ -133,13 +135,14 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
                 "blocked_by_rule": {"families": 9, "deps": 4}}],
   "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}],
   "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}],
-  "unresolved_failures": [{"universe": "bioc", "count": 0}]
+  "unresolved_failures": [{"universe": "bioc", "count": 0}],
+  "pushed_builds": {"assigned": 0, "builds": [{"outcome": null, "count": 44}]}
 }
 ```
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish` and `capture`. A step that stops running stays listed
+  `dispatch/binary-check`, `dispatch/checks-publish`, `capture` and `builds`. A step that stops running stays listed
   with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
@@ -157,10 +160,12 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
-  skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped. The code is the first failure's. `counts` per step (empty when the step threw):
+  skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped, `builds` when any build or
+  repository failed (one that waits is fine). The code is the first failure's. `counts` per step (empty when the step threw):
   `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
-  `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`.
+  `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
+  `builds` `{considered, published, waiting, superseded, rejected, failed}`.
 - `capture.queue`: `capture_queue` rows by `kind` and `status`, with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
   pending row, and `margin_days` the days left until it (negative once passed); both null with
@@ -186,6 +191,9 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   name the failure's commit and a branch ([Build record and capture](#build-record-and-capture)).
   No `checks.json` lists them; they are only at `/api/v1/jobs/{job}`. Normally 0 after a tick
   ([#261](https://github.com/seandavi/bioc-infrastructure/issues/261)).
+- `pushed_builds`: `assigned`, how many packages (per version) are assigned to a builder of ours, and
+  `builds`, the stored [pushed builds](#publishing-a-pushed-build) by `outcome`, null for those not
+  decided. `GET /v1/builds/{id}` says why for each.
 
 ### Repository files
 
@@ -205,8 +213,10 @@ back to decide anything.
 (`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
 `published_at`, `description`, `files`, `meta`, `git_url`, `git_branch`, `git_commit`,
 `git_commit_at`, `source` and `binaries` (each with `os`, `r_minor`, `arch`, `distro`,
-`filename`, `sha256`, `md5`, `size_bytes`, `check`, r-universe's check verdict of the binary or
-null, and `load_ok`, its newest load check's result or null). Fields may be added; none will be
+`filename`, `sha256`, `md5`, `size_bytes`, `check`, the builder's check verdict of the binary or
+null, and `load_ok`, its newest load check's result or null). `origin` is who built it: `r-universe`,
+`bioconductor` for a copy from bioconductor.org, or the id of a builder of ours, and then there is a
+`build_id` too, for `GET /v1/builds/{id}`. Fields may be added; none will be
 renamed.
 
 `checks.json` is the repository's build and check view, for the check pages
@@ -217,7 +227,7 @@ source build failed, so it has no tarball and is never gated, included). A packa
 repository's file: its current publication's, else its latest gate decision's, else its jobs',
 else, for a failed build alone, the repository its universe's jobs are classified under, else its
 newest publication's in any version, else `bioc`. Each entry has `repo`,
-`published` (`{version, origin, published_at}` or null), `gate` (the latest decision,
+`published` (`{version, origin, published_at}`, with `build_id` for a pushed build, or null), `gate` (the latest decision,
 `{version, propagate, archs, reasons, decided_at}`, or null), `jobs` (the newest observation's
 verdict per config for this version: `config`, `version`, `r`, `check`, `time_s`, `job`, `commit`,
 and `gating`, true when the config verdicts a gate family on `gating_r`) and `failure` (a newer
@@ -281,7 +291,7 @@ Safe to repeat and to interrupt; the cron's own rewrites converge the same way, 
 `/status` shows the result after the next cron tick. Then
 [#330](https://github.com/seandavi/bioc-infrastructure/issues/330) deletes the fallback.
 
-Publishing over HTTP is not here yet. `publish()` in `src/store.ts` takes a per-package lock,
+`publish()` in `src/store.ts` takes a per-package lock,
 re-checks the version rule against the current row, and supersedes it, all in one transaction.
 Two producers publishing the same package at once end with one current row, never a downgrade.
 A version has one current row per package whatever its repository: a new version supersedes the
@@ -438,10 +448,14 @@ bytes were already stored, 6.5 when they had to be copied.
 A candidate whose source bytes are gone keeps `remaining` above 0 (it is retried, and only what
 depends on it waits), so watch `failed` rather than loop blindly.
 
+A package assigned to a builder of ours is left out of that plan, in the version it is assigned in: its
+jobs are recorded, and nothing of it is gated, published, topped up or moved
+([Publishing a pushed build](#publishing-a-pushed-build)).
+
 The cron refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
 state and a release roll's rebuild wave), [dispatches](#workflow-dispatch) the workflows that are
-due, and drains the capture queue. A failed step is logged and does not stop the next; a failed poll still
+due, drains the capture queue and publishes [pushed builds](#publishing-a-pushed-build). A failed step is logged and does not stop the next; a failed poll still
 observes what the last one archived. Each step's outcome is kept in `cron_state`, and the tick ends
 by writing `status.json`, which [`GET /status`](#get-status) serves; failing to record either does
 not stop the cron.
@@ -635,7 +649,7 @@ nothing from the builder's GitHub Actions run. bioc-builder-toy pushes today.
   already holds, a `PUT` answers 200 without reading its body: the store is addressed by content, so
   nothing sent can change it. The record's size is still checked against the stored object's.
 - **What a file holds** is not looked at: a tarball that is not the package the record names is stored
-  and gets its receipt. Publishing will have to check that.
+  and gets its receipt. [Publishing](#publishing-a-pushed-build) checks that.
 - **Trust** is the allowlist's ([`judge()`](src/record.ts)); the record's own `builder.trust` is
   ignored. It is lowered to `report` when the record's `source.git_url` is not
   `https://git.bioconductor.org/packages/{package}` (the builder takes any URL, forks included).
@@ -646,13 +660,85 @@ nothing from the builder's GitHub Actions run. bioc-builder-toy pushes today.
   or `failed` and no `received_at`. A push replaces a `refused` or `failed` one; an `ingested` one
   with the same record gets its receipt at once.
 
-Nothing is published from here yet, whatever the trust: a receipt means stored. The gate reading
-`build_runs` is the `candidates` work in
-[#297](https://github.com/seandavi/bioc-infrastructure/issues/297). `package_versions` and `docs/`
+A push publishes nothing, whatever the trust: a receipt means stored. `package_versions` and `docs/`
 are not written either: they hold what publications serve, and the first writer of a row wins, so a
 report must not write them.
 
 A build whose files never all arrive stays `incomplete`; nothing removes it or raises an alarm yet.
+
+## Publishing a pushed build
+
+**No package is assigned to a builder yet**, so nothing is published from here.
+
+`ASSIGNMENTS` in `src/record.ts` says which builder publishes a package in a Bioconductor version, one
+line each (`{ package: "gesel", bioc_version: "3.25", builder: "bioc-builder-toy" }`), changed by pull
+request like `BUILDERS`. A build is published only when its builder is trusted to (`trust: "publish"`)
+**and** assigned that package and version. Neither implies the other. While a package is assigned:
+
+- r-universe's builds of it are still observed and recorded, and publish nothing, even when nothing of
+  the builder's has passed yet, or its builder is not trusted to publish. The package keeps the
+  publication it has until a newer version of the builder's passes.
+- Taking the line out gives the package back to r-universe, at the next new observation of its universe
+  (r-universe's feed changes many times a day). As ever, only a newer version replaces what is published.
+
+The cron's last step looks at up to 10 builds a tick, the one longest without a look first. Each goes
+through these rules, in this order; the first that fails decides its outcome. Every result is in
+`GET /v1/builds/{id}`, `publication.reasons`, and, once the version rule has let the version in, in the
+package's gate decisions.
+
+| Rule | What must be so | Else |
+|---|---|---|
+| `builder` | The builder is trusted to publish, and was when the build came in. | rejected; not looked at while its builds are reports |
+| `source` | The source is the package's repository on git.bioconductor.org. | rejected |
+| `branch` | `source.branch` is `devel` or the `RELEASE_x_y` of a version being built, by `bioc_versions`. | rejected |
+| `assignment` | The package is assigned to this builder in that version. | not looked at |
+| `attempt`, `inherited` | Run attempt 1, with nothing taken over from an earlier one. | rejected |
+| `skip`, `subdir` | Nothing skipped, and not a subdirectory. | rejected |
+| `universe` | Dependencies came from the branch's own universe. | rejected |
+| `newest` | No newer build of the same commit that passes the rules above, whatever became of it. | superseded |
+| `commit` | The commit is what git.bioconductor.org says the branch is at now. Asked each time. | superseded; waiting when git does not answer |
+| `build-status`, `families`, `bioccheck`, `version-parse`, `version-gate` | The [gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html), as for r-universe. A job without a verdict has failed; BiocCheck is advisory. | rejected |
+| `source-tarball` | The stored tarball is that package and version. | rejected |
+| `deps` | The gate's dependency rule, on the tarball's own DESCRIPTION. | waiting |
+| `binary/{config}` | The stored file is a built package of that name and version, for that platform and the version's R line, by DESCRIPTION's `Built` field; nothing in it is outside the package's directory; the record says it was built from this tarball. | rejected |
+
+- **Outcomes.** `waiting` is looked at again next tick, `superseded` and `rejected` are final: another
+  build is another run. `null` is not decided: `reasons` then has the rules that need only the record.
+  A file that cannot be read from the store, or an error here, is `waiting`, never a verdict.
+- **The record is a claim.** The registry checks for itself the branch, the commit, the package, the
+  version and every published file. It cannot check the verdicts: they are what the package's own job
+  said ([ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html)).
+  Nor that a binary came from the tarball, or which distribution it was built on. A field the record
+  leaves out fails its rule, and the detail says what the builder must add.
+- **What the builder must add:** top-level `skip`, the workflow's input as given, `""` for none. Records
+  do not have it yet, so none passes. The rest is there: `source.subdir`, `universe`, `inherited`.
+- **Binaries.** Those of the families that passed, in r-universe's slots and under its file names. For
+  Linux the `linux-{r}-{arch}` ones, built by r-universe's workflow in its image, with the
+  [load check](#linux-binaries) before they are listed; the `docker-*` ones are kept as evidence and
+  neither read nor published. A builder builds for the version's own R line only, so the binaries
+  r-universe adds for other R versions, and its wasm ones, are not there for an assigned package.
+- **Metadata** comes from the tarball: vignettes from their `\VignetteIndexEntry` lines, the commit's
+  date from the `git_last_commit_date` the builder writes, if `git_last_commit` is the commit. A published
+  package stays in its repository; a new one is classified by `biocViews`.
+- **Publishing** reads the tarball into `package_versions` and `docs/`, then calls `publish()`: one
+  transaction, whose row has the builder's id as `origin` and the build's as `build_id`. The
+  repository's files follow. Every step can be repeated, and a call stopped anywhere is finished by the
+  next. A build that fails holds up no other. One whose look did not end five times in a row is left alone:
+  set its `attempts` in `build_runs` to 0 to try it again.
+
+### Preview
+
+`GET /admin/builds/preview` runs the same decision on stored builds as if each package were assigned to
+its builder, goes on after a rule fails, and writes nothing. Per build: `outcome` (`publish`, `waiting`,
+`superseded` or `rejected`), `failed` (the rules that fail), `reasons`, what would be published
+(`repo`, `archs`, `binaries`, `source`), `current`, and the binary slots readers would gain and lose
+(`slots_added`, `slots_lost`, as `os|R|arch|distro`). A binary whose
+file is wrong is not among `binaries`; its `binary/{config}` rule says why.
+
+```bash
+curl -s -H "x-maint-key: $MAINT_KEY" "https://bioc-registry-next.seandavi.workers.dev/admin/builds/preview?limit=40" \
+  | jq -r '.builds[] | [.id, .package, .version, .outcome, (.failed // [] | join(","))] | @tsv'
+```
 
 ## Package history (transitional)
 

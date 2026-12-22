@@ -105,12 +105,12 @@ const LOG_HEAD = 64 * 1024;
 // the API redirects to honours ranges but NOT the suffix form — `bytes=-65536`
 // comes back 200 with the entire file — which is why the length is looked up
 // rather than assumed.
-const ZIP_TAIL = 64 * 1024;
+export const ZIP_TAIL = 64 * 1024;
 // A local file header repeats the name and carries its own extra field, so the
 // data does not begin where the central directory alone can say. Over-fetching by
 // this much and reading the real lengths costs ~1KB an entry against a second
 // round trip for every one of them.
-const ZIP_HEADER_SLACK = 1024;
+export const ZIP_HEADER_SLACK = 1024;
 // Upstream text, so it needs a ceiling: one pathological transcript must not take
 // down the isolate that is also running poll and observe.
 const MAX_LOG_BYTES = 4_000_000;
@@ -155,16 +155,9 @@ export async function fetchCheckLogs(
     const part = await f(url, { headers: { range: `bytes=${e.offset}-${end}` } });
     if (!part.ok) throw new Error(`artifact ${artifact}: ${e.name} HTTP ${part.status}`);
     const buf = new Uint8Array(await part.arrayBuffer());
-    const start = 30 + (buf[26] | (buf[27] << 8)) + (buf[28] | (buf[29] << 8));
-    if (start + e.compressed > buf.length) continue; // slack was not enough
-    const data = buf.subarray(start, start + e.compressed);
-    const bytes = e.method === 0
-      ? data
-      : new Uint8Array(
-          await new Response(
-            new Response(data).body!.pipeThrough(new DecompressionStream("deflate-raw"))
-          ).arrayBuffer()
-        );
+    const data = zipData(buf, e);
+    if (!data) continue; // slack was not enough
+    const bytes = new Uint8Array(await new Response(data).arrayBuffer());
     // Flattened: "GeneGA.Rcheck/00check.log" and "tests/testthat.Rout.fail" are
     // unambiguous by basename, and the .Rcheck prefix is just the package name.
     logs[e.name.split("/").pop()!] = new TextDecoder().decode(bytes);
@@ -274,6 +267,15 @@ export function parseZipCentral(tail: Uint8Array, tailStart: number): ZipEntry[]
     p += 46 + n + u16(p + 30) + u16(p + 32); // + extra field + comment
   }
   return entries;
+}
+
+// An entry's bytes, unpacked as they are read, from `buf`, which starts at its local header. Null when
+// buf ends before the entry does.
+export function zipData(buf: Uint8Array, e: ZipEntry): ReadableStream<Uint8Array> | null {
+  const start = 30 + (buf[26] | (buf[27] << 8)) + (buf[28] | (buf[29] << 8));
+  if (start + e.compressed > buf.length) return null;
+  const data = new Response(buf.slice(start, start + e.compressed)).body!;
+  return e.method === 0 ? data : data.pipeThrough(new DecompressionStream("deflate-raw"));
 }
 
 // Everything that is not the built package. The tarball is ~99% of an artifact's
