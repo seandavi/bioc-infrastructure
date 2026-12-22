@@ -9,7 +9,7 @@
 export type PackageFile = {
   sha256: string;
   size: number;
-  origin: string;      // the publication's origin: r-universe, or bioconductor for a seed
+  origin: string;      // the publication's origin: r-universe, a builder of ours, or bioconductor for a seed
   immutable: boolean;  // its bytes never change at this path; false for a seed, which a build replaces
 };
 

@@ -3,19 +3,22 @@
     MAINT_KEY=... IMAGE=bioconductor/bioconductor_docker@sha256:<digest> IMAGE_TAG=devel \\
       ARCH=x86_64 BIOC_VERSION=3.25 LIMIT=150 python3 scripts/binary-check-report.py results.json
 
-results.json is what scripts/binary-check.R wrote in the check job. That job installed and
+results.json is what scripts/binary-check.py wrote in the check job. That job installed and
 loaded third-party packages, so its file is untrusted: this runs in a separate job, with the
 maintenance key, and runs no package code. It takes from the file only results that are well
 formed and name a binary that GET /api/v1/binary-checks/pending, asked here with the same
 arch, image and limit, still lists; everything else is dropped. Then it posts the rest to
-POST /admin/binary-checks in batches of 25. Standard library only.
+POST /admin/binary-checks in batches of 25. A batch that fails for good does not stop the next ones; the job
+then fails. Standard library only.
 """
+import http.client
 import json
 import os
 import re
 import sys
 import urllib.parse
-import urllib.request
+
+from registry_request import request
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
 IMAGE = re.compile(r"bioconductor/bioconductor_docker@sha256:[0-9a-f]{64}")
@@ -69,9 +72,7 @@ def main():
         sys.exit("results file is not JSON")
 
     q = urllib.parse.urlencode({"bioc_version": bioc, "arch": arch, "image": image, "limit": limit})
-    with urllib.request.urlopen(urllib.request.Request(f"{origin}/api/v1/binary-checks/pending?{q}", headers=UA),
-                                timeout=120) as r:
-        listed = json.load(r)
+    listed = request(f"{origin}/api/v1/binary-checks/pending?{q}", UA)
     if listed.get("arch") != arch or listed.get("image") != image:
         sys.exit("pending response is for another arch or image")
     pending = {b["sha256"] for b in listed["binaries"]}
@@ -84,14 +85,23 @@ def main():
     n = len(artifact["results"])
     print(f"{n} results in the file, {len(results)} to report, {n - len(results)} dropped")
 
+    failed = 0
     for i in range(0, len(results), BATCH):
         body = {"image": image, "image_tag": os.environ.get("IMAGE_TAG") or None, "arch": arch,
                 "results": results[i:i + BATCH]}
-        req = urllib.request.Request(f"{origin}/admin/binary-checks", data=json.dumps(body).encode(), method="POST",
-                                     headers={**UA, "content-type": "application/json", "x-maint-key": key})
-        with urllib.request.urlopen(req, timeout=300) as r:
-            reply = json.load(r)
-        print(f"recorded {reply.get('recorded')}; materialized {', '.join(reply.get('materialized', []))}")
+        try:
+            # Replayed whole on an error: it records the same rows and rewrites the repositories' files again, so
+            # it also heals a try that did the first and not the second.
+            reply = request(f"{origin}/admin/binary-checks", {**UA, "content-type": "application/json", "x-maint-key": key},
+                            json.dumps(body).encode(), timeout=300)
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            failed += 1
+            print(f"::error::batch {i // BATCH + 1} not confirmed: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
+            continue
+        print(f"recorded {reply.get('recorded')}; materialized {', '.join(reply.get('materialized', []))}", flush=True)
+    if failed:
+        sys.exit(f"{failed} batches not confirmed. What was not recorded is still pending. If a batch was recorded and "
+                 f"the files were not rewritten, POST /admin/materialize does that, as does the repository's next change.")
 
 
 if __name__ == "__main__":

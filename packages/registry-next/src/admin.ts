@@ -5,6 +5,7 @@ import type { Sql } from "postgres";
 import { z } from "zod";
 import { ArchiveRefused, importArchive } from "./archive.ts";
 import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
+import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
 import { connect } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
@@ -14,9 +15,11 @@ import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions 
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
+import { ASSIGNMENTS } from "./record.ts";
 import { normArch } from "./dcf.ts";
 import {
   IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, isArchived, recordBinaryChecks, status, statusSnapshot,
+  syncAssignments,
 } from "./store.ts";
 
 const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
@@ -24,9 +27,9 @@ const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
 admin.post("/migrate", async (c) => c.json({ applied: await migrate(c.get("sql")) }));
 
 // The repository files are written right after the work that changes them, never on a read.
-// The repositories share one call's pointer budget.
-async function write(env: Env, sql: Sql, touched: [string, string][] = []): Promise<string[]> {
-  const written: string[] = [], budget = { pointers: POINTERS_PER_CALL };
+// The repositories share one call's pointer budget, or several calls' when it is given.
+async function write(env: Env, sql: Sql, touched: [string, string][] = [], budget = { pointers: POINTERS_PER_CALL }): Promise<string[]> {
+  const written: string[] = [];
   for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo, budget));
   return written;
 }
@@ -220,6 +223,16 @@ admin.post("/binary-checks", async (c) => {
   return c.json({ recorded: results.length, materialized: touched.map(([v, repo]) => `${v}/${repo}`) });
 });
 
+// What the cron would decide about pushed builds were their packages assigned to their builder, and
+// why, writing nothing: ?id= (repeated or comma-separated), else the newest build of each package
+// and branch after `after`, `limit` of them. No more than a tick looks at.
+admin.get("/builds/preview", async (c) => {
+  const ids = c.req.queries("id")?.flatMap((x) => x.split(",")), limit = count(c.req.query("limit"), BUILDS_PER_TICK);
+  if (limit < 1 || limit > BUILDS_PER_TICK || (ids && (ids.length > BUILDS_PER_TICK || !ids.every((x) => /^\d{1,15}-\d{1,9}$/.test(x)))))
+    return c.json({ error: `limit must be 1..${BUILDS_PER_TICK}, and id at most ${BUILDS_PER_TICK} of <run_id>-<run_attempt>` }, 400);
+  return c.json(await preview(c.env, c.get("sql"), { ids, limit, after: c.req.query("after") }));
+});
+
 admin.get("/status", async (c) => c.json(await status(c.get("sql"))));
 
 export default admin;
@@ -269,6 +282,8 @@ export async function cron(base: Env, limit = 25): Promise<void> {
   const m = metered(base.BUCKET, globalThis.fetch);
   const env = { ...base, BUCKET: m.bucket }, f = m.fetch;
   try {
+    // First, and only here (see syncAssignments()): what publishes below goes by it.
+    await step(sql, "assignments", () => syncAssignments(sql), (changed) => ok({ assigned: ASSIGNMENTS.length, changed: Number(changed) }));
     const [v] = await sql`select coalesce(max(updated_at) < now() - interval '1 day', true) as stale
       from bioc_versions`;
     // Neither a failed refresh nor a failed write stops observation; versions.json is written
@@ -297,12 +312,20 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
     await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
     await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
-    const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - m.used());
+    const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
     await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {
       if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
       const counts = { done: r.done, gone: r.gone, present: r.present };
       return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
+    });
+    // Last: it reads what builders sent, and a file that takes the invocation down takes no other
+    // step with it. One that waits is fine; one that failed is not.
+    const pointers = { pointers: POINTERS_PER_CALL };
+    await step(sql, "builds", () => publishBuilds(base, sql, { write: (t) => write(base, sql, t, pointers) }), (r) => {
+      const counts = { considered: r.considered, published: r.published.length, waiting: r.waiting,
+        superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
+      return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
     });
     // /status serves this, so a request never runs the aggregates.
     try {

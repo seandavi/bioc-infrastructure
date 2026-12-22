@@ -3,13 +3,14 @@
 // `stored` for good. build_runs can still hold rows of the pull that came before pushes (#297),
 // `ingested`, `refused` or `failed`, with no received_at: a push replaces the last two.
 //
-// ponytail: records only. Nothing here publishes, whatever the trust: feeding the gate from
-// build_runs is the `candidates` work in #297. So the source tarball is not opened either:
-// package_versions and docs/ hold what publications serve, and their first writer wins, so a
-// report must never write them. Publishing reads the tarball from cas/.
+// Nothing here publishes: builds.ts does, later, from the cron. So the source tarball is not opened
+// either: package_versions and docs/ hold what publications serve, and their first writer wins, so a
+// report must never write them.
 import { HTTPException } from "hono/http-exception";
 import type { Sql, TransactionSql } from "postgres";
 import type { Env } from "./db.ts";
+import { fateOf } from "./builds.ts";
+import type { Fate } from "./builds.ts";
 import { storeObject } from "./ingest.ts";
 import { BUILDERS, RECORD_MAX, judge, notJsonb, parseRecord, recordFiles, recordText } from "./record.ts";
 import type { Builder, RecordV2, Run, Trust } from "./record.ts";
@@ -26,6 +27,7 @@ export type Receipt = {
 export type Build = Receipt & {
   builder: string; gh_repo: string; run_id: number; run_attempt: number;
   received_at: string; stored_at: string | null;
+  publication: Fate;
 };
 export type Caller = { b: Builder; run: Run };
 
@@ -168,13 +170,14 @@ export async function pushFile(
 // GET /v1/builds/{id}: a pushed build, or null. A run id is unique across GitHub.
 export async function build(sql: Sql, id: string): Promise<Build | null> {
   const m = /^([1-9]\d{0,14})-([1-9]\d{0,8})$/.exec(id);
-  const [row] = m ? await sql`select status, builder, gh_repo, package, version, trust, reasons, record, received_at, stored_at
-    from build_runs where run_id = ${m[1]} and run_attempt = ${m[2]} and received_at is not null` : [];
+  const [row] = m ? await sql`select status, builder, gh_repo, package, version, trust, reasons, record, received_at, stored_at,
+      outcome, decision, decided_at from build_runs where run_id = ${m[1]} and run_attempt = ${m[2]} and received_at is not null` : [];
   if (!m || !row) return null;
-  const { record, received_at, stored_at, ...rest } = row, files = recordFiles(record as RecordV2);
+  const { record, received_at, stored_at, outcome, decision, decided_at, ...rest } = row, files = recordFiles(record as RecordV2);
   return {
     ...rest, id, run_id: Number(m[1]), run_attempt: Number(m[2]),
     missing: row.status === "stored" ? [] : missingOf(files, await storedSizes(sql, files)),
     received_at: received_at.toISOString(), stored_at: stored_at?.toISOString() ?? null,
+    publication: await fateOf(sql, { ...row, run_id: Number(m[1]), run_attempt: Number(m[2]) } as Parameters<typeof fateOf>[1]),
   } as Build;
 }

@@ -211,6 +211,12 @@ test("gate: version-gate is strict; replace_seed lets bioc-build replace a bioco
   assert.match(d.reasons.find((r) => r.rule === "version-gate")!.detail!, /not > 0.52.0 \(bioc-build\)/);
 });
 
+test("gate: a package assigned to a builder does not replace a seed at its version", () => {
+  const seeded: Published = { msdata: pub("0.52.0", "bioconductor") }, config = { ...GATE_CFG, replace_seed: true };
+  assert.equal(gate([{ ...cand(), assigned_to: "bioc-build" }], config, seeded).decisions.msdata.propagate, false);
+  assert.equal(gate([{ ...cand({ version: "0.52.1" }), assigned_to: "bioc-build" }], config, seeded).decisions.msdata.propagate, true);
+});
+
 test("gate: the r-universe wave config lets a passing same-version build replace a seed, once", () => {
   const jobs = [
     { config: "source", r: "4.6.1", check: "OK" },

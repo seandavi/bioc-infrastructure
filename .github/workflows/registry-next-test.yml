@@ -44,3 +44,14 @@ jobs:
         with:
           install-r: true
       - run: npm test
+
+  # What keeps one package from another in the Linux load check, in the image it runs (#370).
+  load-check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BINARY_CHECK_IMAGE: bioconductor/bioconductor_docker:devel
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker pull --quiet "$BINARY_CHECK_IMAGE"
+      - run: python3 -m unittest discover -v -s scripts

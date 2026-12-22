@@ -1,0 +1,469 @@
+{
+  "schema_version": "2",
+  "builder": {
+    "id": "bioc-builder-toy",
+    "trust": "report",
+    "gh_repo": "seandavi/bioc-builder-toy",
+    "workflow_ref": "seandavi/bioc-builder-toy/.github/workflows/build-package.yml@refs/heads/builder-cleanup",
+    "run_id": 50958858261,
+    "run_attempt": 1,
+    "run_url": "https://github.com/seandavi/bioc-builder-toy/actions/runs/50958858261",
+    "correlation_id": "cleanup-release"
+  },
+  "package": "DNABarcodes",
+  "version": "1.44.0",
+  "status": "ok",
+  "source": {
+    "git_url": "https://git.bioconductor.org/packages/DNABarcodes",
+    "ref": "RELEASE_3_24",
+    "branch": "RELEASE_3_24",
+    "commit": "90271692b53fcbd401c570f89d2a7f321ce0fbf1",
+    "subdir": null,
+    "branch_head": true
+  },
+  "bioc_branch": "RELEASE_3_24",
+  "universe": "bioc-release",
+  "tarball": {
+    "file": "DNABarcodes_1.44.0.tar.gz",
+    "sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425",
+    "size_bytes": 352635,
+    "artifact": "package-source",
+    "artifact_id": 17505279663,
+    "attempt": 1,
+    "inherited": false
+  },
+  "jobs": [
+    {
+      "job_id": 157316152899,
+      "name": "resolve",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T02:58:57Z",
+      "completed_at": "2026-12-22T02:59:04Z",
+      "runner": "GitHub Actions 1000030276",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "image": null,
+      "config": null,
+      "r_version": null,
+      "verdict": null,
+      "artifact": null
+    },
+    {
+      "job_id": 157316266141,
+      "name": "build / source",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T02:59:10Z",
+      "completed_at": "2026-12-22T03:01:39Z",
+      "runner": "GitHub Actions 1000030283",
+      "labels": [
+        "ubuntu-26.04"
+      ],
+      "image": "ghcr.io/r-universe-org/base-image@sha256:82430edf74f8a9bc1b4fe3041c22c5fcd5351ffa4c2ad1665c473205b3df3302",
+      "config": "source",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17505279663,
+        "name": "package-source",
+        "digest": "sha256:08551ccc93f589940cf9d450461d5d2f41c04a6eb1ff0bcbf2695f4d51d5c80e",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0.tar.gz",
+        "sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+      }
+    },
+    {
+      "job_id": 157317542020,
+      "name": "build / bioc-checks",
+      "conclusion": "failure",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:46Z",
+      "completed_at": "2026-12-22T03:04:59Z",
+      "runner": "GitHub Actions 1000030290",
+      "labels": [
+        "ubuntu-26.04"
+      ],
+      "image": "ghcr.io/r-universe-org/base-image@sha256:82430edf74f8a9bc1b4fe3041c22c5fcd5351ffa4c2ad1665c473205b3df3302",
+      "config": "bioc-checks",
+      "r_version": "4.6.2",
+      "verdict": "ERROR",
+      "artifact": {
+        "id": 17506121145,
+        "name": "bioc-checks",
+        "digest": "sha256:7e3af791ed86519eac33f1d5cebcc34eab5b61e9f127ba2789291f3b0c60dd1c",
+        "attempt": 1,
+        "inherited": false,
+        "file": null,
+        "sha256": null
+      }
+    },
+    {
+      "job_id": 157317542050,
+      "name": "build / linux-release-x86_64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:47Z",
+      "completed_at": "2026-12-22T03:05:33Z",
+      "runner": "GitHub Actions 1000030289",
+      "labels": [
+        "ubuntu-26.04"
+      ],
+      "image": "ghcr.io/r-universe-org/base-image@sha256:82430edf74f8a9bc1b4fe3041c22c5fcd5351ffa4c2ad1665c473205b3df3302",
+      "config": "linux-release-x86_64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17505627433,
+        "name": "package-linux-release-x86_64",
+        "digest": "sha256:d4dc36f2bfa46f7d38716f8aa07cbf454a13d1d847ae61516602e4db437c78b7",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0_R_x86_64-pc-linux-gnu.tar.gz",
+        "sha256": "28050f133e681217383ab32b314ac70f699eda82231eab5e1d5d08ff1be32144"
+      }
+    },
+    {
+      "job_id": 157317542096,
+      "name": "build / windows-release-arm64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:42Z",
+      "completed_at": "2026-12-22T03:08:32Z",
+      "runner": "GitHub Actions 1000030294",
+      "labels": [
+        "windows-11-arm"
+      ],
+      "image": null,
+      "config": "windows-release-arm64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17506250959,
+        "name": "package-windows-release-arm64",
+        "digest": "sha256:ab0c089ce3a150836b26d203540a67cf78de466b7a275d8cf6670550053923cf",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0.zip",
+        "sha256": "5c3020995b7571d2ce182257095ce60a248630585ff3685528290063ded26cbb"
+      }
+    },
+    {
+      "job_id": 157317542110,
+      "name": "build / windows-release-x86_64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:42Z",
+      "completed_at": "2026-12-22T03:04:28Z",
+      "runner": "GitHub Actions 1000030295",
+      "labels": [
+        "windows-2025"
+      ],
+      "image": null,
+      "config": "windows-release-x86_64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17506041081,
+        "name": "package-windows-release-x86_64",
+        "digest": "sha256:ac7f9afe679878360f2087f5ba70ab40d071de239adc5a8452e78d9b0c1940db",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0.zip",
+        "sha256": "3e064bc9aa942021e87271ccbebad600711d0e655ace01d3ac3c5f81ee369777"
+      }
+    },
+    {
+      "job_id": 157317542114,
+      "name": "build / macos-release-x86_64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:43Z",
+      "completed_at": "2026-12-22T03:08:35Z",
+      "runner": "GitHub Actions 1000030293",
+      "labels": [
+        "macos-15-intel"
+      ],
+      "image": null,
+      "config": "macos-release-x86_64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17505737081,
+        "name": "package-macos-release-x86_64",
+        "digest": "sha256:4fd86bdb6e0911114cd13cdc90bec68f2410b4e882c8045734941083837ab493",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0.tgz",
+        "sha256": "ad9e629e0b824fd73eec1213aed141466b87d74880867048b44d7389ef952880"
+      }
+    },
+    {
+      "job_id": 157317542117,
+      "name": "build / linux-release-arm64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:44Z",
+      "completed_at": "2026-12-22T03:05:03Z",
+      "runner": "GitHub Actions 1000030291",
+      "labels": [
+        "ubuntu-26.04-arm"
+      ],
+      "image": "ghcr.io/r-universe-org/base-image@sha256:82430edf74f8a9bc1b4fe3041c22c5fcd5351ffa4c2ad1665c473205b3df3302",
+      "config": "linux-release-arm64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17505863079,
+        "name": "package-linux-release-arm64",
+        "digest": "sha256:a32a102c6ead6756e47cb02f8e58546d8a496e17e9888b77f8d5e34ce49d454e",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0_R_aarch64-unknown-linux-gnu.tar.gz",
+        "sha256": "17f32e9c8df4ac1cfecb3a621b7acd0cbd47733abedcc7224f5d48bd5708539b"
+      }
+    },
+    {
+      "job_id": 157317542132,
+      "name": "build / macos-release-arm64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:01:42Z",
+      "completed_at": "2026-12-22T03:05:18Z",
+      "runner": "GitHub Actions 1000030292",
+      "labels": [
+        "macos-15"
+      ],
+      "image": null,
+      "config": "macos-release-arm64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17504769560,
+        "name": "package-macos-release-arm64",
+        "digest": "sha256:3ddb721eedca589b48f97831f701ce3b723d68818a216bf901a917ea73d3efa5",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0.tgz",
+        "sha256": "6d37ff66d188bfe9c59d730b115fcf93c4e980f17131ed02701bc1a5962b95d9"
+      }
+    },
+    {
+      "job_id": 157321025442,
+      "name": "docker / docker-RELEASE_3_24-x86_64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:08:41Z",
+      "completed_at": "2026-12-22T03:10:18Z",
+      "runner": "GitHub Actions 1000030315",
+      "labels": [
+        "ubuntu-26.04"
+      ],
+      "image": "bioconductor/bioconductor_docker@sha256:ddb8c5c73f2fa51500904877a584b04205b1234e40ba5f8a2bf4ced0bbe0625d",
+      "config": "docker-RELEASE_3_24-x86_64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17505114431,
+        "name": "package-docker-RELEASE_3_24-x86_64",
+        "digest": "sha256:3e7b898b1e94a6ca7136257f6b0c9404b669bd2b51a601045aebd01c82e273be",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0_R_x86_64-pc-linux-gnu.tar.gz",
+        "sha256": "681dc19d857c6dd00c2f8278fd9a76965a032eb47de144b38ea90c3eeea955fc"
+      }
+    },
+    {
+      "job_id": 157321025529,
+      "name": "docker / docker-RELEASE_3_24-arm64",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-22T03:08:41Z",
+      "completed_at": "2026-12-22T03:10:28Z",
+      "runner": "GitHub Actions 1000030316",
+      "labels": [
+        "ubuntu-26.04-arm"
+      ],
+      "image": "bioconductor/bioconductor_docker@sha256:4bc2e2476eebe4153d0d16235ecd94984964f2100bc310b417ee71353587d9e3",
+      "config": "docker-RELEASE_3_24-arm64",
+      "r_version": "4.6.2",
+      "verdict": "OK",
+      "artifact": {
+        "id": 17505259143,
+        "name": "package-docker-RELEASE_3_24-arm64",
+        "digest": "sha256:002f3b3dda01204d5eb9735730818da4d504c19cb9da32bcfb454cb39bc3a4cb",
+        "attempt": 1,
+        "inherited": false,
+        "file": "DNABarcodes_1.44.0_R_aarch64-unknown-linux-gnu.tar.gz",
+        "sha256": "041d770c52461db295a70b2f3553d17664d171b78bb038de576fd44988821b9a"
+      }
+    }
+  ],
+  "binaries": [
+    {
+      "file": "DNABarcodes_1.44.0_R_x86_64-pc-linux-gnu.tar.gz",
+      "sha256": "28050f133e681217383ab32b314ac70f699eda82231eab5e1d5d08ff1be32144",
+      "size_bytes": 530279,
+      "artifact": "package-linux-release-x86_64",
+      "artifact_id": 17505627433,
+      "attempt": 1,
+      "inherited": false,
+      "os": "linux",
+      "distro": "resolute",
+      "arch": "x86_64",
+      "config": "linux-release-x86_64",
+      "image": "ghcr.io/r-universe-org/base-image@sha256:82430edf74f8a9bc1b4fe3041c22c5fcd5351ffa4c2ad1665c473205b3df3302",
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157317542050,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0.zip",
+      "sha256": "5c3020995b7571d2ce182257095ce60a248630585ff3685528290063ded26cbb",
+      "size_bytes": 712321,
+      "artifact": "package-windows-release-arm64",
+      "artifact_id": 17506250959,
+      "attempt": 1,
+      "inherited": false,
+      "os": "windows",
+      "distro": "windows",
+      "arch": "arm64",
+      "config": "windows-release-arm64",
+      "image": null,
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157317542096,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0.zip",
+      "sha256": "3e064bc9aa942021e87271ccbebad600711d0e655ace01d3ac3c5f81ee369777",
+      "size_bytes": 942469,
+      "artifact": "package-windows-release-x86_64",
+      "artifact_id": 17506041081,
+      "attempt": 1,
+      "inherited": false,
+      "os": "windows",
+      "distro": "windows",
+      "arch": "x86_64",
+      "config": "windows-release-x86_64",
+      "image": null,
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157317542110,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0.tgz",
+      "sha256": "ad9e629e0b824fd73eec1213aed141466b87d74880867048b44d7389ef952880",
+      "size_bytes": 516669,
+      "artifact": "package-macos-release-x86_64",
+      "artifact_id": 17505737081,
+      "attempt": 1,
+      "inherited": false,
+      "os": "macos",
+      "distro": "macos",
+      "arch": "x86_64",
+      "config": "macos-release-x86_64",
+      "image": null,
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157317542114,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0_R_aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "17f32e9c8df4ac1cfecb3a621b7acd0cbd47733abedcc7224f5d48bd5708539b",
+      "size_bytes": 518474,
+      "artifact": "package-linux-release-arm64",
+      "artifact_id": 17505863079,
+      "attempt": 1,
+      "inherited": false,
+      "os": "linux",
+      "distro": "resolute",
+      "arch": "arm64",
+      "config": "linux-release-arm64",
+      "image": "ghcr.io/r-universe-org/base-image@sha256:82430edf74f8a9bc1b4fe3041c22c5fcd5351ffa4c2ad1665c473205b3df3302",
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157317542117,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0.tgz",
+      "sha256": "6d37ff66d188bfe9c59d730b115fcf93c4e980f17131ed02701bc1a5962b95d9",
+      "size_bytes": 505880,
+      "artifact": "package-macos-release-arm64",
+      "artifact_id": 17504769560,
+      "attempt": 1,
+      "inherited": false,
+      "os": "macos",
+      "distro": "macos",
+      "arch": "arm64",
+      "config": "macos-release-arm64",
+      "image": null,
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157317542132,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0_R_x86_64-pc-linux-gnu.tar.gz",
+      "sha256": "681dc19d857c6dd00c2f8278fd9a76965a032eb47de144b38ea90c3eeea955fc",
+      "size_bytes": 3271367,
+      "artifact": "package-docker-RELEASE_3_24-x86_64",
+      "artifact_id": 17505114431,
+      "attempt": 1,
+      "inherited": false,
+      "os": "linux",
+      "distro": "resolute",
+      "arch": "x86_64",
+      "config": "docker-RELEASE_3_24-x86_64",
+      "image": "bioconductor/bioconductor_docker@sha256:ddb8c5c73f2fa51500904877a584b04205b1234e40ba5f8a2bf4ced0bbe0625d",
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157321025442,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    },
+    {
+      "file": "DNABarcodes_1.44.0_R_aarch64-unknown-linux-gnu.tar.gz",
+      "sha256": "041d770c52461db295a70b2f3553d17664d171b78bb038de576fd44988821b9a",
+      "size_bytes": 3184535,
+      "artifact": "package-docker-RELEASE_3_24-arm64",
+      "artifact_id": 17505259143,
+      "attempt": 1,
+      "inherited": false,
+      "os": "linux",
+      "distro": "resolute",
+      "arch": "arm64",
+      "config": "docker-RELEASE_3_24-arm64",
+      "image": "bioconductor/bioconductor_docker@sha256:4bc2e2476eebe4153d0d16235ecd94984964f2100bc310b417ee71353587d9e3",
+      "r_version": "4.6.2",
+      "check": "OK",
+      "job_id": 157321025529,
+      "source_artifact_id": 17505279663,
+      "source_sha256": "29d600f7c00aa41b332dcae960563b4d00b45659f6a4566608dcae0a5db02425"
+    }
+  ]
+}

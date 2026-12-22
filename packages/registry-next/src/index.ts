@@ -5,14 +5,14 @@ import { HTTPException } from "hono/http-exception";
 import type { Sql } from "postgres";
 import { connect } from "./db.ts";
 import type { Env } from "./db.ts";
-import { gate } from "./gate.ts";
-import type { GateConfig } from "./gate.ts";
+import { ORIGIN, gate } from "./gate.ts";
+import type { GateConfig, Origin } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
 import { build, caller, pushBuild, pushFile } from "./push.ts";
-import { RecordV2 } from "./record.ts";
+import { RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
 import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
@@ -150,7 +150,7 @@ app.doc("/openapi.json", {
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
     "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021).",
-    "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
+    "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
     "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
@@ -181,7 +181,8 @@ const opt = z.string().nullish().transform((v) => v ?? undefined);
 const Job = z.object({ config: z.string(), r: opt, check: opt });
 const Candidate = z.object({
   package: z.string().regex(/^[A-Za-z][A-Za-z0-9.]*$/), version: z.string(), jobs: z.array(Job),
-  origin: z.enum(["r-universe", "bioconductor", "bioc-build"]).default("r-universe"),
+  origin: z.string().regex(ORIGIN).default("r-universe").transform((o) => o as Origin)
+    .openapi({ description: "Who built it: r-universe, or a builder's id. A package assigned to a builder is published only from its builds" }),
   build_status: z.string().default("success"),
   desc: z.record(z.string(), z.string()).default({})
     .openapi({ description: "DESCRIPTION dependency and license fields" }),
@@ -199,7 +200,8 @@ const Decision = z.object({
 
 app.openapi(createRoute({
   method: "post", path: "/gate",
-  summary: "Would these candidates propagate, and if not why. Read-only.",
+  summary: "A simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. Read-only",
+  description: "It believes what the body says. It does not look at any build, so it does not say whether a stored one is published: that is GET /v1/builds/{id}.",
   request: {
     body: {
       required: true,
@@ -227,6 +229,7 @@ app.openapi(createRoute({
       config: z.object({ gating_r: z.string(), bioccheck: z.enum(["advisory", "blocking"]), replace_seed: z.boolean() }),
       decisions: z.record(z.string(), Decision),
       approved: z.array(z.string()).openapi({ description: "in dependency order" }),
+      simulation: z.literal(true).openapi({ description: "always: a policy applied to what was sent, not a decision about a build" }),
     }), "One decision per candidate"),
     400: json(Err, "Malformed body, or a version with no known R line and no config.gating_r"),
   },
@@ -242,9 +245,10 @@ app.openapi(createRoute({
     bioccheck: body.config?.bioccheck ?? "advisory",
     replace_seed: body.config?.replace_seed ?? true,
   };
-  const result = gate(body.candidates, config, await published(sql, v.bioc_version),
+  const candidates = body.candidates.map((x) => ({ ...x, assigned_to: assignedTo(x.package, v.bioc_version!) }));
+  const result = gate(candidates, config, await published(sql, v.bioc_version),
     await knownExternal(sql, v.bioc_version));
-  return c.json({ config, ...result }, 200);
+  return c.json({ config, ...result, simulation: true as const }, 200);
 });
 
 // ---------- /v1/builds ----------
@@ -263,6 +267,11 @@ const Receipt = z.object({
 const Build = Receipt.extend({
   builder: z.string(), gh_repo: z.string(), run_id: z.number(), run_attempt: z.number(),
   received_at: z.string().openapi({ format: "date-time" }), stored_at: z.string().nullable().openapi({ format: "date-time" }),
+  publication: z.object({
+    outcome: z.enum(["published", "waiting", "superseded", "rejected", "failed"]).nullable()
+      .openapi({ description: "null: not decided, for the first rule in reasons that is not ok, or not yet when all are. published: and the repository's files are written. waiting: looked at again by the cron. failed: given up after errors in the registry. A binary/ rule that is not ok leaves out that binary and decides nothing else" }),
+    reasons: Decision.shape.reasons, decided_at: z.string().nullable().openapi({ format: "date-time" }),
+  }).openapi({ description: "Whether the registry published this build, and every rule it checked" }),
 });
 app.openAPIRegistry.registerComponent("securitySchemes", "ActionsOidc", {
   type: "http", scheme: "bearer", bearerFormat: "JWT",
@@ -314,7 +323,7 @@ app.openapi(createRoute({
 
 app.openapi(createRoute({
   method: "get", path: "/v1/builds/{id}",
-  summary: "One pushed build: who built it, what is missing and how far it is trusted",
+  summary: "One pushed build: who built it, what is missing, how far it is trusted, and why it was or was not published",
   request: { params: z.object({ id: ID }) },
   responses: { 200: json(Build, "The build"), 404: json(Err, "No such build was pushed") },
 }), async (c) => {
@@ -568,7 +577,7 @@ const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow} or capture" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture or builds" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
@@ -601,6 +610,11 @@ const Status = z.object({
   unresolved_failures: z.array(z.object({ universe: z.string(), count: z.number() })).openapi({
     description: "per universe, failed builds in its newest recorded observation whose Bioconductor version is unknown (log not captured, gone, or not naming the failure's commit and a branch); no checks.json lists them",
   }),
+  pushed_builds: z.object({
+    assigned: z.number().openapi({ description: "packages, per version, assigned to a builder of ours in place of r-universe" }),
+    builds: z.array(z.object({ outcome: z.string().nullable(), count: z.number() }))
+      .openapi({ description: "stored builds by outcome (GET /v1/builds/{id}, publication.outcome); null: not decided" }),
+  }),
 }).openapi("Status");
 
 app.openapi(createRoute({
@@ -614,7 +628,7 @@ app.openapi(createRoute({
   return c.body(obj.body, 200, { "content-type": "application/json", "cache-control": "public, max-age=60" }) as never;
 });
 
-// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe and capture.
+// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture and builds.
 export default Object.assign(app, {
   scheduled: (_e: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(cron(env)),
 });

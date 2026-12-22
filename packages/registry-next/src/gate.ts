@@ -7,7 +7,10 @@ export type Desc = Partial<Record<
   "License" | "OS_type" | "NeedsCompilation", string
 >>;
 
-export type Origin = "r-universe" | "bioconductor" | "bioc-build";
+// Who built a publication: r-universe, a builder of ours by its id in BUILDERS (record.ts), or
+// bioconductor for a copy from bioconductor.org.
+export type Origin = "r-universe" | "bioconductor" | `bioc-${string}`;
+export const ORIGIN = /^(r-universe|bioconductor|bioc-[a-z0-9-]+)$/;
 
 // What the gate reads about the current publications of a version, across its repositories.
 export type Published = Record<string, { version: string; origin: Origin; desc: Desc }>;
@@ -223,6 +226,9 @@ export type GateInput = {
   // undefined: not subject to manifest rules (r-universe). null: lookup failed.
   manifest?: GateManifest | null;
   source_git_url?: string; stream?: string;
+  // The one builder the package is assigned to in this version (record.ts); absent when to none,
+  // and then the rule does not report.
+  assigned_to?: string;
 };
 export type GateConfig = {
   gating_r: string;                    // R minor the gating jobs must run on
@@ -262,6 +268,7 @@ export function gate(
     const reasons: Reason[] = [];
     const rule = (name: string, ok: boolean, detail?: string) =>
       reasons.push(detail === undefined ? { rule: name, ok } : { rule: name, ok, detail });
+    if (c.assigned_to) rule("assignment", c.assigned_to === c.origin, `assigned to ${c.assigned_to}`);
     rule("build-status", c.build_status === "success", c.build_status);
     const archs = passingFamilies(c.jobs, config.gating_r);
     rule("families", archs.length > 0, archs.length ? archs.join(",") : `no family passed on R ${config.gating_r}`);
@@ -270,7 +277,8 @@ export function gate(
     rule("version-parse", R_VER.test(c.version), c.version);
     // hasOwn: a package named constructor or toString is not an Object.prototype member.
     const prev = Object.hasOwn(published, c.package) ? published[c.package] : undefined;
-    const vg = versionGate(c.version, prev, config.replace_seed);
+    // publish() refuses a pushed build the seed's own version, and nobody else may publish an assigned package.
+    const vg = versionGate(c.version, prev, config.replace_seed && !c.assigned_to);
     rule("version-gate", vg.ok, vg.detail);
     if (c.manifest !== undefined) {
       const m = c.manifest;

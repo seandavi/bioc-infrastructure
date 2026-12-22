@@ -107,9 +107,11 @@ test("a build is pushed: missing files, each file, the receipt; every step again
   assert.equal((await put("1-1", bin, t)).status, 200);
   assert.deepEqual(await post(record(1), t), { status: 200, body: { ...first, status: "stored", missing: [] } });
 
-  const { received_at, stored_at, ...doc } = (await call("GET", "/v1/builds/1-1")).body;
+  const { received_at, stored_at, publication, ...doc } = (await call("GET", "/v1/builds/1-1")).body;
   assert.deepEqual(doc, { ...first, status: "stored", missing: [], builder: toy.id, gh_repo: REPO, run_id: 1, run_attempt: 1 });
   assert.ok(received_at < stored_at);
+  assert.equal(publication.outcome, null, "a receipt is not a publication");
+  assert.deepEqual(publication.reasons[0], { rule: "builder", ok: false, detail: `build 1-1 of ${toy.id}, whose builds are reports` });
   assert.deepEqual((await post(record(1), t)).body.status, "stored");
   assert.equal((await call("GET", "/v1/builds/1-1")).body.stored_at, stored_at, "the receipt does not move");
 

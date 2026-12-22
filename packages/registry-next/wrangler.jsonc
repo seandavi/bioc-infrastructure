@@ -4,8 +4,10 @@
   "compatibility_date": "2026-11-01",
   // node:crypto (streaming sha256/md5) and the postgres driver.
   "compatibility_flags": ["nodejs_compat"],
-  // Run next to the database, not next to the caller: a request makes several queries.
-  "placement": { "mode": "smart" },
+  // Near the database (PlanetScale us-east), but not at IAD, where 14% of requests lost their database
+  // connection on 2026-12-22 against 0.6% elsewhere (#372). Smart placement kept requests there. fetch() only:
+  // the cron runs wherever Cloudflare puts it.
+  "placement": { "region": "aws:us-east-2" },
   // PlanetScale Postgres. Query caching is disabled on this config: the gate must read its own writes.
   "hyperdrive": [{ "binding": "HYPERDRIVE", "id": "0a76d33ae7d34074af18cef28e47f5f8" }],
   "r2_buckets": [

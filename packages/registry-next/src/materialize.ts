@@ -29,10 +29,11 @@ async function put(bucket: R2Bucket, key: string, body: string | Uint8Array, con
   written.push(key);
 }
 
-// The binary directories a row's binaries land in. An arch-less mac or Linux binary serves
+// The directories binaries land in. An arch-less mac or Linux binary serves
 // both arches; one with no R version, or a Linux one with no distro, has no directory.
-function binaryDirs(r: RepoRow): string[] {
-  return r.binaries.flatMap((b) => {
+type Slot = Pick<RepoRow["binaries"][number], "os" | "r_minor" | "arch" | "distro">;
+function binaryDirs(binaries: Slot[]): string[] {
+  return binaries.flatMap((b) => {
     const v = rMinor(b.r_minor);
     if (!v) return [];
     if (b.os === "win") return [`bin/windows/contrib/${v}`];
@@ -42,6 +43,14 @@ function binaryDirs(r: RepoRow): string[] {
     return !b.arch ? [arm, x86] : /arm64|aarch64/.test(b.arch) ? [arm] : [x86];
   });
 }
+
+// Where a repository serves a binary: the directories it lands in that the Worker serves, and that it
+// matches. None for one only stored, Windows on ARM's.
+export const slotDirs = (b: Slot) =>
+  binaryDirs([b]).filter((dir) => {
+    const sel = parseRepoDir(dir.split("/"));
+    return !!sel && matchSel(b, sel);
+  });
 
 // Every package file a repository serves, by its path below /packages/: each described source
 // in src/contrib/, each binary in every directory it lands in (listed in that PACKAGES or not:
@@ -59,7 +68,7 @@ export function packageFiles(
     // PACKAGES skips a row whose DESCRIPTION was never captured, so its files are not served.
     if (!described(r)) continue;
     out.set(`${base}src/contrib/${r.source.filename}`, file(r.source.sha256, r.source.size_bytes, r.origin));
-    for (const dir of new Set(binaryDirs(r))) {
+    for (const dir of new Set(binaryDirs(r.binaries))) {
       // Not a directory the Worker serves (an odd R version or distro spelling): no file there.
       const sel = parseRepoDir(dir.split("/"));
       const b = sel && r.binaries.find((x) => matchSel(x, sel));
@@ -95,7 +104,7 @@ export async function materialize(
 
   // A directory that had files and no longer has a binary gets empty indexes, not stale ones,
   // whichever of its three files an interrupted run left behind.
-  const dirs = new Set(["src/contrib", ...rows.flatMap(binaryDirs)]);
+  const dirs = new Set(["src/contrib", ...rows.flatMap((r) => binaryDirs(r.binaries))]);
   for (const o of (await bucket.list({ prefix: `${base}bin/` })).objects) {
     const m = /^(.*)\/PACKAGES(?:\.gz|\.rds)?$/.exec(o.key.slice(base.length));
     if (m) dirs.add(m[1]);

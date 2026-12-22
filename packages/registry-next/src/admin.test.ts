@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cron, errorCode } from "./admin.ts";
 import app from "./index.ts";
+import { ASSIGNMENTS } from "./record.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -186,13 +187,16 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const steps = await db.sql`select step, ok, code, counts from cron_state order by step`;
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
-    ["capture", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
+    ["assignments", "builds", "capture", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
       "poll/bioc-release", "refresh", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
   assert.deepEqual([by["poll/bioc-release"].ok, by["poll/bioc-release"].code, by["poll/bioc-release"].counts], [true, null, { archived: 1 }]);
   assert.deepEqual(Object.keys(by["observe/bioc-release"].counts), ["failed", "published", "remaining", "topped_up"]);
+  assert.deepEqual([by.builds.ok, by.builds.counts],
+    [true, { considered: 0, published: 0, waiting: 0, superseded: 0, rejected: 0, failed: 0 }]);
   assert.deepEqual([by.capture.ok, by.capture.code, by.capture.counts], [false, "no_token", {}]);
+  assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
   for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
   const obj = store.objects.get("status.json");
@@ -272,6 +276,26 @@ test("cron: observe is ok when the limit leaves work for the next tick, not ok w
   await quietCron();
   o = stepOf(await status(), "observe/bioc-release");
   assert.deepEqual([o.ok, o.code, o.counts.failed], [false, "error", 1]);
+});
+
+test("cron: takes ASSIGNMENTS over first, and plans the newest observations again when it changed", async () => {
+  const long_ago = "2000-01-01T00:00:00.000Z";
+  await db.sql`update observations set processed_at = ${long_ago}`;
+  const untouched = async () => (await db.sql`select distinct on (universe) processed_at from observations order by universe, obs_ts desc`)
+    .every((r) => r.processed_at?.toISOString() === long_ago);
+  await quietCron();
+  assert.equal(await untouched(), true, "the same list");
+  ASSIGNMENTS.push({ package: "nosuch", bioc_version: "3.24", builder: "bioc-builder-toy" });
+  try {
+    await quietCron();
+    assert.deepEqual(stepOf(await status(), "assignments").counts, { assigned: 1, changed: 1 });
+    assert.deepEqual([...await db.sql`select package, bioc_version, builder from assignments`].map((r) => ({ ...r })), ASSIGNMENTS);
+    assert.equal(await untouched(), false);
+  } finally {
+    ASSIGNMENTS.length = 0;
+  }
+  await quietCron();
+  assert.equal((await db.sql`select 1 from assignments`).length, 0);
 });
 
 test("cron: a failure to record a step's outcome does not stop the cron", async () => {
