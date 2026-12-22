@@ -8,12 +8,14 @@ ok or not to OUT_FILE. It has no credentials and posts nothing: scripts/binary-c
 
 This program opens no package file and runs no package code. Containers do both, and what a container
 says is its exit code and the end of its output, both read here. A container (see Docker.run) has no
-network and no privileges, and can write only to its own memory-backed /tmp. A dependency is installed
-once, in a container that also has a network and can write its own directory of the store and nothing else;
-every container sees the store read-only, and in its library only the packages it needs.
+privileges, and can write only to its own memory-backed /tmp. It reaches the internet, since some packages
+download a file when they load, but no other container, nor this machine or its network (Docker.network).
+A dependency is installed once, in a container that can also write its own directory of the store and
+nothing else; every container sees the store read-only, and in its library only the packages it needs.
 
 Only an exit code that the check's own script gives is a verdict. A failed download, a dependency that
-does not install or an error of Docker's is not one: the binary is left out, and stays pending.
+does not install or an error of Docker's is not one: the binary is left out, and stays pending. Nor is a
+failure to load whose output says that a connection failed (OFFLINE).
 
 Environment:
   IMAGE                 bioconductor/bioconductor_docker@sha256:<digest>
@@ -23,11 +25,13 @@ Environment:
   OUT_FILE              results JSON, rewritten after each binary (default binary-check-results.json)
   TIME_BUDGET_SECONDS   start nothing new after this (default 4 h)
   JOBS                  containers at once (default one per CPU, as far as memory allows)
+  DNS                   the containers' resolver (default 1.1.1.1), for a network that allows only its own
   RECHECK               "true": take binaries already checked too, to try this script out
 
 Standard library only.
 """
 import concurrent.futures
+import contextlib
 import graphlib
 import hashlib
 import itertools
@@ -61,6 +65,34 @@ DETAIL = 2000           # characters of output kept, as the registry keeps them
 # What the scripts below exit with. Docker and a shell have codes of their own (1, 125 to 127, 137),
 # so an error of theirs is never read as one of these.
 DONE, FAILED = 10, 11
+
+# What R, curl and the system say when there was no connection or the server had an error of its own. Not a
+# 404: that file is gone for users too.
+OFFLINE = re.compile(rb"could(n't| not) (resolve|connect)|failed to connect|timeout was reached|timed out"
+                     rb"|connection (reset|refused)|temporary failure in name resolution"
+                     rb"|HTTP (status was '|error |status |)(429|5\d\d)\b", re.I)
+
+# Where this machine, its network and its cloud's services are: private, shared and link-local addresses, and
+# the one public address Azure, where GitHub's runners are, has a service at. Docker.network adds this
+# machine's own, which may be public.
+BLOCKED = ("10.0.0.0/8", "100.64.0.0/10", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "168.63.129.16/32")
+# Run in a network namespace. Its first argument is the resolver, which stays reachable; the others become
+# unreachable, and so does the gateway, which is this machine, except as the way out. The image has no `ip`,
+# so this is SIOCADDRT, with RTF_UP and RTF_GATEWAY or RTF_REJECT.
+ROUTES_PY = """
+import fcntl, ipaddress, socket, struct, sys
+def add(net, flags, via="0.0.0.0"):
+    net = ipaddress.ip_network(net)
+    address = lambda a: struct.pack("=HH4s8x", socket.AF_INET, 0, socket.inet_aton(str(a)))
+    fcntl.ioctl(s, 0x890B, struct.pack("@L16s16s16sHhLPhPLLH", 0, address(net.network_address), address(via),
+                                       address(net.netmask), 1 | flags, *[0] * 8))
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+rows = [line.split() for line in open("/proc/net/route")]
+gateway = socket.inet_ntoa(struct.pack("=L", int(next(r[2] for r in rows if r[1] == "00000000"), 16)))
+add(sys.argv[1], 2, gateway)
+for net in {*sys.argv[2:], gateway}:  # this machine's addresses may include the gateway
+    add(net, 0x200)
+"""
 
 UA = {"user-agent": "bioc-registry-next binary-check"}
 
@@ -160,56 +192,81 @@ class Index:
 # ---------- containers ----------
 
 class Docker:
-    def __init__(self, image, work):
-        self.image, self.work = image, pathlib.Path(work)
+    def __init__(self, image, work, dns="1.1.1.1"):
+        self.image, self.work, self.dns = image, pathlib.Path(work), dns
         self.label = f"bioc-binary-check={os.getpid()}-{time.time_ns()}"
         self.count = itertools.count()
 
-    def run(self, command, mounts=(), env=None, seconds=None, keep=4 * DETAIL, network="none",
+    @contextlib.contextmanager
+    def network(self, name):
+        """The internet for one container, as its --network: a Docker network of its own, and in it a container
+        that runs nothing of a package's and has the privilege to say what cannot be reached from there."""
+        # ponytail: Docker's default address pools hold about 30 networks; give them subnets if JOBS nears that.
+        def docker(*args):
+            p = subprocess.run(["docker", *args], capture_output=True)
+            if p.returncode:
+                raise RuntimeError(f"docker {args[0]}: exit {p.returncode}{quoted(p.stderr)}")
+
+        name += "-net"
+        own = subprocess.run(["hostname", "-I"], capture_output=True, text=True, check=True).stdout.split()
+        try:
+            docker("network", "create", "--label", self.label, "--ipv6=false", name)
+            docker("run", "--detach", "--name", name, "--label", self.label, "--pull", "never", "--network", name,
+                   "--dns", self.dns, "--user", "0", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--read-only",
+                   self.image, "sleep", "infinity")
+            docker("exec", name, "python3", "-I", "-c", ROUTES_PY, self.dns, *BLOCKED, *(a for a in own if ":" not in a))
+            yield f"container:{name}"
+        finally:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True)
+            subprocess.run(["docker", "network", "rm", name], capture_output=True)
+
+    def run(self, command, mounts=(), env=None, seconds=None, keep=4 * DETAIL, network=False,
             stderr=subprocess.STDOUT, memory=MEMORY_GB, options=()):
         """Runs `command` in a new container. Returns (exit code, the last `keep` bytes of its output),
         the code "timeout" when it was still running after `seconds` (CHECK_SECONDS). A negative code or one of Docker's
         own means that Docker failed."""
         name = f"{self.label.replace('=', '-')}-{next(self.count)}"
-        p = subprocess.Popen([
-            "docker", "run", "--rm", "--name", name, "--label", self.label, "--pull", "never",
-            "--network", network, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
-            "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--memory", f"{memory}g", "--memory-swap", f"{memory}g", "--cpus", "1", "--pids-limit", "512", *options,
-            # Else Docker keeps all of the output on the disk.
-            "--log-driver", "none", "--workdir", "/tmp",
-            *(x for k, v in {"HOME": "/tmp", **(env or {})}.items() for x in ("--env", f"{k}={v}")),
-            *(x for m in mounts for x in ("--volume", m)),
-            self.image, *command,
-        ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr)
-        timed_out = threading.Event()
+        with self.network(name) if network else contextlib.nullcontext("none") as joined:
+            p = subprocess.Popen([
+                "docker", "run", "--rm", "--name", name, "--label", self.label, "--pull", "never",
+                "--network", joined, "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g",
+                "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                "--memory", f"{memory}g", "--memory-swap", f"{memory}g", "--cpus", "1", "--pids-limit", "512", *options,
+                # Else Docker keeps all of the output on the disk.
+                "--log-driver", "none", "--workdir", "/tmp",
+                *(x for k, v in {"HOME": "/tmp", **(env or {})}.items() for x in ("--env", f"{k}={v}")),
+                *(x for m in mounts for x in ("--volume", m)),
+                self.image, *command,
+            ], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr)
+            timed_out = threading.Event()
 
-        def stop():
-            # Nothing to kill: the container never started, or has just ended.
-            if subprocess.run(["docker", "kill", name], capture_output=True).returncode == 0:
-                timed_out.set()
-            else:
-                p.kill()
+            def stop():
+                # Nothing to kill: the container never started, or has just ended.
+                if subprocess.run(["docker", "kill", name], capture_output=True).returncode == 0:
+                    timed_out.set()
+                else:
+                    p.kill()
 
-        timer = threading.Timer(seconds or CHECK_SECONDS, stop)
-        timer.start()
-        tail = b""
-        with p:
-            while chunk := p.stdout.read1(1 << 16):
-                tail = (tail + chunk)[-keep:]
-        timer.cancel()
-        return "timeout" if timed_out.is_set() else p.returncode, tail
+            timer = threading.Timer(seconds or CHECK_SECONDS, stop)
+            timer.start()
+            tail = b""
+            with p:
+                while chunk := p.stdout.read1(1 << 16):
+                    tail = (tail + chunk)[-keep:]
+            timer.cancel()
+            return "timeout" if timed_out.is_set() else p.returncode, tail
 
     def remove_all(self):
-        """Any container a failed Docker command left."""
+        """Any container or network a failed Docker command left."""
         ids = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={self.label}"],
                              capture_output=True, text=True).stdout.split()
         if ids:
             subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
+        subprocess.run(["docker", "network", "prune", "--force", "--filter", f"label={self.label}"], capture_output=True)
 
     def index(self, repos, mounts=()):
         # Runs R and jsonlite from the image, no package from elsewhere.
-        code, out = self.run(["Rscript", "-e", INDEX_R, *repos], mounts, keep=1 << 28, network="bridge", stderr=None)
+        code, out = self.run(["Rscript", "-e", INDEX_R, *repos], mounts, keep=1 << 28, network=True, stderr=None)
         if code != 0:
             raise RuntimeError(f"cannot read the image's packages and the repositories: exit {code}")
         return Index(json.loads(out))
@@ -290,11 +347,11 @@ class Check:
         self.fetch(key, f"{row['Repository']}/{row.get('File') or key + '.tar.gz'}", agent=self.index.agent)
         (self.store / key).mkdir()
         # At the path it is used from, since a package may keep it. Its temporary files can outgrow memory.
-        # With a network: compiling some fetches a library (tiledb).
+        # Compiling some fetches a library (tiledb).
         code, out = self.docker.run(
             ["bash", "-c", f'mkdir "$TMPDIR" && R CMD INSTALL -l "$0" /in/package.tar.gz && exit {DONE}; exit {FAILED}', f"/store/{key}"],
             [*self.mounts(key, needs), f"{self.store / key}:/store/{key}:rw"],
-            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS, network="bridge", memory=INSTALL_MEMORY_GB, options=OOM_FIRST)
+            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS, network=True, memory=INSTALL_MEMORY_GB, options=OOM_FIRST)
         shutil.rmtree(self.inputs / key, ignore_errors=True)
         if code != DONE:
             raise RuntimeError(f"install ended with {code}{quoted(out)}")
@@ -308,10 +365,12 @@ class Check:
             ["bash", "-c", "mkdir /tmp/library || exit 1; "
              "R CMD INSTALL -l /tmp/library /in/package.tar.gz && "
              f"R --no-save --quiet -e 'suppressPackageStartupMessages(library({b['package']}))' && exit {DONE}; exit {FAILED}"],
-            self.mounts(b["sha256"], needs), {"R_LIBS": "/tmp/library:/library"})
+            self.mounts(b["sha256"], needs), {"R_LIBS": "/tmp/library:/library"}, network=True)
         shutil.rmtree(self.inputs / b["sha256"], ignore_errors=True)
         if code == "timeout":
             return {"sha256": b["sha256"], "ok": False, "detail": text(out + f"\nstopped after {CHECK_SECONDS} s".encode())}
+        if code == FAILED and OFFLINE.search(out):
+            raise RuntimeError(f"no verdict: a download failed{quoted(out)}")
         if code not in (DONE, FAILED):
             raise RuntimeError(f"no verdict: exit {code}{quoted(out)}")
         return {"sha256": b["sha256"], "ok": code == DONE, "detail": "" if code == DONE else text(out)}
@@ -410,7 +469,7 @@ def main():
              f"BioCexp=https://bioconductor.org/packages/{bioc}/data/experiment"]
     # A hostile build can leave directories that cannot be removed; the runner is thrown away anyway.
     with tempfile.TemporaryDirectory(prefix="binary-check-", ignore_cleanup_errors=True) as work:
-        docker = Docker(image, work)
+        docker = Docker(image, work, os.environ.get("DNS") or "1.1.1.1")
         try:
             Check(docker, docker.index(repos), binaries, record, jobs,
                   start + float(os.environ.get("TIME_BUDGET_SECONDS", "14400"))).run()

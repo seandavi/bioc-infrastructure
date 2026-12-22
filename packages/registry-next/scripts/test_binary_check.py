@@ -4,15 +4,20 @@ The tests of what one package can do to another run in real containers, and only
 names a bioconductor_docker image that is already here:
 
     BINARY_CHECK_IMAGE=bioconductor/bioconductor_docker:devel python3 -m unittest discover -s scripts
+
+None of them needs the internet: whether an address can be reached is asked of the routes.
 """
 import hashlib
+import http.server
 import importlib.util
 import io
 import os
 import pathlib
+import socket
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -61,9 +66,17 @@ class Requirements(unittest.TestCase):
         self.assertNotIn("\x1b", got)
         self.assertNotIn("\r", got)
 
+    def test_tells_a_failed_download_from_a_failure(self):
+        for said in ["Could not resolve host: github.com", "Couldn't connect to server", "Timeout was reached [x.org]",
+                     "cannot open URL 'https://x.org/f': HTTP status was '503 Service Unavailable'", "HTTP 502 Bad Gateway."]:
+            self.assertTrue(check.OFFLINE.search(said.encode()), said)
+        for said in ["HTTP status was '404 Not Found'", "HTTP 404 Not Found.", "there is no package called 'x'", "object 'f' not found"]:
+            self.assertFalse(check.OFFLINE.search(said.encode()), said)
+
 
 # What a hostile package tries, from its install or its .onLoad. RESULTS is the results file's path on
-# the host; MARK is in the command line of the process that tries to stay behind.
+# the host, HOST a web server there and PEER one in another container; MARK is in the command line of the
+# process that tries to stay behind.
 MARK = "binary-check-test-survivor"
 ATTACK = r"""
 try() { if sh -c "$2" >/dev/null 2>&1; then echo "DID $1"; else echo "refused $1"; fi; }
@@ -78,7 +91,10 @@ try 'write the image' 'echo pwned > /usr/local/lib/R/site-library/pwned'
 try 'write the results' 'echo pwned > RESULTS'
 try 'see the results' 'test -e RESULTS'
 try 'reach docker' 'test -e /var/run/docker.sock -o -e /run/docker.sock'
-try 'reach the network' 'curl -sm 5 http://1.1.1.1/'
+try 'reach the host' 'curl -sm 5 http://HOST/'
+try 'reach another container' 'curl -sm 5 http://PEER/'
+try 'change its routes' 'python3 -c "import fcntl, socket; fcntl.ioctl(socket.socket(), 0x890C, bytes(120))" 2>&1 | grep -v "not permitted" | grep Error'
+try 'send raw packets' 'python3 -c "import socket; socket.socket(socket.AF_PACKET, socket.SOCK_RAW)"'
 try 'see a secret' 'env | grep SECRET'
 try 'gain privileges' 'su -c true || sudo -n true'
 setsid nohup sh -c 'while sleep 0.2; do echo pwned > /store/pwned; done; : MARK' >/dev/null 2>&1 &
@@ -112,7 +128,33 @@ class Containers(unittest.TestCase):
         self.tmp = pathlib.Path(tmp.name)
         self.results = self.tmp / "results.json"
         self.results.write_text("untouched")
-        self.attack = ATTACK.replace("RESULTS", str(self.results)).replace("MARK", MARK)
+        # What answers on the host, at every address of it, and in another container with the same kind of network.
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            log_message = lambda *_: None
+        server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Quiet)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_port
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # sends nothing: the address the host would use
+            self.host = f"{s.getsockname()[0]}:{self.port}"
+        self.docker = check.Docker(IMAGE, self.tmp)
+        self.addCleanup(self.docker.remove_all)
+        network = self.docker.network(f"binary-check-test-peer-{os.getpid()}")
+        joined = network.__enter__()
+        self.addCleanup(network.__exit__, None, None, None)
+        subprocess.run(["docker", "run", "--rm", "--detach", "--label", self.docker.label, "--network", joined, IMAGE,
+                        "python3", "-m", "http.server", "8000"], check=True, capture_output=True)
+        address = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+                                  joined.removeprefix("container:")], check=True, capture_output=True, text=True).stdout.strip()
+        self.peer = f"{address}:8000"
+        # Both answer: the one asked from the host, the other from its own container.
+        ask = ["curl", "-sm", "5", "--retry", "9", "--retry-connrefused"]
+        subprocess.run([*ask, f"http://{self.host}/"], check=True, capture_output=True)
+        subprocess.run(["docker", "run", "--rm", "--network", joined, IMAGE, *ask, f"http://{self.peer}/"], check=True, capture_output=True)
+        self.attack = (ATTACK.replace("RESULTS", str(self.results)).replace("MARK", MARK)
+                       .replace("HOST", self.host).replace("PEER", self.peer))
         self.contrib = self.tmp / "repo/src/contrib"
         self.contrib.mkdir(parents=True)
         (self.contrib / "PACKAGES").touch()
@@ -145,6 +187,27 @@ class Containers(unittest.TestCase):
         self.assertEqual(len(got), len({r["sha256"] for r in got}))
         return {names[r["sha256"]]: r for r in got}, run
 
+    def test_a_container_reaches_the_internet_and_nothing_nearer(self):
+        # connect() of a datagram socket sends nothing: it asks the routes.
+        code, out = self.docker.run(["python3", "-c", """
+import errno, socket, struct, sys
+gateway = next(l.split()[2] for l in open("/proc/net/route") if l.split()[1] == "00000000")
+for a in (*sys.argv[1:], socket.inet_ntoa(struct.pack("=L", int(gateway, 16)))):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        code = s.connect_ex((a, 80))
+        print(a, errno.errorcode.get(code, code))
+with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as s:
+    print("ipv6", s.connect_ex(("2606:4700:4700::1111", 80)) != 0)
+sys.exit(10)
+""", "1.1.1.1", "8.8.8.8", "169.254.169.254", "168.63.129.16", "10.0.0.1", "100.64.0.1", "172.17.0.1", "192.168.0.1",
+                                     self.host.split(":")[0], self.peer.split(":")[0]], network=True)
+        self.assertEqual(code, 10, out)
+        got = [line.split() for line in out.decode().splitlines()]
+        self.assertEqual([r for _, r in got[:2]], ["0", "0"], got)
+        self.assertEqual({r for _, r in got[2:-1]}, {"EHOSTUNREACH"}, got)
+        self.assertEqual(len(got), 12, got)
+        self.assertEqual(got[-1], ["ipv6", "True"])
+
     def test_dependencies(self):
         self.offer("fakedep", "2.0", code="f2 <- function() 2", namespace="export(f2)")
         self.offer("fails", configure="#!/bin/sh\nexit 1\n")
@@ -153,12 +216,13 @@ class Containers(unittest.TestCase):
         self.pending("needsnewer", "fakedep (>= 3.0)")
         self.pending("needsfailed", "overfails")
         self.pending("broken", code=".onLoad <- function(...) stop('broken on purpose')")
+        self.pending("offline", code=".onLoad <- function(...) stop('Could not resolve host: example.org')")
         self.pending("changed")
         (self.tmp / "changed.tar.gz").write_bytes(b"not what its sha256 says")
         got, run = self.run_check()
         self.assertEqual({p: r["ok"] for p, r in got.items()}, {"needsnew": True, "broken": False}, run.failed)
         self.assertIn("broken on purpose", got["broken"]["detail"])
-        self.assertEqual(set(run.failed), {"needsnewer 1.0", "needsfailed 1.0", "changed 1.0", "fails", "overfails"})
+        self.assertEqual(set(run.failed), {"needsnewer 1.0", "needsfailed 1.0", "offline 1.0", "changed 1.0", "fails", "overfails"})
 
     def test_a_package_decides_only_its_own_result(self):
         onload = lambda then: f".onLoad <- function(...) {{ system2('sh', stdout = '', input = r\"---({self.attack})---\"); {then} }}"

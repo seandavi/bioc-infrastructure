@@ -864,29 +864,41 @@ from that image by digest:
    Bioconductor's annotation and experiment data repositories and the image's CRAN.
 2. **Its dependencies**, each installed once for the run, in a container of its own.
 3. **The check.** A new container installs the binary into an empty library and runs `library()` in a new R
-   process, without a network. Its exit code is the verdict, with the last 2,000 characters of its output
-   for a failure. So a package that downloads something each time it is loaded fails (waddR does).
+   process. Its exit code is the verdict, with the last 2,000 characters of its output for a failure. It can
+   reach the internet, since a package may download a file each time it is loaded (waddR does).
 
 Several containers run at once, and nothing new starts after four hours.
 
 **A failure of the machinery is no verdict.** Only two exit codes, which the check's own script gives, are.
 When a download, a dependency's installation or Docker fails, the binary is not recorded, and a later run
-tries it again; the log says why. A binary that is still loading after ten minutes, or needs over 3 GB of
-memory, is recorded as failed, as R's own errors are.
+tries it again; the log says why. So it is when a package fails to load and the end of its output says that
+a connection failed or a server had an error (`OFFLINE` in the script; a 404 is a failure). That is told from
+the text alone: a package that hides the reason is recorded as failed, and one whose server is gone for good
+stays pending and is tried in every run. A binary that is still loading after ten minutes, or needs over 3 GB
+of memory, is recorded as failed, as R's own errors are.
 
 ### What a package can do
 
-Each container has a read-only image, no network, no Linux capabilities, no way to gain privileges, an
+Each container has a read-only image, a network of its own, no Linux capabilities, no way to gain privileges, an
 unprivileged user, no secret or token, no Docker socket, and limits on memory, CPU, processes and time. It sees
 its own file, the installed dependencies, and a library of links to the ones it needs, all read-only, and
 writes only to its own `/tmp`, in memory. A dependency being installed can also write the directory it is
-installed to, and has a network, since compiling some fetches a library. The results file is written outside, by a program that opens no package file; when a
-container's first process ends, so does everything it started. So:
+installed to. The results file is written outside, by a program that opens no package file; when a
+container's first process ends, so does everything it started.
+
+**The network** reaches the internet and nothing nearer. Each container is alone in a Docker network, where
+private, shared and link-local addresses, Azure's service address (168.63.129.16) and every address of the
+machine itself are unreachable: other containers, the machine's own services, and the cloud's metadata. A
+second container in that network, which runs nothing of a package's, sets those routes; the package's has no
+privilege to change them. There is no IPv6. The one exception is the resolver, 1.1.1.1 unless `DNS` names
+another. So:
 
 - **A package can misreport its own result.** Its code runs in the process that is asked whether it loads.
   `ok` means that it says it loads, not that it is safe.
 - **It can do the same to a package that depends on it**, whose process loads its code too, as it does for
   every user of that package. It reaches no other.
+- **It can use the internet** as any program on a GitHub runner can, and send out what it sees: its own files
+  and the installed dependencies, all public.
 - **It can cost time.** Installing a dependency from source can use up to an hour of a CPU, or fill the
   machine's disk. What is then not checked stays pending; no verdict changes.
 - The containers share the machine's kernel. A package that breaks out of one could forge the results of
@@ -914,11 +926,13 @@ while the secret is not set.
 ```bash
 # The tests: what a hostile package can reach, dependencies, and failures of Docker's, in real containers
 BINARY_CHECK_IMAGE=bioconductor/bioconductor_docker:devel python3 -m unittest discover -s scripts
+# The check itself, on this machine. DNS=<resolver> where the network does not let 1.1.1.1 through
+IMAGE=bioconductor/bioconductor_docker@sha256:<digest> RECHECK=true LIMIT=5 JOBS=4 python3 scripts/binary-check.py
 # A branch's check in GitHub Actions: posts nothing, and takes binaries already checked too
 gh workflow run registry-next-binary-check.yml --ref BRANCH -f dry_run=true -f limit=150
 ```
 
-`registry-next / test` runs the first on every pull request. The second's results are the run's artifacts,
+`registry-next / test` runs the first on every pull request. The last one's results are the run's artifacts,
 `binary-check-x86_64` and `binary-check-aarch64`.
 
 ## Development
