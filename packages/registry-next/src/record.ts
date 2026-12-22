@@ -16,11 +16,13 @@ export type Builder = {
 };
 // ponytail: in code, so a change to who may build is a reviewed pull request. Moves to
 // bioc-manifest when it has a schema for builders (#289).
-export const BUILDERS: Builder[] = [{
-  id: "bioc-builder-toy", gh_repo: "seandavi/bioc-builder-toy", gh_repo_id: 1472217773,
+// One repository under two names: bioc-builder-toy becomes bioc-package-builder. A token has the name of
+// the moment, so both are here before the rename, and the old one stays for the builds stored under it.
+export const BUILDERS: Builder[] = (["bioc-builder-toy", "bioc-package-builder"] as const).map((id) => ({
+  id, gh_repo: `seandavi/${id}`, gh_repo_id: 1472217773,
   workflow: ".github/workflows/build-package.yml", branch: "main", event: "workflow_dispatch", environment: "registry-push",
   trust: "report",
-}];
+}));
 
 // Which builder publishes a package in a Bioconductor version, in place of r-universe. Being assigned
 // a package and being trusted to publish are independent, and a build needs both. An assigned

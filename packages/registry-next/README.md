@@ -695,7 +695,8 @@ account's R2.
 a builder delivers its own build, and keeps trying until it has a receipt. What it sends is
 [build record v2](https://github.com/seandavi/bioc-infrastructure/issues/288): one record per run
 attempt, failed builds too, naming every package file built with its sha256. The registry reads
-nothing from the builder's GitHub Actions run. bioc-builder-toy pushes today.
+nothing from the builder's GitHub Actions run. bioc-package-builder (formerly bioc-builder-toy) pushes
+today.
 
 1. `POST /v1/builds` with the record. The answer lists the files the registry does not have.
 2. `PUT /v1/builds/{id}/files/{sha256}` for each of them.
@@ -712,7 +713,7 @@ nothing from the builder's GitHub Actions run. bioc-builder-toy pushes today.
   (`workflow_dispatch`) against `BUILDERS`. The token's run and attempt must be the record's. A token is
   short-lived: ask for a new one when the registry answers 401 `expired`.
 - **The job** that pushes must be in the GitHub environment its `BUILDERS` entry names
-  (`environment: registry-push` for bioc-builder-toy). Any job with `id-token: write` can get a
+  (`environment: registry-push` for bioc-package-builder). Any job with `id-token: write` can get a
   token, and the environment is what tells the job that delivers from the others of the run.
 - **One record per run attempt.** Records are compared as whole JSON values, fields the schema does
   not know included; key order and whitespace do not matter. A different record is a 409; a re-run of
@@ -747,7 +748,7 @@ A build whose files never all arrive stays `incomplete`; nothing removes it or r
 **No package is assigned to a builder yet**, so nothing is published from here.
 
 `ASSIGNMENTS` in `src/record.ts` says which builder publishes a package in a Bioconductor version, one
-line each (`{ package: "gesel", bioc_version: "3.25", builder: "bioc-builder-toy" }`), changed by pull
+line each (`{ package: "gesel", bioc_version: "3.25", builder: "bioc-package-builder" }`), changed by pull
 request like `BUILDERS`. A build is published only when its builder is trusted to (`trust: "publish"`)
 **and** assigned that package and version. Neither implies the other. While a package is assigned:
 
@@ -1053,7 +1054,7 @@ npm run typecheck
 The files of real builds are too large to keep here. To run the decision on some, in the same tests:
 
 ```bash
-gh run download 50965836137 -R seandavi/bioc-builder-toy -n delivery -D "$TMPDIR/runs/50965836137"   # one directory per run
+gh run download 50965836137 -R seandavi/bioc-package-builder -n delivery -D "$TMPDIR/runs/50965836137"   # one directory per run
 DELIVERIES="$TMPDIR/runs" node --test --experimental-strip-types src/builds.test.ts
 ```
 

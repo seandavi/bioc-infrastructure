@@ -177,8 +177,9 @@ beforeEach(async () => {
 // ---------- the lists ----------
 
 const shipped = JSON.stringify(ASSIGNMENTS);
-test("nothing is assigned yet and bioc-builder-toy only reports; every assignment is one, to a builder there is", () => {
-  assert.deepEqual([shipped, toy.trust], ["[]", "report"]);
+test("nothing is assigned yet and our builders only report; every assignment is one, to a builder there is", () => {
+  assert.equal(shipped, "[]");
+  for (const b of [toy, ...BUILDERS.slice(1)]) assert.equal(b.trust, "report", b.id);
   const list = JSON.parse(shipped) as typeof ASSIGNMENTS;
   assert.equal(new Set(list.map((a) => `${a.package} ${a.bioc_version}`)).size, list.length);
   for (const a of list) assert.ok(BUILDERS.some((b) => b.id === a.builder), a.builder);

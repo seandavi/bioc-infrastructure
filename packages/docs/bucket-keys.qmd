@@ -107,7 +107,7 @@ Custom metadata, all strings:
 |---|---|
 | `sha256` | 64 lowercase hex digits: the bytes are `cas/{sha256}` |
 | `size` | the file's length in bytes, decimal, so a reader answers `Range` without reading `cas/` first |
-| `origin` | the publication's origin: `r-universe`, `bioconductor` for a copy from bioconductor.org, or the id of a builder of ours (`bioc-builder-toy`) |
+| `origin` | the publication's origin: `r-universe`, `bioconductor` for a copy from bioconductor.org, or the id of a builder of ours (`bioc-package-builder`) |
 | `immutable` | `"true"` when the bytes at this numbered-version path never change; `"false"` for a copy from bioconductor.org, which a build of the same version replaces under the same name. A `release`/`devel` path is never immutable: it moves on a roll. |
 
 A pointer whose `sha256` or `size` is not well formed is no file. Fields may be added; none will

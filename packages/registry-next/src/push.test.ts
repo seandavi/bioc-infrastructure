@@ -158,6 +158,16 @@ test("a failed build has no files, so its first POST is its receipt", async () =
   assert.deepEqual([r.status, r.body.status, r.body.missing, r.body.package], [200, "stored", [], null]);
 });
 
+test("the builder may push under its new name, and is recorded under it", async () => {
+  await fresh();
+  const repo = "seandavi/bioc-package-builder", workflow_ref = `${repo}/${toy.workflow}@refs/heads/main`;
+  const token = sign(claims(77, { repository: repo, workflow_ref, job_workflow_ref: workflow_ref }));
+  const builder = { id: "bioc-package-builder", gh_repo: repo, run_id: 77, run_attempt: 1 };
+  assert.equal((await post(record(77, { ...failed, builder }), token)).status, 200);
+  const { body } = await call("GET", "/v1/builds/77-1");
+  assert.deepEqual([body.builder, body.gh_repo, body.trust], [builder.id, repo, "report"]);
+});
+
 test("a source elsewhere than git.bioconductor.org is a report, and says so", async () => {
   await fresh();
   const pub = { ...toy, trust: "publish" as const };

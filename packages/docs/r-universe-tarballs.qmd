@@ -84,9 +84,9 @@ bioconductor.org have only HTML from r-universe, for example AlpsNMR, Anaquin an
 **Not every tarball in the registry has `extra/`.** Nearly all annotation packages,
 and everything in 3.23, were copied from bioconductor.org.
 
-**Our own builders inherit all of this.** `bioc-builder-toy` runs
-`r-universe-org/build-source@master`, so upstream changes reach it without a commit.
-`bioc-build` keeps its own copy of the action.
+**Of our own builders, one inherits this.** `bioc-build` keeps its own copy of the
+action. `bioc-package-builder` (formerly `bioc-builder-toy`) makes its source packages
+with plain `R CMD build`.
 
 ## What we do about it
 
