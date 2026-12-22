@@ -918,7 +918,7 @@ Deploys are manual, by the maintainer, from a clean checkout of `origin/main` (A
 ```bash
 git worktree add --detach ../deploy origin/main && cd ../deploy/packages/registry-next
 npx wrangler deployments status   # an untagged active version may hold changes not on main
-npm ci && npx wrangler deploy --tag "$(git rev-parse --short HEAD)"
+npm ci && npx wrangler deploy --tag "$(git rev-parse --short HEAD)"   # only when no migration is pending: see below
 ```
 
 The schema is applied by the Worker itself, and **before** the new code takes traffic: publishing and the
@@ -932,8 +932,9 @@ curl -sf -X POST -H "x-maint-key: $MAINT_KEY" "https://${V%%-*}-bioc-registry-ne
 npx wrangler versions deploy "$V@100%" --yes
 ```
 
-The answer lists the migrations applied; go on only when it is not an error (call it again if it is) and
-names the ones expected. The cron keeps running the deployed version until the last line. That line does not
+Call it from one place only: two calls at once can leave an `online` migration recorded and its index
+missing. The answer lists the migrations that call applied; go on only when it is not an error (call it
+again if it is) and the ids expected are in `schema_migrations`. The cron keeps running the deployed version until the last line. That line does not
 change routes or cron triggers: a change to those in `wrangler.jsonc` needs `wrangler triggers deploy` too.
 When no migration is pending, `npx wrangler deploy` as above does it all.
 
