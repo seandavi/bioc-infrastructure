@@ -9,8 +9,8 @@ ok or not to OUT_FILE. It has no credentials and posts nothing: scripts/binary-c
 This program opens no package file and runs no package code. Containers do both, and what a container
 says is its exit code and the end of its output, both read here. A container (see Docker.run) has no
 network and no privileges, and can write only to its own memory-backed /tmp. A dependency is installed
-once, in a container that can also write its own directory of the store and nothing else; every container
-sees the store read-only, and in its library only the packages it needs.
+once, in a container that also has a network and can write its own directory of the store and nothing else;
+every container sees the store read-only, and in its library only the packages it needs.
 
 Only an exit code that the check's own script gives is a verdict. A failed download, a dependency that
 does not install or an error of Docker's is not one: the binary is left out, and stays pending.
@@ -208,7 +208,7 @@ class Docker:
             subprocess.run(["docker", "rm", "-f", *ids], capture_output=True)
 
     def index(self, repos, mounts=()):
-        # The one container with a network. It runs R and jsonlite from the image, no package from elsewhere.
+        # Runs R and jsonlite from the image, no package from elsewhere.
         code, out = self.run(["Rscript", "-e", INDEX_R, *repos], mounts, keep=1 << 28, network="bridge", stderr=None)
         if code != 0:
             raise RuntimeError(f"cannot read the image's packages and the repositories: exit {code}")
@@ -290,10 +290,11 @@ class Check:
         self.fetch(key, f"{row['Repository']}/{row.get('File') or key + '.tar.gz'}", agent=self.index.agent)
         (self.store / key).mkdir()
         # At the path it is used from, since a package may keep it. Its temporary files can outgrow memory.
+        # With a network: compiling some fetches a library (tiledb).
         code, out = self.docker.run(
             ["bash", "-c", f'mkdir "$TMPDIR" && R CMD INSTALL -l "$0" /in/package.tar.gz && exit {DONE}; exit {FAILED}', f"/store/{key}"],
             [*self.mounts(key, needs), f"{self.store / key}:/store/{key}:rw"],
-            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS, memory=INSTALL_MEMORY_GB, options=OOM_FIRST)
+            {"R_LIBS": "/library", "TMPDIR": f"/store/{key}/.tmp"}, INSTALL_SECONDS, network="bridge", memory=INSTALL_MEMORY_GB, options=OOM_FIRST)
         shutil.rmtree(self.inputs / key, ignore_errors=True)
         if code != DONE:
             raise RuntimeError(f"install ended with {code}{quoted(out)}")

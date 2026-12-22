@@ -864,7 +864,8 @@ from that image by digest:
    Bioconductor's annotation and experiment data repositories and the image's CRAN.
 2. **Its dependencies**, each installed once for the run, in a container of its own.
 3. **The check.** A new container installs the binary into an empty library and runs `library()` in a new R
-   process. Its exit code is the verdict, with the last 2,000 characters of its output for a failure.
+   process, without a network. Its exit code is the verdict, with the last 2,000 characters of its output
+   for a failure. So a package that downloads something each time it is loaded fails (waddR does).
 
 Several containers run at once, and nothing new starts after four hours.
 
@@ -879,7 +880,7 @@ Each container has a read-only image, no network, no Linux capabilities, no way 
 unprivileged user, no secret or token, no Docker socket, and limits on memory, CPU, processes and time. It sees
 its own file, the installed dependencies, and a library of links to the ones it needs, all read-only, and
 writes only to its own `/tmp`, in memory. A dependency being installed can also write the directory it is
-installed to. The results file is written outside, by a program that opens no package file; when a
+installed to, and has a network, since compiling some fetches a library. The results file is written outside, by a program that opens no package file; when a
 container's first process ends, so does everything it started. So:
 
 - **A package can misreport its own result.** Its code runs in the process that is asked whether it loads.
