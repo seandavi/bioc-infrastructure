@@ -8,10 +8,11 @@ import type { Env } from "./db.ts";
 import { gate } from "./gate.ts";
 import type { GateConfig } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
-import { hint } from "./intake.ts";
+import { RecordV2, hint } from "./intake.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
+import { build, caller, pushBuild, pushFile } from "./push.ts";
 import repo, { serveBytes } from "./repo.ts";
 import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
@@ -64,6 +65,8 @@ app.use("/admin/*", async (c, next) => {
 
 // The public routes are readable from any page.
 for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status"]) app.use(path, cors());
+// A pushed build's state too; pushing one is not for browsers.
+app.use("/v1/builds/*", cors({ allowMethods: ["GET"] }));
 // Bulk files are read by range from the browser too (DuckDB-WASM), which needs these headers.
 app.use("/data/*", cors({ exposeHeaders: ["content-range", "content-length", "etag", "accept-ranges"] }));
 
@@ -146,6 +149,7 @@ app.doc("/openapi.json", {
     "  and `/api/v1/metadata/{version}/tree.json` (the biocViews category hierarchy).",
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
+    "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021).",
     "- **Health:** `/status`. **Gate:** `POST /gate` asks whether candidates would propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
@@ -249,7 +253,8 @@ app.openapi(createRoute({
 // reads the run, its artifacts and its record.json from GitHub itself, and the allowlist in
 // intake.ts decides which workflow and branch count and how far the record is trusted.
 const Intake = z.object({
-  status: z.enum(["ingested", "refused", "failed", "no_record"]),
+  status: z.enum(["ingested", "refused", "failed", "no_record", "incomplete", "stored"])
+    .openapi({ description: "incomplete and stored: the builder pushed this run (/v1/builds)" }),
   gh_repo: z.string(), run_id: z.number(), run_attempt: z.number(),
   trust: z.enum(["report", "publish"]).nullable().optional(),
   reasons: z.array(z.string()).optional().openapi({ description: "why trust is below the builder's, or why refused" }),
@@ -286,6 +291,82 @@ app.openapi(createRoute({
   const r = await hint(c.env, c.get("sql"), gh_repo, run_id);
   if (!r) return c.json({ error: "not an allowlisted builder's run" }, 404);
   return c.json(r, r.status === "no_record" ? 202 : 200);
+});
+
+// ---------- /v1/builds ----------
+
+// Builders push finished builds (ADR 0021, #166; push.ts). Bodies and parameters are read by the
+// handlers, not by the schema validators: the caller is identified before anything it sent is
+// looked at, and a bad record is a 422.
+const Receipt = z.object({
+  id: z.string().openapi({ description: "<run_id>-<run_attempt>", example: "20412345678-1" }),
+  status: z.enum(["incomplete", "stored"]).openapi({ description: "stored: every file the record names is here. This is the receipt; it does not mean published" }),
+  missing: z.array(z.string()).openapi({ description: "sha256 of each file still to PUT" }),
+  trust: z.enum(["report", "publish"]),
+  reasons: z.array(z.string()).openapi({ description: "why trust is below the builder's" }),
+  package: z.string().nullable(), version: z.string().nullable(),
+});
+const Build = Receipt.extend({
+  builder: z.string(), gh_repo: z.string(), run_id: z.number(), run_attempt: z.number(),
+  received_at: z.string().openapi({ format: "date-time" }), stored_at: z.string().nullable().openapi({ format: "date-time" }),
+});
+app.openAPIRegistry.registerComponent("securitySchemes", "ActionsOidc", {
+  type: "http", scheme: "bearer", bearerFormat: "JWT",
+  description: "A GitHub Actions OIDC token with audience https://registry.bioconductor.org",
+});
+app.openAPIRegistry.register("BuildRecordV2", RecordV2);
+const ID = z.string().openapi({ description: "<run_id>-<run_attempt>", example: "20412345678-1" });
+const pushErrors = {
+  401: json(Err, "No token, or one that is invalid or expired"),
+  403: json(Err, "Not an allowlisted builder, workflow and branch, or a token for another run"),
+  503: json(Err, "GitHub's signing keys cannot be read now; try again"),
+};
+
+app.openapi(createRoute({
+  method: "post", path: "/v1/builds", security: [{ ActionsOidc: [] }],
+  summary: "Push a finished build: its record. Answers with the files still missing, or the receipt once there are none. Idempotent.",
+  request: { body: { required: true, content: { "application/json": { schema: { $ref: "#/components/schemas/BuildRecordV2" } } } } },
+  responses: {
+    200: json(Receipt, "The build as recorded; status stored is the receipt"),
+    ...pushErrors,
+    409: json(Err, "This run attempt was recorded with a different record"),
+    413: json(Err, "The record names a file over 100 MB; nothing is recorded"),
+    422: json(Err, "Not a valid build record v2, or its source tarball is not the package it says"),
+  },
+}), async (c) => {
+  const who = await caller(c.req.header("authorization"));
+  return c.json(await pushBuild(c.env, c.get("sql"), who, await c.req.text()), 200);
+});
+
+app.openapi(createRoute({
+  method: "put", path: "/v1/builds/{id}/files/{sha256}", security: [{ ActionsOidc: [] }],
+  summary: "Push one file the build's record names. Idempotent.",
+  request: {
+    params: z.object({ id: ID, sha256: z.string() }),
+    body: { required: true, content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+  },
+  responses: {
+    200: json(z.object({ sha256: z.string(), status: z.literal("stored") }), "The file is stored"),
+    ...pushErrors,
+    404: json(Err, "The build's record was not pushed yet"),
+    422: json(Err, "The record names no such file, or the content-length or the bytes do not match it"),
+  },
+}), async (c) => {
+  const who = await caller(c.req.header("authorization"));
+  const { id, sha256 } = c.req.valid("param");
+  await pushFile(c.env, c.get("sql"), who, id, sha256, c.req.header("content-length"), c.req.raw.body);
+  return c.json({ sha256, status: "stored" as const }, 200);
+});
+
+app.openapi(createRoute({
+  method: "get", path: "/v1/builds/{id}",
+  summary: "One pushed build: who built it, what is missing and how far it is trusted",
+  request: { params: z.object({ id: ID }) },
+  responses: { 200: json(Build, "The build"), 404: json(Err, "No such build was pushed") },
+}), async (c) => {
+  const doc = await build(c.get("sql"), c.req.valid("param").id);
+  if (!doc) return c.json({ error: "not found" }, 404);
+  return c.json(doc, 200);
 });
 
 // ---------- documents ----------

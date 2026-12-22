@@ -6,8 +6,9 @@
 //
 // ponytail: records only. Nothing here publishes: a `publish`-trust record is stored with its
 // trust, and feeding the gate from build_runs is the `candidates` work in #297.
-import type { Sql } from "postgres";
-import { z } from "zod";
+import type { Sql, TransactionSql } from "postgres";
+// This z, so that /openapi.json can name RecordV2 whichever module loads first.
+import { z } from "@hono/zod-openapi";
 import { parseZipCentral } from "./capture.ts";
 import type { ZipEntry } from "./capture.ts";
 import type { Env } from "./db.ts";
@@ -19,13 +20,13 @@ export type Trust = "report" | "publish";
 // One allowlist entry. The hint names only a repository and a run; this decides which workflow
 // and branch count and how the run is read (`adapter`). r-universe's adapter is #297's next step.
 export type Builder = {
-  id: string; gh_repo: string; workflow: string; branch: string; adapter: "record-v2"; trust: Trust;
+  id: string; gh_repo: string; gh_repo_id: number; workflow: string; branch: string; adapter: "record-v2"; trust: Trust;
 };
 // ponytail: in code, so a change to who may build is a reviewed pull request. Moves to
 // bioc-manifest when it has a schema for builders (#289).
 export const BUILDERS: Builder[] = [{
-  id: "bioc-builder-toy", gh_repo: "seandavi/bioc-builder-toy", workflow: ".github/workflows/build-package.yml",
-  branch: "main", adapter: "record-v2", trust: "report",
+  id: "bioc-builder-toy", gh_repo: "seandavi/bioc-builder-toy", gh_repo_id: 1472217773,
+  workflow: ".github/workflows/build-package.yml", branch: "main", adapter: "record-v2", trust: "report",
 }];
 
 const SHA256 = z.string().regex(/^[0-9a-f]{64}$/);
@@ -64,7 +65,7 @@ export type GhRun = {
 // short of a Bioconductor build is downgraded to `report`: a branch other than the pinned one
 // (feature branches are dispatched too), and a source other than git.bioconductor.org's
 // repository of that package (the builder takes any git URL, forks included; #297).
-export function judge(b: Builder, run: GhRun, rec: RecordV2): { refused: string } | { trust: Trust; reasons: string[] } {
+export function judge(b: Builder, run: Omit<GhRun, "status">, rec: RecordV2): { refused: string } | { trust: Trust; reasons: string[] } {
   if (run.repository.full_name !== b.gh_repo || run.path !== b.workflow)
     return { refused: `run is not of ${b.gh_repo}/${b.workflow}` };
   if (rec.builder.gh_repo !== b.gh_repo || rec.builder.run_id !== run.id || rec.builder.run_attempt !== run.run_attempt)
@@ -82,6 +83,22 @@ export const recordFiles = (rec: RecordV2) => [
   ...(rec.tarball ? [{ ...rec.tarball, config: "source" }] : []),
   ...rec.binaries,
 ];
+
+type RunKey = Pick<GhRun, "id" | "run_attempt">;
+export const runUrl = (b: Builder, run: RunKey) => `https://github.com/${b.gh_repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
+
+// The record's files into build_files, once their bytes are in cas/.
+export async function insertFiles(sql: Sql | TransactionSql, b: Builder, run: RunKey, rec: RecordV2) {
+  for (const x of recordFiles(rec)) {
+    const bin = "os" in x ? x : null;
+    await sql`insert into build_files (gh_repo, run_id, run_attempt, artifact, config, file, sha256,
+        os, distro, arch, r_version, "check", image, source_sha256)
+      values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${x.artifact}, ${x.config ?? null}, ${x.file}, ${x.sha256},
+        ${bin?.os ?? null}, ${bin?.distro ?? null}, ${bin?.arch ?? null}, ${bin?.r_version ?? null},
+        ${bin?.check ?? null}, ${bin?.image ?? null}, ${bin?.source_sha256 ?? null})
+      on conflict do nothing`;
+  }
+}
 
 // ---------- GitHub ----------
 
@@ -139,7 +156,7 @@ async function openZip(f: typeof fetch, token: string, gh_repo: string, id: numb
 // ---------- intake ----------
 
 export type IntakeResult = {
-  status: "ingested" | "refused" | "failed" | "no_record";
+  status: "ingested" | "refused" | "failed" | "no_record" | "incomplete" | "stored"; // the last two: pushed (push.ts)
   gh_repo: string; run_id: number; run_attempt: number;
   trust?: Trust | null; reasons?: string[]; package?: string | null; version?: string | null;
   files?: number; error?: string;
@@ -152,14 +169,17 @@ type Row = {
 const RECORD_MAX = 1_000_000;
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-async function save(sql: Sql, b: Builder, run: GhRun, r: Row) {
-  await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, reasons, error,
+// false when the run was recorded meanwhile, by a push or by another pull: only a failure is replaced.
+async function save(sql: Sql, b: Builder, run: GhRun, r: Row): Promise<boolean> {
+  const saved = await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, reasons, error,
       head_branch, package, version, src_sha256, record)
     values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, ${r.status}, ${r.trust}, ${sql.json(r.reasons)},
       ${r.error}, ${run.head_branch}, ${r.package}, ${r.version}, ${r.src_sha256}, ${r.record ? sql.json(r.record as never) : null})
     on conflict (gh_repo, run_id, run_attempt) do update set status = excluded.status, trust = excluded.trust,
       reasons = excluded.reasons, error = excluded.error, package = excluded.package, version = excluded.version,
-      src_sha256 = excluded.src_sha256, record = excluded.record, tries = build_runs.tries + 1, updated_at = now()`;
+      src_sha256 = excluded.src_sha256, record = excluded.record, tries = build_runs.tries + 1, updated_at = now()
+    where build_runs.status = 'failed' returning 1`;
+  return saved.length > 0;
 }
 
 // One run of builder b, read and recorded. Idempotent: a run already ingested or refused is
@@ -171,11 +191,15 @@ export async function ingestRun(
 ): Promise<IntakeResult> {
   const token = env.GITHUB_TOKEN!;
   const key = { gh_repo: b.gh_repo, run_id: run.id, run_attempt: run.run_attempt };
-  const [done] = await sql`select status, trust, reasons, package, version, error from build_runs
-    where gh_repo = ${b.gh_repo} and run_id = ${run.id} and run_attempt = ${run.run_attempt} and status <> 'failed'`;
-  if (done) return { ...key, ...done } as IntakeResult;
+  const recorded = async () => {
+    const [done] = await sql`select status, trust, reasons, package, version, error from build_runs
+      where gh_repo = ${b.gh_repo} and run_id = ${run.id} and run_attempt = ${run.run_attempt} and status <> 'failed'`;
+    return done && { ...key, ...done } as IntakeResult;
+  };
+  const done = await recorded();
+  if (done) return done;
   const finish = async (r: Row, files = 0): Promise<IntakeResult> => {
-    await save(sql, b, run, r);
+    if (!await save(sql, b, run, r)) return (await recorded())!;
     return { ...key, status: r.status, trust: r.trust, reasons: r.reasons, package: r.package, version: r.version,
       files, ...(r.error ? { error: r.error } : {}) };
   };
@@ -211,7 +235,6 @@ export async function ingestRun(
 
     // Bytes first, so build_files never names an object that is not stored.
     const files = recordFiles(rec);
-    const source_url = `https://github.com/${b.gh_repo}/actions/runs/${run.id}/attempts/${run.run_attempt}`;
     const zips = new Map<string, Awaited<ReturnType<typeof openZip>>>();
     for (const file of files) {
       const stored = await storeObject(env.BUCKET, sql, file.sha256, async () => {
@@ -220,7 +243,7 @@ export async function ingestRun(
         if (!zips.has(file.artifact)) zips.set(file.artifact, await openZip(f, token, b.gh_repo, a.id));
         const z = zips.get(file.artifact), e = z?.entry(file.file);
         return z && e ? z.open(e) : null;
-      }, source_url);
+      }, runUrl(b, run));
       if (!stored) throw new Error(`artifact ${file.artifact} has no ${file.file}`);
     }
     if (rec.tarball)
@@ -231,15 +254,7 @@ export async function ingestRun(
       status: "ingested", trust: j.trust, reasons: j.reasons, error: null, record: rec,
       package: rec.package, version: rec.version, src_sha256: rec.tarball?.sha256 ?? null,
     }, files.length);
-    for (const x of files) {
-      const bin = "os" in x ? x : null;
-      await sql`insert into build_files (gh_repo, run_id, run_attempt, artifact, config, file, sha256,
-          os, distro, arch, r_version, "check", image, source_sha256)
-        values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${x.artifact}, ${x.config ?? null}, ${x.file}, ${x.sha256},
-          ${bin?.os ?? null}, ${bin?.distro ?? null}, ${bin?.arch ?? null}, ${bin?.r_version ?? null},
-          ${bin?.check ?? null}, ${bin?.image ?? null}, ${bin?.source_sha256 ?? null})
-        on conflict do nothing`;
-    }
+    if (result.status === "ingested") await insertFiles(sql, b, run, rec);
     return result;
   } catch (e) {
     // Retried by the sweep. A sha256 mismatch is one of these: R2 refuses the put.
@@ -284,7 +299,7 @@ export async function sweep(
       if (seen.has(`${run.id}/${run.run_attempt}`)) continue;
       limit--;
       const r = await ingestRun(env, sql, b, run, f);
-      if (r.status !== "no_record") n[r.status]++;
+      if (r.status in n) n[r.status as keyof typeof n]++;
     }
   }
   return { status: "swept", ...n };

@@ -396,6 +396,19 @@ create table build_files (
 );
 `,
   },
+  {
+    id: "0017_pushed_builds",
+    sql: `
+-- Builds pushed by a builder (push.ts, #166) share build_runs with the pulled ones: 'incomplete'
+-- until every file the record names is in cas/, then 'stored'.
+alter table build_runs drop constraint build_runs_status_check,
+  add constraint build_runs_status_check
+    check (status in ('ingested', 'refused', 'failed', 'incomplete', 'stored')),
+  add column received_at timestamptz,        -- the record's first push; null when only ever pulled
+  add column stored_at timestamptz;          -- when the last file was in, and the receipt first given
+create index build_runs_run on build_runs (run_id, run_attempt);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers
