@@ -324,6 +324,10 @@ const bump = (tx: Db, bioc_version: string) =>
     on conflict (bioc_version) do update set revision = version_revisions.revision + 1
     returning revision`;
 
+// ADR 0017: releases up to 3.22 are a closed archive, and it never grows. Their metadata is in
+// archive_packages (archive.ts), never in publications.
+export const isArchived = (bioc_version: string) => !verGt(bioc_version, "3.22");
+
 // THE write path. Package and version are those of the source tarball, so a publication can
 // never name bytes of another package. In one transaction, serialized per (bioc_version,
 // package) by an advisory lock so that a first publication is serialized too: re-check the
@@ -334,6 +338,7 @@ const bump = (tx: Db, bioc_version: string) =>
 export async function publish(sql: Sql, p: PublishInput): Promise<{
   changed: boolean; publication_id: number; superseded?: number;
 }> {
+  if (isArchived(p.bioc_version)) throw new PublishRefused(`${p.bioc_version} is an archived release`);
   return sql.begin(async (tx) => {
     const [pv] = await tx`select package, version from package_versions where src_sha256 = ${p.src_sha256}`;
     if (!pv) throw new PublishRefused(`source ${p.src_sha256} is not in the store`);

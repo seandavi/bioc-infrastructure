@@ -409,6 +409,33 @@ alter table build_runs drop constraint build_runs_status_check,
 create index build_runs_run on build_runs (run_id, run_attempt);
 `,
   },
+  {
+    id: "0018_archive_packages",
+    sql: `
+-- The VIEWS file of each repository of the archived releases, up to 3.22 (archive.ts, #302). The
+-- file itself is in cas/. sha256 is null where bioconductor.org has no VIEWS for the repository.
+create table archive_views (
+  bioc_version text not null references bioc_versions,
+  repo         text not null check (repo in ('bioc', 'data/annotation', 'data/experiment', 'workflows', 'books')),
+  source_url   text not null,
+  sha256       text references cas_objects,
+  imported_at  timestamptz not null default now(),   -- when it was read, not when anything was published
+  primary key (bioc_version, repo)
+);
+-- One row per VIEWS record. A release can list a package in two repositories, and one file lists
+-- a package at two versions, so neither is an error and every record is kept.
+create table archive_packages (
+  bioc_version text not null,
+  repo         text not null,
+  package      text not null,
+  version      text not null,
+  description  jsonb not null,                       -- the record's fields, as parseDcf returns them
+  primary key (bioc_version, package, repo, version),
+  foreign key (bioc_version, repo) references archive_views
+);
+create index archive_packages_package on archive_packages (package);
+`,
+  },
 ];
 
 // Applies pending migrations in one transaction, under an advisory lock so two callers

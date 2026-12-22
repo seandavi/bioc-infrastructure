@@ -85,7 +85,7 @@ bytes. A reader can serve a repository's files with no index to parse and no dat
 | Key | Written by | What a reader does with it |
 |---|---|---|
 | `pkg/{bioc_version}/{repo}/{path}` | registry-next, when it rewrites the repository (`materialize`) | The pointer of the file served at `/packages/{bioc_version}/{repo}/{path}`. An empty object; its custom metadata says which bytes to serve and how (below). |
-| `cas/{sha256}` | registry-next, when an artifact enters the store | The bytes. Never changes once written; `etag` is its md5. |
+| `cas/{sha256}` | registry-next, when an artifact enters the store, or an archived release's `VIEWS` file is imported | The bytes. Never changes once written; `etag` is its md5. |
 | `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the pointers | Served as stored. Rewritten in place, so never immutable. |
 | `packages/versions.json` | registry-next, when `config.yaml` changes | `{release, devel, versions}`: which numbered version `release` and `devel` stand for. |
 

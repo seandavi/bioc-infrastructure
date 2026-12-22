@@ -62,6 +62,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
 | `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
+| `src/archive.ts` | the metadata of releases 1.8 to 3.22, from their `VIEWS` files ([below](#archived-releases-metadata)) |
 | `src/import.ts` | **temporary:** one version's `data/annotation` imported from master.bioconductor.org ([below](#temporary-annotation-import-from-masterbioconductororg)) |
 | `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)) |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
@@ -105,6 +106,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
+| `POST /admin/import-archive?bioc_version=3.22&repo=bioc` | Imports one repository of an archived release (up to 3.22) from its `VIEWS`, metadata only. Returns `{bioc_version, repo, status: "imported"\|"unchanged", records, sha256, repeated}`, or `{…, status: "absent"}` when there is no such `VIEWS`. `repeated` lists each package of this repository that the release lists more than once: `{package, listings: [{repo, version}]}`. 400 for any other version or an unknown repository. 409, and nothing changed, for a file that is not the one imported before or that cannot be read whole. See [Archived releases' metadata](#archived-releases-metadata). |
 | `POST /admin/materialize?bioc_version=3.24&repo=bioc&pointers=1000` | Rewrites one repository's files from the database, making at most `pointers` (0..5000) [pointer](#package-file-pointers) changes. Returns `{written, pointers_pending}`. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered, and for the pointer backfill. |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
 
@@ -508,6 +510,50 @@ candidates are recomputed, so nothing published is repeated); then back to 50. I
 alone exceeds a call's CPU, pass its name as `after` to skip it and report it. Finally run the
 loop once more with no `after`: it retries only what failed. `GET /admin/status` and `/status`'s
 `origin_bioconductor` count the result.
+
+## Archived releases' metadata
+
+Releases up to 3.22 are a closed archive
+([ADR 0017](https://seandavi.github.io/bioc-infrastructure/adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.html)):
+their package files are not here, and `publish()` refuses those versions. Their metadata is
+([#302](https://github.com/seandavi/bioc-infrastructure/issues/302)), in two tables that nothing
+else reads yet:
+
+- `archive_packages`: one row per record of `https://bioconductor.org/packages/{version}/{repo}/VIEWS`,
+  its fields in `description` as the file gives them. File paths are relative to the repository. A
+  field the file lacks is absent.
+- `archive_views`: one row per release and repository, with the file's URL and `sha256`; the file as
+  fetched is `cas/{sha256}`. `sha256` is null where bioconductor.org has no `VIEWS`: `workflows`
+  before 3.7, and `books` in every archived release (that says nothing about whether the release
+  had books). `imported_at` is not a publication date.
+
+**A release can list a package twice**, so a row's key is the version, repository, package and
+package version, and a reader must choose. In 16 cases a package is in two repositories of one
+release (`GenomicFeatures` in 2.5: `bioc` 0.2.0 and `data/experiment` 0.0.9), and `greengenes13.5MgDb` has two versions in the annotation file of 3.5 and 3.6, where
+`packages.json` has the newer. The import keeps them all and reports them as `repeated`.
+
+Run it by hand, once, after `/admin/migrate` and with the versions known (`/admin/refresh`). It is
+200 short calls, stops at the first error, and can be run again: an imported repository is
+`unchanged`, with the same counts.
+
+```bash
+MAINT_KEY=$(gcloud secrets versions access latest --project cdsci-infra --secret cdsci-bioc-registry-next-maint-key)
+for v in 1.8 1.9 2.{0..14} 3.{0..22}; do for repo in bioc data/annotation data/experiment workflows books; do
+  curl -sS --fail-with-body -X POST -H "x-maint-key: $MAINT_KEY" \
+    "https://bioc-registry-next.seandavi.workers.dev/admin/import-archive?bioc_version=$v&repo=$repo" || break 2
+  echo
+done; done | tee import-archive.jsonl
+jq -s 'map(.records // 0) | add' import-archive.jsonl   # 91788
+```
+
+A changed file is refused rather than imported over the old one. To read the files again, after a
+parser fix say, empty both tables in a migration and repeat the loop. The first release a package
+is recorded in (not when it was accepted: releases before 1.8 have no `VIEWS`):
+
+```sql
+select bioc_version from archive_packages where package = 'limma'
+order by string_to_array(bioc_version, '.')::int[] limit 1;
+```
 
 ## Build record and capture
 

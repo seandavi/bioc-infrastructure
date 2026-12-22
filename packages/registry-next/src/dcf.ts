@@ -18,7 +18,8 @@ export function parseDcf(text: string): Record<string, string>[] {
       continue;
     }
     if (/^\s/.test(line) && field) {
-      rec[field] += " " + line.trim();
+      // trim: a value too long for the field's line starts on the next one.
+      rec[field] = `${rec[field]} ${line.trim()}`.trim();
       continue;
     }
     const i = line.indexOf(":");

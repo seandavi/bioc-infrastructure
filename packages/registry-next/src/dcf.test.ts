@@ -233,8 +233,9 @@ test("macArmDir tracks CRAN's rename at R 4.6", () => {
 });
 
 test("parseDcf: stanzas, continuation lines, trailing record, colons in values", () => {
-  const recs = parseDcf("Package: alpha\nVersion: 1.0.0\nDescription: one\n    two\n\nPackage: beta\nURL: https://example.org/x");
+  const recs = parseDcf("Package: alpha\nVersion: 1.0.0\nDescription: one\n    two\n\nPackage: beta\nURL: https://example.org/x\nmac.binary.ver:\n        bin/beta.tgz");
   assert.equal(recs.length, 2);
   assert.equal(recs[0].Description, "one two");
   assert.equal(recs[1].URL, "https://example.org/x");
+  assert.equal(recs[1]["mac.binary.ver"], "bin/beta.tgz");
 });

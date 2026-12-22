@@ -2,6 +2,10 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-04
+- **Amended:** 2026-12-21 ([#302](https://github.com/seandavi/bioc-infrastructure/issues/302)): the
+  registry can hold the metadata of releases 1.8 to 3.22, imported from their `VIEWS` files rather
+  than the `packages.json` and `DESCRIPTION` files named below, in tables of its own. The archive's
+  files and the serving rule are unchanged.
 - **Revisits:** [ADR 0016](https://seandavi.github.io/bioc-infrastructure/adr/0016-the-standalone-site-is-the-astro-branch-fed-by-the-registry.html)
   (where old releases' bytes live); applies
   [ADR 0006](https://seandavi.github.io/bioc-infrastructure/adr/0006-old-releases-and-their-checkresults-are-archival.html)
