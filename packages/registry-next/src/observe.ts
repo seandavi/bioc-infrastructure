@@ -3,6 +3,7 @@
 // observe() runs it against the database a bounded batch at a time, and every step is safe to
 // repeat, so calling it until `remaining` is 0 is the whole backfill.
 import type { Sql } from "postgres";
+import { retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import {
   GATE_FAMILIES, binaryArtifacts, depConstraints, describe, gate, isoOrNull, packageNames, passingFamilies,
@@ -333,10 +334,11 @@ export async function observe(
         if (!(await storeObject(env.BUCKET, sql, c.src_sha256, open(c.src_sha256, c.size), src)))
           throw new Error("source bytes are not available");
         await ingestSource(env.BUCKET, sql, c.src_sha256, { ...c.git, meta: c.meta }, c);
-        await publish(sql, {
+        const binaries = await store(c.binaries);
+        await retry(sql, "observe/publish", () => publish(sql, {
           bioc_version: c.bioc_version, repo: c.repo, src_sha256: c.src_sha256, origin: "r-universe",
-          bioccheck: c.bioccheck, archs: c.archs, binaries: await store(c.binaries),
-        });
+          bioccheck: c.bioccheck, archs: c.archs, binaries,
+        }));
         published.push({ bioc_version: c.bioc_version, repo: c.repo, repo_by: c.repo_by, package: c.package, version: c.version });
         touch(c.bioc_version, c.repo, c.package);
       } catch (e) {
@@ -352,7 +354,7 @@ export async function observe(
     try {
       const kept = await store(t.binaries);
       if (!kept.length && !t.widened && !t.moved) continue;
-      if (await addBinaries(sql, t.publication_id, kept, t.archs, t.repo)) {
+      if (await retry(sql, "observe/top-up", () => addBinaries(sql, t.publication_id, kept, t.archs, t.repo))) {
         topped_up++;
         touch(t.bioc_version, t.repo, t.package);
       }
@@ -372,7 +374,7 @@ export async function observe(
   const written = await write([...repos.values()]);
   // ponytail: a candidate whose bytes are gone for good keeps its observation unprocessed, so each
   // call re-reads it until a newer observation replaces it (a few hours at most).
-  if (!remaining) await markProcessed(sql, universe, digest);
+  if (!remaining) await retry(sql, "observe/processed", () => markProcessed(sql, universe, digest));
   return {
     status: remaining ? "partial" : "processed", digest, published, topped_up, failed, remaining,
     touched: [...touched.values()], written,
@@ -409,7 +411,7 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
     try {
       const edges = parseBiocViewsVocab((await text(vocabUrl(ref)))!);
       if (!Object.keys(edges).length) throw new Error(`${vocabUrl(ref)}: no terms`);
-      await setBiocViewsVocab(sql, v, ref, edges);
+      await retry(sql, "refresh/vocab", () => setBiocViewsVocab(sql, v, ref, edges));
       vocab[v] = Object.keys(edges).length;
     } catch (e) {
       vocab[v] = `failed, previous vocabulary kept: ${message(e)}`;
@@ -430,7 +432,7 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
       const empty = KNOWN_REPOS.filter((_, i) => !sets[i].length);
       if (empty.length) throw new Error(`${empty.join(", ")}: no packages`);
       const names = new Set([...cran, ...sets.flat()]);
-      await setKnownExternal(sql, v, [...names]);
+      await retry(sql, "refresh/names", () => setKnownExternal(sql, v, [...names]));
       known[v] = names.size;
     } catch (e) {
       known[v] = `failed, previous names kept: ${message(e)}`;

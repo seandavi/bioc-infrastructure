@@ -8,6 +8,7 @@
 // report must never write them.
 import { HTTPException } from "hono/http-exception";
 import type { Sql, TransactionSql } from "postgres";
+import { retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import { fateOf } from "./builds.ts";
 import type { Fate } from "./builds.ts";
@@ -104,13 +105,20 @@ export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStre
   if ("refused" in j) throw err(403, j.refused);
   const files = recordFiles(rec);
   checkFiles(rec, files);
+  // Safe to repeat: the row is inserted once, and finished once, whoever asks.
+  return retry(sql, "push/record", () => recordBuild(sql, { b, run }, { text, rec, files, ...j }));
+}
+
+async function recordBuild(sql: Sql, { b, run }: Caller, { text, rec, files, trust, reasons }: {
+  text: string; rec: RecordV2; files: File[]; trust: Trust; reasons: string[];
+}): Promise<Receipt> {
   const have = await storedSizes(sql, files), missing = missingOf(files, have);
   checkSizes(files, have);
   const key = sql`gh_repo = ${b.gh_repo} and run_id = ${run.id} and run_attempt = ${run.run_attempt}`;
   try {
     await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, reasons,
         head_branch, package, version, record, received_at)
-      values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, 'incomplete', ${j.trust}, ${sql.json(j.reasons)},
+      values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, 'incomplete', ${trust}, ${sql.json(reasons)},
         ${b.branch}, ${rec.package}, ${rec.version}, ${text}::text::jsonb, now())
       on conflict (gh_repo, run_id, run_attempt) do update set status = excluded.status, trust = excluded.trust,
         reasons = excluded.reasons, error = null, package = excluded.package, version = excluded.version,
@@ -148,8 +156,10 @@ export async function pushFile(
   contentLength: string | undefined, body: ReadableStream<Uint8Array> | null,
 ): Promise<void> {
   if (id !== idOf(run)) throw err(403, `the token is for build ${idOf(run)}, not ${id}`);
-  const [row] = await sql`select record from build_runs where gh_repo = ${b.gh_repo} and run_id = ${run.id}
-    and run_attempt = ${run.run_attempt} and received_at is not null`;
+  // Nothing reads the body until storeObject() has asked the database and R2 whether the file is there. Once
+  // it is in R2 a loss needs no body: the object is found there, by the retry or by the client's next PUT.
+  const [row] = await retry(sql, "push/file", () => sql`select record from build_runs where gh_repo = ${b.gh_repo}
+    and run_id = ${run.id} and run_attempt = ${run.run_attempt} and received_at is not null`);
   if (!row) throw err(404, `no build ${id}: POST its record to /v1/builds first`);
   const file = recordFiles(row.record as RecordV2).find((f) => f.sha256 === sha256);
   if (!file) throw err(422, `the record of build ${id} names no file ${sha256}`);
@@ -164,7 +174,7 @@ export async function pushFile(
     throw e;
   }
   // The object's own size: it may have been stored before this call, or be one R2 held without a row.
-  checkSizes([file], await storedSizes(sql, [file]));
+  checkSizes([file], await retry(sql, "push/size", () => storedSizes(sql, [file])));
 }
 
 // GET /v1/builds/{id}: a pushed build, or null. A run id is unique across GitHub.

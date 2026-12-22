@@ -5,7 +5,7 @@ import type { Sql } from "postgres";
 import { z } from "zod";
 import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
 import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
-import { connect } from "./db.ts";
+import { connect, retry } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
@@ -28,7 +28,8 @@ admin.post("/migrate", async (c) => c.json({ applied: await migrate(c.get("sql")
 // The repositories share one call's pointer budget, or several calls' when it is given.
 async function write(env: Env, sql: Sql, touched: [string, string][] = [], budget = { pointers: POINTERS_PER_CALL }): Promise<string[]> {
   const written: string[] = [];
-  for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo, budget));
+  for (const [v, repo] of touched)
+    written.push(...await retry(sql, "materialize", () => materialize(env.BUCKET, sql, v, repo, budget), Infinity));
   return written;
 }
 
@@ -197,7 +198,7 @@ admin.post("/binary-checks", async (c) => {
   const { image, image_tag, arch, results } = parsed.data, sql = c.get("sql");
   let touched: [string, string][];
   try {
-    touched = await recordBinaryChecks(sql, image, image_tag, normArch(arch), results);
+    touched = await retry(sql, "binary-checks", () => recordBinaryChecks(sql, image, image_tag, normArch(arch), results));
   } catch (e) {
     if (e instanceof UnknownBinaries) return c.json({ error: e.message }, 400);
     throw e;
@@ -226,6 +227,7 @@ export function errorCode(e: unknown): string {
   const name = (e as { name?: string })?.name, code = (e as { code?: unknown })?.code;
   if (name === "PostgresError" || (typeof code === "string" && /^(CONNECT|CONNECTION_)/.test(code))) return "database";
   const m = e instanceof Error ? e.message : String(e);
+  if (m.startsWith("database unavailable")) return "database"; // as a step reports one item's (db.ts, Unavailable)
   const http = /\bHTTP (\d{3})\b/.exec(m);
   if (http?.[1] === "429" || /rate.?limit/i.test(m)) return "rate_limited";
   if (http) return `http_${http[1]}`;
@@ -238,19 +240,20 @@ type Outcome = { ok: boolean; code: string | null; counts: Record<string, number
 const ok = (counts: Record<string, number> = {}): Outcome => ({ ok: true, code: null, counts });
 
 // One cron step, run, logged and its outcome upserted into cron_state for GET /status. A failed
-// step does not stop the next, and a failure to record the outcome only logs.
+// step does not stop the next, and a failure to record the outcome only logs. Every step is safe to
+// repeat, so one that loses its connection in its first seconds is run again; later, the next tick does it.
 async function step<T>(sql: Sql, name: string, run: () => Promise<T>, judge: (r: T) => Outcome): Promise<void> {
   let out: Outcome;
   try {
-    const r = await run();
+    const r = await retry(sql, `cron/${name}`, run, Infinity);
     console.log(name, JSON.stringify(r));
     out = judge(r);
   } catch (e) {
     console.log(name, "error", e instanceof Error ? e.message : String(e));
     out = { ok: false, code: errorCode(e), counts: {} };
   }
-  await sql`insert into cron_state (step, at, ok, code, counts) values (${name}, now(), ${out.ok}, ${out.code}, ${sql.json(out.counts)})
-    on conflict (step) do update set at = excluded.at, ok = excluded.ok, code = excluded.code, counts = excluded.counts`
+  await retry(sql, "cron_state", () => sql`insert into cron_state (step, at, ok, code, counts) values (${name}, now(), ${out.ok}, ${out.code}, ${sql.json(out.counts)})
+    on conflict (step) do update set at = excluded.at, ok = excluded.ok, code = excluded.code, counts = excluded.counts`)
     .catch((e: Error) => console.error("cron_state", name, e.message));
 }
 
@@ -267,8 +270,8 @@ export async function cron(base: Env, limit = 25): Promise<void> {
   try {
     // First, and only here (see syncAssignments()): what publishes below goes by it.
     await step(sql, "assignments", () => syncAssignments(sql), (changed) => ok({ assigned: ASSIGNMENTS.length, changed: Number(changed) }));
-    const [v] = await sql`select coalesce(max(updated_at) < now() - interval '1 day', true) as stale
-      from bioc_versions`;
+    const [v] = await retry(sql, "cron/stale", () => sql`select coalesce(max(updated_at) < now() - interval '1 day', true) as stale
+      from bioc_versions`).catch((e: Error) => (console.error("stale", e.message), [{ stale: false }]));
     // Neither a failed refresh nor a failed write stops observation; versions.json is written
     // whenever it differs, so one that failed is retried on the next tick.
     if (v.stale) await step(sql, "refresh", () => refresh(sql, { fetch: f }), (r) => {
@@ -312,7 +315,7 @@ export async function cron(base: Env, limit = 25): Promise<void> {
     });
     // /status serves this, so a request never runs the aggregates.
     try {
-      await env.BUCKET.put("status.json", JSON.stringify(await statusSnapshot(sql)),
+      await env.BUCKET.put("status.json", JSON.stringify(await retry(sql, "cron/status", () => statusSnapshot(sql))),
         { httpMetadata: { contentType: "application/json" } });
     } catch (e) {
       console.error("status.json", e instanceof Error ? e.message : String(e));

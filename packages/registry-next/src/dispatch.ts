@@ -4,6 +4,7 @@
 // last, so the cron does not pile runs up; the workflows' concurrency groups keep any that do
 // overlap from running at once.
 import type { Sql } from "postgres";
+import { retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import { CHECK_DISTRO, biocVersion, pendingBinaryChecks } from "./store.ts";
 
@@ -48,9 +49,11 @@ export async function dispatchWorkflow(token: string, workflow: string, inputs: 
 const lastDispatch = async (sql: Sql, workflow: string): Promise<LastDispatch | undefined> =>
   (await sql`select at, revisions from workflow_dispatches where workflow = ${workflow}`)[0] as LastDispatch | undefined;
 
+// Repeated here when its connection is lost: repeating the step would dispatch again.
 const recordDispatch = (sql: Sql, workflow: string, now: number, revisions: Record<string, number> = {}) =>
-  sql`insert into workflow_dispatches (workflow, at, revisions) values (${workflow}, ${new Date(now)}, ${sql.json(revisions)})
-    on conflict (workflow) do update set at = excluded.at, revisions = excluded.revisions`;
+  retry(sql, "dispatch/record", () => sql`insert into workflow_dispatches (workflow, at, revisions)
+    values (${workflow}, ${new Date(now)}, ${sql.json(revisions)})
+    on conflict (workflow) do update set at = excluded.at, revisions = excluded.revisions`);
 
 // The devel version's compiled Linux binaries not yet checked, on both architectures, in the image
 // the checker last used there (every one, before its first check). The workflow checks devel only.

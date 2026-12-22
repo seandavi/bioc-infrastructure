@@ -5,8 +5,9 @@
 // own claim (ADR 0021). The line that holds: a package can misreport itself, never another package, and
 // what is missing or unknown is never read as good (README, "What is trusted").
 import type { Sql } from "postgres";
-import { Unavailable, installedPackage, reading } from "./binaries.ts";
+import { Unavailable as Unreadable, installedPackage, reading } from "./binaries.ts";
 import { OutOfSubrequests, metered } from "./capture.ts";
+import { Unavailable, lost, retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import { normArch, rMinor } from "./dcf.ts";
 import { GATE_BAD, gate, isoOrNull, PKG_EXT, waveGateConfig } from "./gate.ts";
@@ -230,8 +231,13 @@ type Ctx = {
 function context(env: Bucket, sql: Sql, versions: BiocVersion[], f: typeof fetch, producerOf: ProducerOf, full: boolean) {
   const states = new Map<string, Promise<State>>();
   const state = (v: string) => {
-    if (!states.has(v)) states.set(v, Promise.all([currentPublications(sql, v), knownExternal(sql, v)])
-      .then(([current, known]) => ({ current, known })));
+    if (!states.has(v)) {
+      const s = retry(sql, "builds/state", () => Promise.all([currentPublications(sql, v), knownExternal(sql, v)]))
+        .then(([current, known]) => ({ current, known }));
+      states.set(v, s);
+      // One that failed is this build's, not every later one's.
+      s.catch(() => states.delete(v));
+    }
     return states.get(v)!;
   };
   return { ctx: { bucket: env.BUCKET, sql, f, versions, producerOf, full, state } satisfies Ctx, forget: () => states.clear() };
@@ -270,7 +276,7 @@ async function decide(ctx: Ctx, b: BuildRow): Promise<Decision> {
       add("rejected", { rule, ok: true, detail: await read() });
     } catch (e) {
       if (e instanceof OutOfSubrequests) throw e;
-      if (e instanceof Unavailable) {
+      if (e instanceof Unreadable) {
         console.error("builds", idOf(b), file, e.message);
         add("waiting", { rule, ok: false, detail: `${file}: could not be read from the store; tried again` });
       } else if (rule.startsWith(LEFT_OUT)) reasons.push({ rule, ok: false, detail: `left out: ${message(e).slice(0, 300)}` });
@@ -281,10 +287,10 @@ async function decide(ctx: Ctx, b: BuildRow): Promise<Decision> {
   const pkg = rec.package, commit = rec.source.commit, branch = rec.source.branch!;
 
   // Of several builds of one commit the newest eligible one counts, failed or not.
-  const newer = (await sql`select ${COLS(sql)} from build_runs b where b.gh_repo = ${b.gh_repo} and b.package = ${pkg}
+  const newer = (await retry(sql, "builds/newest", () => sql`select ${COLS(sql)} from build_runs b where b.gh_repo = ${b.gh_repo} and b.package = ${pkg}
       and b.status = 'stored' and b.received_at is not null and b.run_id > ${b.run_id}
       and b.record->'source'->>'commit' = ${commit} and b.record->'source'->>'branch' = ${branch}
-    order by b.run_id desc limit 20` as unknown as BuildRow[]).find((x) => claims(x, ctx.versions, ctx.producerOf).reasons.every((r) => r.ok));
+    order by b.run_id desc limit 20`) as unknown as BuildRow[]).find((x) => claims(x, ctx.versions, ctx.producerOf).reasons.every((r) => r.ok));
   add("superseded", { rule: "newest", ok: !newer, detail: newer ? `build ${idOf(newer)} of the same commit is newer` : "the newest build of its commit" });
   if (stop()) return d;
 
@@ -297,7 +303,7 @@ async function decide(ctx: Ctx, b: BuildRow): Promise<Decision> {
   for (const p of current) published[p.package] = p;
   d.current = current.find((p) => p.package === pkg) ?? null;
   // A published package stays where it is: r-universe says which repository that is, a record does not.
-  const previous = d.current?.repo ?? (await newestRepos(sql)).get(pkg);
+  const previous = d.current?.repo ?? (await retry(sql, "builds/repo", () => newestRepos(sql))).get(pkg);
   d.repo = previous ?? "bioc";
   const input: GateInput = {
     package: pkg, version: rec.version, origin: b.builder as Origin, desc: {}, jobs: gateJobs(rec, version.r_minor),
@@ -412,8 +418,9 @@ export async function publishBuilds(
     const id = idOf(b), key = sql`gh_repo = ${b.gh_repo} and run_id = ${b.run_id} and run_attempt = ${b.run_attempt}`;
     const m = metered(env.BUCKET, opts.fetch ?? fetch, BUILD_SUBREQUESTS);
     // `attempts` goes back to 0 only where a look has come to its end.
-    const settle = (outcome: Outcome, reasons: Reason[], ended: boolean) => sql`update build_runs set outcome = ${outcome},
-      decision = ${sql.json(reasons as never)}, decided_at = now(), attempts = case when ${ended} then 0 else attempts end where ${key}`;
+    const ended = sql`0`, going_on = sql`attempts`;
+    const settle = (outcome: Outcome, reasons: Reason[], attempts: typeof ended) => retry(sql, "builds/settle", () => sql`update build_runs
+      set outcome = ${outcome}, decision = ${sql.json(reasons as never)}, decided_at = now(), attempts = ${attempts} where ${key}`);
     out.considered++;
     let reasons: Reason[] = [];
     try {
@@ -436,23 +443,26 @@ export async function publishBuilds(
       // not a rule that could not be decided, a build whose commit is no longer the one, or a binary left out.
       const verdict = reasons.filter((r) => !r.rule.startsWith(LEFT_OUT)), failed = verdict.find((r) => !r.ok)?.rule;
       if (reasons.some((r) => r.rule === "version-gate" && r.ok) && (["publish", "rejected"].includes(d.outcome) || failed === "deps"))
-        await recordDecisions(sql, [{ bioc_version: d.bioc_version!, repo: d.repo!, package: pkg!, version: version!,
-          origin: b.builder as Origin, propagate: d.outcome === "publish", archs: d.archs, reasons: verdict }]);
+        await retry(sql, "builds/decision", () => recordDecisions(sql, [{ bioc_version: d.bioc_version!, repo: d.repo!, package: pkg!, version: version!,
+          origin: b.builder as Origin, propagate: d.outcome === "publish", archs: d.archs, reasons: verdict }]));
       if (d.outcome !== "publish") {
-        await settle(d.outcome, reasons, true);
+        await settle(d.outcome, reasons, ended);
         out[d.outcome]++;
         continue;
       }
       // The reasons first: from its commit on, the publication is what says how the build ended.
-      await settle("waiting", reasons, false);
-      await publish(sql, { bioc_version: d.bioc_version!, repo: d.repo!, src_sha256: tarball!.sha256, origin: b.builder as Origin,
-        build_id: id, bioccheck: d.bioccheck, archs: d.archs, binaries: d.binaries, source });
+      await settle("waiting", reasons, going_on);
+      // Published already, by a commit whose answer was lost, changes nothing.
+      await retry(sql, "builds/publish", () => publish(sql, { bioc_version: d.bioc_version!, repo: d.repo!, src_sha256: tarball!.sha256, origin: b.builder as Origin,
+        build_id: id, bioccheck: d.bioccheck, archs: d.archs, binaries: d.binaries, source }));
       forget();
       out.published.push({ id, bioc_version: d.bioc_version!, repo: d.repo!, package: pkg!, version: version! });
-      await sql`update build_runs set attempts = 0 where ${key}`;
+      await retry(sql, "builds/done", () => sql`update build_runs set attempts = 0 where ${key}`);
     } catch (e) {
       fail(id, e);
-      await settle("waiting", [...reasons, { rule: "registry", ok: false, detail: "an error in the registry; tried again" }], false)
+      // A lost connection says nothing about the build, so it is not one of the ATTEMPTS.
+      const attempts = e instanceof Unavailable || lost(e) ? sql`greatest(attempts - 1, 0)` : going_on;
+      await settle("waiting", [...reasons, { rule: "registry", ok: false, detail: "an error in the registry; tried again" }], attempts)
         .catch((x) => console.error("builds", id, message(x)));
     } finally {
       spent += m.used();
@@ -466,9 +476,9 @@ export async function publishBuilds(
   for (const u of unwritten) {
     try {
       out.written.push(...await (opts.write ?? (async () => []))([[u.bioc_version, u.repo]]));
-      await sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
+      await retry(sql, "builds/written", () => sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
         where p.build_id = ${BUILD_ID(sql)} and p.id in (select jsonb_array_elements(${sql.json(u.ids)})::bigint)
-          and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)`;
+          and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)`);
     } catch (e) {
       fail(`${u.bioc_version}/${u.repo}`, e);
     }
@@ -494,10 +504,11 @@ function slotsOf(rec: RecordV2, binaries: BinaryIn[], current: CurrentPub | null
     const [os, r_minor, arch, distro] = s.split("|");
     return slotDirs({ os, r_minor, arch, distro }).length > 0;
   };
-  const served = binaries.map(slot).filter(inRepo), lost = (current?.slots ?? []).filter((s) => inRepo(s) && !served.includes(s));
+  // Sorted: the database gives a publication's slots in no order.
+  const served = binaries.map(slot).filter(inRepo), gone = (current?.slots ?? []).filter((s) => inRepo(s) && !served.includes(s)).sort();
   const there = (list: string[]) => list.filter((s) =>
     s.startsWith(`${ON_BIOCONDUCTOR_ORG.os}|`) && ON_BIOCONDUCTOR_ORG.bioc_versions.includes(bioc_version ?? ""));
-  return { claimed, served, lost, bioconductor_org: { served: there(served), lost: there(lost) } };
+  return { claimed, served, lost: gone, bioconductor_org: { served: there(served), lost: there(gone) } };
 }
 
 // What publishBuilds() would decide, were each package assigned to the builder that built it, with

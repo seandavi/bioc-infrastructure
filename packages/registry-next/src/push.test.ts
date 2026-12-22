@@ -12,6 +12,7 @@ import { AUDIENCE, jwksCache, verifyToken } from "./oidc.ts";
 import { pushBuild } from "./push.ts";
 import { BUILDERS } from "./record.ts";
 import { testDb } from "./testdb.ts";
+import { cutProxy, lossLog } from "./testproxy.ts";
 import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
@@ -464,4 +465,72 @@ test("rows the removed pull left: a push replaces one that failed or was refused
   assert.equal((await post(record(31, { ...failed, status: "failed:build" }), sign(claims(31)))).status, 409);
   assert.equal((await post(record(31, failed), sign(claims(31)))).body.status, "stored");
   assert.ok((await call("GET", "/v1/builds/31-1")).body.received_at);
+});
+
+// ---------- lost connections (#372) ----------
+
+test("a connection lost at any statement of a push costs the builder nothing: each call answers 200, once done", async () => {
+  const proxy = await cutProxy(db.url), log = lossLog();
+  const through = async (method: string, path: string, token: string | undefined, body?: string | Uint8Array, headers: Record<string, string> = {}) => {
+    const res = await app.request(`${HOST}${path}`, { method, body, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } },
+      { HYPERDRIVE: { connectionString: proxy.url }, BUCKET: store.bucket });
+    return { status: res.status, body: await res.json() as Record<string, any> };
+  };
+  const POST = [/select sha256, size_bytes/, /insert into build_runs/, /select status, trust/, /begin/, /update build_runs/, /insert into build_files/, /commit\0/];
+  const PUT = [/select record from build_runs/, /select 1 from cas_objects/, /insert into cas_objects/, /select sha256, size_bytes/];
+  const GET = [/select status, builder/, /from bioc_versions/];
+  let run = 1000;
+  try {
+    for (const how of ["close", "reset"] as const) for (const when of ["before", "described", "after"] as const) {
+      proxy.how = how;
+      const cut = async (at: RegExp, f: () => ReturnType<typeof through>) => {
+        proxy.cuts = [{ at, when }];
+        proxy.made = 0;
+        const r = await f();
+        assert.equal(r.status, 200, `${how} ${when} ${at}: ${r.body.error}`);
+        assert.equal(proxy.made, 1, `${how} ${when} ${at}`);
+        return r.body;
+      };
+      for (const at of PUT) {
+        await fresh();
+        const id = ++run, t = sign(claims(id));
+        await post(record(id), t);
+        await cut(at, () => through("PUT", `/v1/builds/${id}-1/files/${sha(bin)}`, t, bin, { "content-length": String(bin.length) }));
+        assert.deepEqual(Buffer.from(store.objects.get(`cas/${sha(bin)}`)!.bytes), bin);
+        assert.equal((await sql`select 1 from cas_objects`).length, 1);
+      }
+      for (const at of POST) {
+        await fresh();
+        const id = ++run, t = sign(claims(id)), rec = record(id, { binaries: [] });
+        await post(rec, t);
+        await put(`${id}-1`, src, t);
+        assert.equal((await cut(at, () => through("POST", "/v1/builds", t, JSON.stringify(rec)))).status, "stored");
+        assert.equal((await sql`select 1 from build_files where run_id = ${id}`).length, 1);
+      }
+      for (const at of GET) await cut(at, () => through("GET", `/v1/builds/${run}-1`, undefined));
+    }
+    assert.ok(log.lines.length > 0 && log.lines.every((l) => l.event === "db_lost" && !l.gave_up));
+
+    // Lost every time: 503 and Retry-After, never 500, and the body is still the client's to send.
+    await fresh();
+    const id = ++run, t = sign(claims(id)), url = `/v1/builds/${id}-1/files/${sha(bin)}`;
+    await post(record(id), t);
+    for (const [at, used] of [[PUT[0], false], [PUT[1], false], [PUT[2], true]] as const) {
+      proxy.always = { at, when: "before" };
+      const req = new Request(HOST + url, { method: "PUT", body: new Blob([bin]).stream(), duplex: "half",
+        headers: { authorization: `Bearer ${t}`, "content-length": String(bin.length) } } as RequestInit);
+      const res = await app.request(req, undefined, { HYPERDRIVE: { connectionString: proxy.url }, BUCKET: store.bucket });
+      assert.deepEqual([res.status, res.headers.get("retry-after"), await res.json(), req.bodyUsed],
+        [503, "5", { error: "the database cannot be reached now; try again" }, used], String(at));
+    }
+    proxy.always = undefined;
+    // The bytes are in R2 without their row: sent again, they are not read again.
+    const again = new Request(HOST + url, { method: "PUT", body: new Blob([bin]).stream(), duplex: "half",
+      headers: { authorization: `Bearer ${t}`, "content-length": String(bin.length) } } as RequestInit);
+    assert.equal((await app.request(again, undefined, { HYPERDRIVE: { connectionString: proxy.url }, BUCKET: store.bucket })).status, 200);
+    assert.equal(again.bodyUsed, false);
+  } finally {
+    log.restore();
+    await proxy.close();
+  }
 });

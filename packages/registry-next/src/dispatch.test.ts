@@ -8,6 +8,7 @@ import {
 } from "./dispatch.ts";
 import { publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
 import { testDb } from "./testdb.ts";
+import { cutProxy, lossLog } from "./testproxy.ts";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 const ago = (ms: number) => new Date(NOW - ms);
@@ -112,4 +113,20 @@ test("dispatchChecksPublish: when a live version's revision moved; a refused dis
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP)).status, "dispatched", "3.25 moved, retried");
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP + SAFETY_NET)).status, "dispatched", "the safety net");
   assert.deepEqual(gh.sent.map((s) => s.workflow), [CHECKS_PUBLISH, CHECKS_PUBLISH, CHECKS_PUBLISH]);
+});
+
+test("a dispatch whose record's connection is lost is recorded, not sent again", async () => {
+  const proxy = await cutProxy(db.url), log = lossLog(), gh = github();
+  const lossy = connect({ HYPERDRIVE: { connectionString: proxy.url } });
+  try {
+    await sql`truncate workflow_dispatches`;
+    proxy.cuts = [{ at: /insert into workflow_dispatches/, when: "before" }, { at: /insert into workflow_dispatches/, when: "after" }];
+    assert.equal((await dispatchChecksPublish(env, lossy, gh.f, NOW)).status, "dispatched");
+    assert.equal((await dispatchChecksPublish(env, lossy, gh.f, NOW)).status, "not_due");
+    assert.deepEqual([gh.sent.length, log.lines.map((l) => l.step)], [1, ["dispatch/record", "dispatch/record"]]);
+  } finally {
+    log.restore();
+    await lossy.end();
+    await proxy.close();
+  }
 });

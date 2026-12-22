@@ -1,5 +1,6 @@
 // Bytes into the store, and the facts a source tarball holds out of it.
 import type { Sql } from "postgres";
+import { retry } from "./db.ts";
 import { normArch, rMinor } from "./dcf.ts";
 import type { Artifact } from "./gate.ts";
 import { putCasObject, putPackageVersion } from "./store.ts";
@@ -46,7 +47,8 @@ export async function storeObject(
   deadline: (size: number) => number = copyDeadline,
 ): Promise<boolean> {
   if (!SHA256.test(sha256)) throw new Error(`not a sha256: ${sha256}`);
-  if ((await sql`select 1 from cas_objects where sha256 = ${sha256}`).length) return true;
+  // open() is called after this answered, so a body to store is untouched when the database cannot be reached.
+  if ((await retry(sql, "store/have", () => sql`select 1 from cas_objects where sha256 = ${sha256}`)).length) return true;
   const key = `cas/${sha256}`;
   // An object without its row is a put whose row insert never ran: record it as it is, but only
   // when R2 verified it against this key. Anything else is written again, verified this time.
@@ -59,7 +61,8 @@ export async function storeObject(
     if (!obj) throw new Error(`put ${key} returned nothing`);
   }
   const md5 = obj.checksums.md5;
-  await putCasObject(sql, { sha256, md5: md5 ? hex(md5) : null, size_bytes: obj.size, source_url });
+  const row = { sha256, md5: md5 ? hex(md5) : null, size_bytes: obj.size, source_url };
+  await retry(sql, "store/row", () => putCasObject(sql, row));
   return true;
 }
 
@@ -117,12 +120,12 @@ export async function readSource(
 export async function ingestSource(
   bucket: R2Bucket, sql: Sql, sha256: string, extra: SourceExtra, expect: { package: string; version: string },
 ): Promise<{ package: string; version: string }> {
-  const [done] = await sql`select package, version from package_versions where src_sha256 = ${sha256}`;
+  const [done] = await retry(sql, "source/have", () => sql`select package, version from package_versions where src_sha256 = ${sha256}`);
   if (done && (done.package !== expect.package || done.version !== expect.version))
     throw new Error(`source tarball is ${done.package} ${done.version}, not ${expect.package} ${expect.version}`);
   if (done) return { package: done.package, version: done.version };
   const row = await readSource(bucket, sha256, extra, expect);
-  await putPackageVersion(sql, row);
+  await retry(sql, "source/row", () => putPackageVersion(sql, row));
   return { package: row.package, version: row.version };
 }
 
