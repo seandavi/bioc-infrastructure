@@ -502,8 +502,8 @@ class Check:
             raise RuntimeError(f"install ended with {code}{quoted(out)}")
 
     def load(self, b, needs):
-        """One binary's result, or an exception when there is no verdict. "Not ok" takes two loads that ended by
-        themselves; the second follows at once, so that the end of the run cannot come between."""
+        """One binary's result, or an exception when there is no verdict. "Not ok" takes two loads that failed or that
+        R was still at when its time was up; the second follows at once, so that the end of the run cannot come between."""
         for p in needs:
             if p in self.failed:
                 raise Unmet(f"{p}, which did not install")
@@ -517,14 +517,16 @@ class Check:
                     if first is not None:
                         print(f"{b['package']} {b['version']}: loaded the second time; the first ended with{quoted(first)}", flush=True)
                     return {"sha256": b["sha256"], "ok": True, "detail": ""}
-                if code in (LATE, "timeout"):
-                    raise RuntimeError(f"no verdict: timeout, {CHECK_SECONDS} s to install and as long to load{quoted(out)}")
+                if code == "timeout":  # the container's, not R's: LOAD_SH should have ended by itself
+                    raise RuntimeError(f"no verdict: timeout, the container did not end{quoted(out)}")
                 if code == KILLED:
                     raise RuntimeError(f"no verdict: killed, over {MEMORY_GB} GB of memory or after its time{quoted(out)}")
-                if code != FAILED:
+                if code not in (FAILED, LATE):
                     raise RuntimeError(f"no verdict: {code}{quoted(out)}")
                 if AMBIGUOUS.search(out):
                     raise RuntimeError(f"no verdict: a download failed, or there was no space{quoted(out)}")
+                if code == LATE:
+                    out += f"\nstopped after {CHECK_SECONDS} s".encode()
                 if first is not None:
                     return {"sha256": b["sha256"], "ok": False, "detail": text(out)}
                 first = out

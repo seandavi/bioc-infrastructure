@@ -150,14 +150,14 @@ class Runs(unittest.TestCase):
         self.assertIn("a download failed", run.failed["offline 1.0"])
         self.assertIn("once 1.0: loaded the second time; the first ended with\n    | no luck", log)
 
-    def test_a_timeout_is_no_verdict(self):
+    def test_a_timeout_counts_only_when_r_itself_was_late_twice(self):
         no = (check.FAILED, b"broken")
-        got, run, docker, log = self.run_check(dict.fromkeys(["hangs", "stuck", "later"], ""), script={
-            "hangs": [(check.LATE, b"Connection refused, retrying")] * 2, "stuck": [("timeout", b"")] * 2, "later": [no, (check.LATE, b"")]})
-        self.assertEqual(got, {})
-        for name in "hangs", "stuck", "later":
-            self.assertIn("no verdict: timeout", run.failed[f"{name} 1.0"])
-            self.assertIn(f"{name} 1.0: SKIP RuntimeError: no verdict: timeout", log)
+        got, run, docker, log = self.run_check(dict.fromkeys(["offline", "stuck", "hangs", "later", "slow"], ""), script={
+            "offline": [(check.LATE, b"Connection refused, retrying")] * 2, "stuck": [("timeout", b"")] * 2,
+            "hangs": [(check.LATE, b"")] * 2, "later": [no, (check.LATE, b"")], "slow": [(check.LATE, b"")]})
+        self.assertEqual(got, {"hangs": False, "later": False, "slow": True})
+        self.assertIn("a download failed", run.failed["offline 1.0"])
+        self.assertIn("no verdict: timeout", run.failed["stuck 1.0"])
 
     def test_the_second_load_follows_the_first_even_when_time_is_up(self):
         def last_moment(run):
@@ -178,7 +178,7 @@ class Runs(unittest.TestCase):
         names = [f"p{i}" for i in range(20)]
         got, run, docker, _ = self.run_check(dict.fromkeys(names, "d"), [row("d")], jobs=3,
                                              script={n: [ends[i % 5]] for i, n in enumerate(names)})
-        self.assertEqual(len(got), 4)  # and run_check looks at the files
+        self.assertEqual(len(got), 8)  # late once, then loaded, counts too; and run_check looks at the files
         self.assertGreater(docker.files, 1)
 
     def test_machinery_gives_no_verdict(self):
@@ -568,11 +568,10 @@ sys.exit(10)
 
         with mock.patch.dict(os.environ, {"SOME_SECRET": "s"}), mock.patch.object(check, "CHECK_SECONDS", 60):
             got, run = self.run_check()
-        self.assertEqual(set(run.failed), {"hogs 1.0", "hangs 1.0", "clings 1.0"})
-        self.assertIn("no verdict: timeout", run.failed["hangs 1.0"])
+        self.assertEqual(set(run.failed), {"hogs 1.0"})
         self.assertIn("no verdict: killed", run.failed["hogs 1.0"])
         self.assertEqual({p: r["ok"] for p, r in got.items()}, {
-            "usesevildep": True, "needsother": True, "hostile": False, "floods": False, "slow": True, "lies": True,
+            "usesevildep": True, "needsother": True, "hostile": False, "floods": False, "hangs": False, "clings": False, "slow": True, "lies": True,
             **{f"good{i}": True for i in range(4)}, **{f"broken{i}": False for i in range(4)}})
         for i in range(4):
             self.assertIn("broken on purpose", got[f"broken{i}"]["detail"])

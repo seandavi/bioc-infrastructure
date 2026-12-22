@@ -870,18 +870,20 @@ from that image by digest:
 4. **What did not load, once more**, 20 seconds later and in a new container. It is recorded as failed only
    when it fails both times. The log says when the second one passed.
 
-**A failure of the machinery is no verdict, and neither is a timeout.** Only two results are: that it loaded,
+**A failure of the machinery is no verdict.** Only two results are: that it loaded,
 and that it did not, as the check's own script says with its exit code. For anything else the binary is not
 recorded, the log says why, and a later run tries it again:
 
-- it was still installing after ten minutes, or still loading after ten more, counted from when the container runs;
 - a download, a dependency's installation or Docker failed, or the package's `DESCRIPTION` could not be read;
 - the container did not start, or the kernel killed something in it, as it does over 3 GB of memory;
 - it does not load, and its output (the last MB) says that a connection failed, a server had an error or there
   was no space (`AMBIGUOUS` in the script; a 404 is a failure). That is told from the text alone: a package that
   hides the reason is recorded as failed.
 
-A binary that hangs, that needs over 3 GB to load, or whose server is gone for good, is thus tried in every run. The
+R has ten minutes to install the binary and ten more to load it, counted from when the container runs. Late twice is
+recorded as failed, so that a package that hangs on a new image does not stay listed on an old result.
+
+A binary that needs over 3 GB to load, or whose server is gone for good, is thus tried in every run. The
 registry's list does not rotate: outside a change of image a handful are pending, and each one skipped is in the log.
 
 **The run stays within the machine.** What stops for a limit stays pending, with that reason in the log:
