@@ -175,8 +175,8 @@ def _registry_next(d: dict) -> str:
 
 
 def _expected(d: dict) -> str:
-    cols = ["role", "version", "manifest", "published", "blocked", "failed", "unexplained", "missed", "unbuilt"]
-    return _table(cols, [[v[c] for c in cols] for v in d["versions"]])
+    cols = ["universe", "version", "manifest", "published", "blocked", "failed", "unexplained", "missed", "unbuilt"]
+    return _table(cols, [[v[c] for c in cols] for v in d["universes"]])
 
 
 SECTIONS = {

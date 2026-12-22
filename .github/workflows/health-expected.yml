@@ -1,7 +1,7 @@
 name: health / expected
 # Daily: is what should be published in registry-next? (packages/health, source `expected`, #379)
 # The badge on this workflow is the status light: red means a fail, such as builds the registry
-# never noticed, or r-universe no longer building. The report is in the run's summary.
+# never noticed, its cron stopped, or r-universe no longer building. The report is in the run's summary.
 on:
   schedule:
     - cron: "37 13 * * *"
@@ -21,6 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: ./collect.py --only expected --out "$RUNNER_TEMP/health"
+      - run: ./collect.py --only registry_next,expected --out "$RUNNER_TEMP/health"
       - if: always()
         run: cat "$RUNNER_TEMP/health/report.md" >> "$GITHUB_STEP_SUMMARY"

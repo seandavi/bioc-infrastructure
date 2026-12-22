@@ -40,6 +40,7 @@ url = "https://bioc-registry-next.seandavi.workers.dev/status"
 # What should be published against what registry-next has (#379).
 [expected]
 packages_url = "https://bioc-registry-next.seandavi.workers.dev/packages"
+jobs_url = "https://registry.bioconductor.org/api/v1/jobs"
 manifest_url = "https://git.bioconductor.org/admin/manifest"
 release_feed = "https://bioconductor.org/developers/rss-feeds/gitlog.release.xml"
 devel_feed = "https://bioconductor.org/developers/rss-feeds/gitlog.xml"
