@@ -867,21 +867,21 @@ from that image by digest:
 3. **The check.** A new container installs the binary into an empty library and runs `library()` in a new R
    process. Its exit code is the verdict, with the last 2,000 characters of its output for a failure. It can
    reach the internet, since a package may download a file each time it is loaded (waddR does).
-4. **What did not load, once more**, at the end of the run. It is recorded as failed only when it fails both
-   times. The log says when the second one passed.
+4. **What did not load, once more**, 20 seconds later and in a new container. It is recorded as failed only
+   when it fails both times. The log says when the second one passed.
 
-**A failure of the machinery is no verdict.** Only two results are: that it loaded, and that it did not, as the
-check's own script says with its exit code or by still running after ten minutes, counted from when the
-container runs. For anything else the binary is not recorded, the log says why, and a later run tries it
-again:
+**A failure of the machinery is no verdict, and neither is a timeout.** Only two results are: that it loaded,
+and that it did not, as the check's own script says with its exit code. For anything else the binary is not
+recorded, the log says why, and a later run tries it again:
 
+- it was still installing after ten minutes, or still loading after ten more, counted from when the container runs;
 - a download, a dependency's installation or Docker failed, or the package's `DESCRIPTION` could not be read;
 - the container did not start, or the kernel killed something in it, as it does over 3 GB of memory;
-- it does not load, and the end of its output says that a connection failed, a server had an error or there
+- it does not load, and its output (the last MB) says that a connection failed, a server had an error or there
   was no space (`AMBIGUOUS` in the script; a 404 is a failure). That is told from the text alone: a package that
   hides the reason is recorded as failed.
 
-A binary that needs over 3 GB to load, or whose server is gone for good, is thus tried in every run. The
+A binary that hangs, that needs over 3 GB to load, or whose server is gone for good, is thus tried in every run. The
 registry's list does not rotate: outside a change of image a handful are pending, and each one skipped is in the log.
 
 **The run stays within the machine.** What stops for a limit stays pending, with that reason in the log:
@@ -891,9 +891,11 @@ registry's list does not rotate: outside a change of image a handful are pending
 | Containers at once | One per CPU, as long as their memory limits fit in the machine's memory less 1.5 GB |
 | A dependency's installation | 1 hour |
 | Downloads by the script | 3 GB and 15 min for a file; 30 GB and 2 h, added up over all files, for a run |
+| Downloaded files on disk | One per container at once: each is fetched when its turn comes and deleted after |
 | Free disk | With under 5 GB, nothing new starts |
-| New work | None after four hours |
+| New work | None after four hours. The second load of what has just failed is not new |
 | Docker | 2 min for a container to start, 1 min for any other command |
+| The image's download | 15 min |
 
 When Docker does not confirm that a container is gone, the run takes no new work, reports what it has and
 fails. Packages in a dependency cycle, and those that need them, are left out; the others are checked.
@@ -912,7 +914,9 @@ container is alone in a Docker network, where private, shared and link-local add
 machine itself are unreachable: other containers, the machine's own services, and the cloud's metadata. A
 second container in that network, which runs nothing of a package's, sets those routes; the package's has no
 privilege to change them. There is no IPv6. The one exception is the resolver, 1.1.1.1 unless `DNS` names
-another. So:
+another. IPv4 broadcasts are not stopped either: they reach the machine's end of that one container's network, and so
+any service there that listens for them. No other container is in that network, and nothing on a GitHub runner
+listens for broadcasts that matters here, so the check adds no firewall rules. So:
 
 - **A package can misreport its own result.** Its code runs in the process that is asked whether it loads.
   `ok` means that it says it loads, not that it is safe.
@@ -929,7 +933,12 @@ another. So:
 That other job, `report`, runs no package code and holds the repository secret `REGISTRY_NEXT_MAINT_KEY`. It
 asks `GET /api/v1/binary-checks/pending` itself, with the same architecture, image and limit, keeps only
 well-formed results for binaries that list still names, and sends them to `POST /admin/binary-checks` in
-batches of 25 (`scripts/binary-check-report.py`). A binary that newly enters the first `limit` pending
+batches of 25 (`scripts/binary-check-report.py`). Both jobs try a request again for about five minutes when the
+connection fails or the registry answers with a 5xx, with the same body; a batch that still fails does not stop
+the next ones, and fails the job. Recording and rewriting the repository's files are two steps: when the first
+worked and the second did not, the binary is no longer pending, so no later check repeats it. The retry does, and
+so does anything that rewrites that repository later, since the files are always written whole from the
+database: a publication in it, the results of another check, or by hand `POST /admin/materialize`. A binary that newly enters the first `limit` pending
 between the two jobs has its result dropped and is checked again next run. The workflow skips both jobs
 while the secret is not set.
 

@@ -12,6 +12,7 @@ import hashlib
 import http.server
 import importlib.util
 import io
+import json
 import os
 import pathlib
 import re
@@ -24,9 +25,17 @@ import time
 import unittest
 from unittest import mock
 
-spec = importlib.util.spec_from_file_location("check", pathlib.Path(__file__).with_name("binary-check.py"))
-check = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(check)
+import registry_request
+
+
+def script(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), pathlib.Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check, report = script("binary-check"), script("binary-check-report")
 
 IMAGE = os.environ.get("BINARY_CHECK_IMAGE")
 
@@ -70,6 +79,8 @@ class Requirements(unittest.TestCase):
 
     def test_tells_a_failed_download_or_a_full_disk_from_a_failure(self):
         for said in ["Could not resolve host: github.com", "Couldn't connect to server", "Timeout was reached [x.org]",
+                     "Timeout of 60 seconds was reached", "Failure when receiving data from the peer", "SSL connect error",
+                     "Network is unreachable", "transfer closed with 10 bytes remaining to read", "API rate limit exceeded",
                      "cannot open URL 'https://x.org/f': HTTP status was '503 Service Unavailable'", "HTTP 502 Bad Gateway.",
                      "tar: x: Cannot write: No space left on device"]:
             self.assertTrue(check.AMBIGUOUS.search(said.encode()), said)
@@ -84,7 +95,7 @@ class Fake:
 
     def __init__(self, work, script=()):
         self.work, self.script, self.stuck = pathlib.Path(work), dict(script), None
-        self.ran, self.memory, self.most, self.lock = [], 0, 0, threading.Lock()
+        self.ran, self.memory, self.most, self.files, self.lock = [], 0, 0, 0, threading.Lock()
 
     def run(self, command, mounts=(), env=None, memory=check.MEMORY_GB, **_):
         name = command[3].removeprefix("/store/")
@@ -94,6 +105,7 @@ class Fake:
             self.ran.append((name, memory))
             self.memory += memory
             self.most = max(self.most, self.memory)
+            self.files = max(self.files, len(list((self.work / "in").iterdir())))
         time.sleep(0.02)
         with self.lock:
             self.memory -= memory
@@ -117,26 +129,57 @@ class Runs(unittest.TestCase):
                 {**r, "Repository": f"file://{tmp}", "File": "file"} for r in available]})
             run = check.Check(docker, index, [{"package": b, "version": "1.0", "sha256": b, "url": url} for b in binaries],
                               got.append, jobs, memory, time.monotonic() + deadline)
-            fetch = run.fetch
-            run.fetch = lambda key, url, **how: fetch(key, url, **{**how, **({"sha256": sha} if "sha256" in how else {})})
+            given = run.input
+            run.input = lambda key, url, **how: given(key, url, **{**how, **({"sha256": sha} if "sha256" in how else {})})
             prepare(run)
-            with contextlib.redirect_stdout(log):
+            with contextlib.redirect_stdout(log), mock.patch.object(check, "AGAIN_SECONDS", 0.01):
                 run.run()
             self.assertEqual(run.free, run.memory, "memory is given back")
+            self.assertEqual(list(run.inputs.iterdir()), [], "no downloaded file is left")
+            self.assertLessEqual(docker.files, jobs)
         self.assertEqual(len(got), len({r["sha256"] for r in got}))
         return {r["sha256"]: r["ok"] for r in got}, run, docker, log.getvalue()
 
     def test_not_ok_takes_two_failed_loads(self):
         no = (check.FAILED, b"broken")
-        got, run, docker, log = self.run_check(dict.fromkeys(["good", "bad", "once", "hangs", "unsure"], ""), script={
-            "bad": [no, no], "once": [(check.FAILED, b"no luck")], "hangs": [("timeout", b"")] * 2,
-            "unsure": [no, ("not started", b"")]})
-        self.assertEqual(got, {"good": True, "bad": False, "once": True, "hangs": False})
+        got, run, docker, log = self.run_check(dict.fromkeys(["good", "bad", "once", "unsure", "offline"], ""), script={
+            "bad": [no, no], "once": [(check.FAILED, b"no luck")], "unsure": [no, ("not started", b"")],
+            "offline": [no, (check.FAILED, b"Connection refused")]})
+        self.assertEqual(got, {"good": True, "bad": False, "once": True})
         self.assertIn("no verdict: not started", run.failed["unsure 1.0"])
-        self.assertIn("once 1.0: ok the second time; the first ended with\n    | no luck", log)
-        loads = [n for n, _ in docker.ran if not n.startswith("read ")]
-        self.assertEqual(set(loads[:5]), {"good", "bad", "once", "hangs", "unsure"}, "the second time is at the end")
-        self.assertEqual(sorted(loads[5:]), ["bad", "hangs", "once", "unsure"])
+        self.assertIn("a download failed", run.failed["offline 1.0"])
+        self.assertIn("once 1.0: loaded the second time; the first ended with\n    | no luck", log)
+
+    def test_a_timeout_is_no_verdict(self):
+        no = (check.FAILED, b"broken")
+        got, run, docker, log = self.run_check(dict.fromkeys(["hangs", "stuck", "later"], ""), script={
+            "hangs": [(check.LATE, b"Connection refused, retrying")] * 2, "stuck": [("timeout", b"")] * 2, "later": [no, (check.LATE, b"")]})
+        self.assertEqual(got, {})
+        for name in "hangs", "stuck", "later":
+            self.assertIn("no verdict: timeout", run.failed[f"{name} 1.0"])
+            self.assertIn(f"{name} 1.0: SKIP RuntimeError: no verdict: timeout", log)
+
+    def test_the_second_load_follows_the_first_even_when_time_is_up(self):
+        def last_moment(run):
+            once = run.docker.run
+
+            def then_time_is_up(command, *args, **how):
+                if command[2] == check.LOAD_SH:
+                    run.deadline = 0
+                return once(command, *args, **how)
+            run.docker.run = then_time_is_up
+        got, run, docker, _ = self.run_check({"bad": "", "next": ""}, jobs=1, script={"bad": [(check.FAILED, b"broken")] * 2}, prepare=last_moment)
+        self.assertEqual(got, {"bad": False})
+        self.assertEqual([n for n, _ in docker.ran], ["read bad", "read next", "bad", "bad"])
+        self.assertIn("time budget spent", run.failed["next 1.0"])
+
+    def test_files_on_disk_are_bounded_and_deleted_whatever_happens(self):
+        ends = [(check.DONE, b""), (check.LATE, b""), (check.KILLED, b""), (125, b""), (check.FAILED, b"timed out")]
+        names = [f"p{i}" for i in range(20)]
+        got, run, docker, _ = self.run_check(dict.fromkeys(names, "d"), [row("d")], jobs=3,
+                                             script={n: [ends[i % 5]] for i, n in enumerate(names)})
+        self.assertEqual(len(got), 4)  # and run_check looks at the files
+        self.assertGreater(docker.files, 1)
 
     def test_machinery_gives_no_verdict(self):
         ends = {"killed": (check.KILLED, b""), "docker": (125, b""), "shell": (137, b""), "unstarted": ("not started", b""),
@@ -197,29 +240,40 @@ class Limits(unittest.TestCase):
         for k, v in limits.items():
             self.enterContext(mock.patch.object(check, k, v))
 
-    def test_downloads_end(self):
-        class Endless(http.server.BaseHTTPRequestHandler):
-            log_message = lambda *_: None
-
-            def do_GET(self):
-                self.send_response(200)
-                self.end_headers()
-                with contextlib.suppress(OSError):
-                    while True:
-                        self.wfile.write(b"x" * (100 if self.path == "/slow" else 1 << 16))
-                        time.sleep(0.05 if self.path == "/slow" else 0)
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Endless)
+    def serve(self, get, post=None):
+        """The address of a server that answers with get(handler)."""
+        handler = type("Handler", (http.server.BaseHTTPRequestHandler,),
+                       {"log_message": lambda *_: None, "do_GET": get, "do_POST": post or get})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        url, to = f"http://127.0.0.1:{server.server_port}", self.tmp / "f"
+        return f"http://127.0.0.1:{server.server_port}"
+
+    def test_downloads_end(self):
+        def endless(h):
+            with contextlib.suppress(OSError):
+                if h.path == "/silent":
+                    time.sleep(8)
+                if h.path == "/headers":  # drips them
+                    h.wfile.write(b"HTTP/1.1 200 OK\r\n")
+                    for i in range(80):
+                        h.wfile.write(b"x-%d: y\r\n" % i)
+                        time.sleep(0.1)
+                h.send_response(200)
+                h.end_headers()
+                for _ in range(160 if h.path == "/slow" else 1 << 20):
+                    h.wfile.write(b"x" * (100 if h.path == "/slow" else 1 << 16))
+                    time.sleep(0.05 if h.path == "/slow" else 0)
+        url, to = self.serve(endless), self.tmp / "f"
         mb = 1 / 1024
         self.set(FILE_GB=mb, FILE_SECONDS=1, RUN_GB=2.5 * mb, RUN_SECONDS=60)
         files = check.Downloads()
-        start = time.monotonic()
-        with self.assertRaisesRegex(OSError, "limit for a file"):
-            files.get(f"{url}/slow", to)
-        self.assertLess(time.monotonic() - start, 5)
+        for path in "slow", "headers", "silent":
+            start = time.monotonic()
+            with self.assertRaisesRegex(OSError, "timed out"):
+                files.get(f"{url}/{path}", to)
+            self.assertLess(time.monotonic() - start, 4, path)
         with self.assertRaisesRegex(OSError, "limit for a file"):
             files.get(f"{url}/fast", to)
         said = ""
@@ -233,6 +287,71 @@ class Limits(unittest.TestCase):
         self.set(RUN_SECONDS=1)
         with self.assertRaisesRegex(check.NotStarted, "limit for a run"):
             files.get(f"{url}/fast", to)
+
+    def test_a_download_is_whole_or_an_error(self):
+        def answer(h):
+            h.send_response(404 if h.path == "/gone" else 200)
+            h.send_header("content-length", "10")
+            h.end_headers()
+            h.wfile.write(b"x" * (5 if h.path == "/torn" else 10))
+        url, to, files = self.serve(answer), self.tmp / "f", check.Downloads()
+        files.get(f"{url}/f[1].tar.gz", to, sha256=hashlib.sha256(b"x" * 10).hexdigest())
+        self.assertEqual(to.read_bytes(), b"x" * 10)
+        for path, how, why in [("gone", {}, "404"), ("torn", {}, "remaining"), ("f", {"sha256": "0" * 64}, "sha256 mismatch")]:
+            with self.assertRaisesRegex(OSError, why):
+                files.get(f"{url}/{path}", to, **how)
+
+    def test_requests_are_tried_again_with_the_same_body(self):
+        asked = []
+
+        def answer(h):
+            asked.append(h.rfile.read(int(h.headers.get("content-length") or 0)))
+            if len(asked) == 1:
+                return  # closes the connection
+            h.send_response(503 if len(asked) == 2 else 400 if h.path == "/bad" else 200)
+            h.end_headers()
+            h.wfile.write(b'{"a": 1}')
+        url, waits = self.serve(answer), []
+        with mock.patch.object(registry_request.time, "sleep", waits.append), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(registry_request.request(url, {}, b"body"), {"a": 1})
+            self.assertEqual((asked, waits), ([b"body"] * 3, [2, 4]))
+            asked[:] = [b"", b""]
+            with self.assertRaisesRegex(OSError, "400"):
+                registry_request.request(f"{url}/bad", {})
+            self.assertEqual((len(asked), waits), (3, [2, 4]), "a 4xx is not tried again")
+
+    def test_requests_end_after_about_five_minutes(self):
+        now, waits = [0], []
+
+        def sleep(s):
+            waits.append(s)
+            now[0] += s
+        with mock.patch.object(registry_request, "time", mock.Mock(monotonic=lambda: now[0], sleep=sleep)), \
+                mock.patch.object(registry_request.urllib.request, "urlopen", side_effect=ConnectionResetError), \
+                contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ConnectionResetError):
+            registry_request.request("http://x", {})
+        self.assertEqual(waits[:7], [2, 4, 8, 16, 32, 60, 60])
+        self.assertTrue(240 <= sum(waits) <= 300, waits)
+
+    def test_a_failed_batch_does_not_stop_the_next(self):
+        image, shas = "bioconductor/bioconductor_docker@sha256:" + "0" * 64, [f"{i:064x}" for i in range(60)]
+        (self.tmp / "results").write_text(json.dumps({"image": image, "arch": "x86_64", "results": [{"sha256": s, "ok": True, "detail": ""} for s in shas]}))
+        posted = []
+
+        def request(url, headers, body=None, timeout=0):
+            if body is None:
+                return {"arch": "x86_64", "image": image, "binaries": [{"sha256": s} for s in shas]}
+            posted.append([r["sha256"] for r in json.loads(body)["results"]])
+            if len(posted) == 1:
+                raise ConnectionResetError
+            return {"recorded": len(posted[-1]), "materialized": []}
+        env = {"REGISTRY_ORIGIN": "http://x", "IMAGE": image, "ARCH": "x86_64", "BIOC_VERSION": "3.25", "LIMIT": "150", "MAINT_KEY": "k"}
+        log = io.StringIO()
+        with mock.patch.object(report, "request", request), mock.patch.dict(os.environ, env), contextlib.redirect_stdout(log), \
+                mock.patch.object(report.sys, "argv", ["report", str(self.tmp / "results")]), self.assertRaisesRegex(SystemExit, "1 batches not confirmed"):
+            report.main()
+        self.assertEqual(posted, [shas[:25], shas[25:50], shas[50:]])
+        self.assertIn("recorded 10", log.getvalue())
 
     def docker(self, script):
         """check.Docker with this shell script for `docker`."""
@@ -439,16 +558,21 @@ sys.exit(10)
         self.pending("floods", code=".onLoad <- function(...) { for (i in 1:2000) cat(strrep('x', 1e4)); stop('flooded') }")
         self.pending("hogs", code=".onLoad <- function(...) { x <- raw(5e9); x[] <- as.raw(1) }")
         self.pending("hangs", code=".onLoad <- function(...) Sys.sleep(1e6)")
+        self.pending("clings", code=".onLoad <- function(...) system2('sh', input = 'trap : TERM; while :; do sleep 1; done')")
+        # Together over the limit, and each within its own.
+        self.pending("slow", configure="#!/bin/sh\nsleep 40\n",
+                     code=".onLoad <- function(...) if (!length(Sys.glob('/tmp/library/00LOCK*'))) Sys.sleep(40)")
         # The limit of all this: a package says what it likes about itself.
         # (Not while R CMD INSTALL test loads it, which it does for a source package only.)
         self.pending("lies", code=".onLoad <- function(...) if (!length(Sys.glob('/tmp/library/00LOCK*'))) quit(status = 0)")
 
         with mock.patch.dict(os.environ, {"SOME_SECRET": "s"}), mock.patch.object(check, "CHECK_SECONDS", 60):
             got, run = self.run_check()
-        self.assertEqual(set(run.failed), {"hogs 1.0"})
-        self.assertIn("killed by the kernel", run.failed["hogs 1.0"])
+        self.assertEqual(set(run.failed), {"hogs 1.0", "hangs 1.0", "clings 1.0"})
+        self.assertIn("no verdict: timeout", run.failed["hangs 1.0"])
+        self.assertIn("no verdict: killed", run.failed["hogs 1.0"])
         self.assertEqual({p: r["ok"] for p, r in got.items()}, {
-            "usesevildep": True, "needsother": True, "hostile": False, "floods": False, "hangs": False, "lies": True,
+            "usesevildep": True, "needsother": True, "hostile": False, "floods": False, "slow": True, "lies": True,
             **{f"good{i}": True for i in range(4)}, **{f"broken{i}": False for i in range(4)}})
         for i in range(4):
             self.assertIn("broken on purpose", got[f"broken{i}"]["detail"])
@@ -465,7 +589,6 @@ sys.exit(10)
             self.assertEqual(set(re.findall("DID (.*)", o)), {"write its own memory"}, o)
         self.assertIn("flooded", got["floods"]["detail"])
         self.assertLessEqual(len(got["floods"]["detail"]), 2000)
-        self.assertIn("stopped after 60 s", got["hangs"]["detail"])
 
         time.sleep(1)  # five turns of the loop that was to stay behind
         self.assertEqual(subprocess.run(["pgrep", "-fa", MARK], capture_output=True, text=True).stdout, "")

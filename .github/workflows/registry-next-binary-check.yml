@@ -42,6 +42,7 @@ jobs:
     # Resolve the tag to per-architecture digests outside the container; the
     # check job then runs, and the report job reports, that exact image.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       tag: ${{ steps.resolve.outputs.tag }}
       amd64: ${{ steps.resolve.outputs.amd64 }}
@@ -79,8 +80,10 @@ jobs:
           - { arch: x86_64, platform: amd64, runner: ubuntu-26.04 }
           - { arch: aarch64, platform: arm64, runner: ubuntu-26.04-arm }
     runs-on: ${{ matrix.runner }}
-    # The script stops starting new binaries after 4 h.
-    timeout-minutes: 300
+    # The script stops starting new binaries after 4 h; the last one's two loads can take 45 min more.
+    timeout-minutes: 330
+    env:
+      IMAGE: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
     # Job-level, not workflow-level: the image job checks nothing out.
     defaults:
       run:
@@ -89,15 +92,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: pull the image
+        timeout-minutes: 15
+        run: docker pull --quiet "$IMAGE"
       - name: check pending binaries (${{ matrix.arch }})
         env:
-          IMAGE: bioconductor/bioconductor_docker@${{ needs.image.outputs[matrix.platform] }}
           OUT_FILE: binary-check-results.json
           TIME_BUDGET_SECONDS: "14400"
           RECHECK: ${{ inputs.dry_run }}
-        run: |
-          docker pull --quiet "$IMAGE"
-          python3 scripts/binary-check.py
+        run: python3 scripts/binary-check.py
       # The script rewrites the file after each binary, so a failed run still reports what it checked.
       - uses: actions/upload-artifact@v4
         if: always()
@@ -118,7 +121,8 @@ jobs:
           - { arch: x86_64, platform: amd64 }
           - { arch: aarch64, platform: arm64 }
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 20 batches, each tried for 5 min and its last try up to 5 more.
+    timeout-minutes: 210
     defaults:
       run:
         working-directory: packages/registry-next
