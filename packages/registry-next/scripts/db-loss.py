@@ -3,7 +3,8 @@
 
     python3 scripts/db-loss.py probe --minutes 20 --every 2
         GETs one public route that reads the database, each time on a new connection, and counts what a
-        client sees: failures, by status and by where the Worker ran (cf-placement).
+        client sees: failures, by status, by where the request entered Cloudflare (the end of cf-ray) and by where
+        the Worker ran (cf-placement).
     npx wrangler tail bioc-registry-next --format json > tail.json     # as long as you like, then Ctrl-C
     python3 scripts/db-loss.py count tail.json ...
         What the Worker saw. Before the retries (#372) a loss is a 500 with the driver's error; since, each
@@ -38,16 +39,16 @@ def probe(url, minutes, every):
         except OSError as e:
             status, headers = type(e).__name__, {}
         took = time.time() - t
-        seen[(status, headers.get("cf-placement"))] += 1
+        seen[(status, (headers.get("cf-ray") or "").rpartition("-")[2], headers.get("cf-placement"))] += 1
         slow.append(took)
         if status not in (200, 404):
-            print(time.strftime("%H:%M:%SZ", time.gmtime(t)), status, f"{took:.2f}s", headers.get("cf-ray"), flush=True)
+            print(time.strftime("%H:%M:%SZ", time.gmtime(t)), status, f"{took:.2f}s", headers.get("cf-ray"), headers.get("cf-placement"), flush=True)
         time.sleep(max(0, every - took))
     n = sum(seen.values())
-    bad = sum(c for (s, _), c in seen.items() if s not in (200, 404))
+    bad = sum(c for (s, *_), c in seen.items() if s not in (200, 404))
     print(f"{bad} of {n} failed; median {sorted(slow)[n // 2]:.2f}s, slowest {max(slow):.2f}s")
-    for (status, where), c in seen.most_common():
-        print(f"  {c:6} {status} {where or '-'}")
+    for (status, colo, where), c in seen.most_common():
+        print(f"  {c:6} {status} {colo or '-'} {where or '-'}")
 
 
 def invocations(text):

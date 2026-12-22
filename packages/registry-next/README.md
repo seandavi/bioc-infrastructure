@@ -748,8 +748,7 @@ through these rules, in this order; the first that fails decides its outcome. Ev
   publication's transaction and that it is `waiting`, for the rule `files`. `null` is not decided:
   `reasons` then has the rules that need only the record. A file that cannot be read from the store, or an
   error here, is `waiting`, never a verdict; after errors in five looks in a row (a [lost database
-  connection](#lost-database-connections) does not count) the build is `failed` and
-  not looked at again. To try it again:
+  connection](#lost-database-connections) does not count) the build is `failed` and not looked at again. To try it again:
   `update build_runs set outcome = null, attempts = 0 where run_id = …`.
 - **A field the record leaves out** fails its rule, and the detail says what the builder must add.
 - **Binaries** go in r-universe's slots, under its file names, each by its own job's verdict: arm64's job
@@ -838,8 +837,10 @@ repository's workflows itself with `workflow_dispatch` on `main`
 
 Neither is dispatched within an hour of its last dispatch (`workflow_dispatches` keeps the time,
 and the revisions checks-publish was dispatched for), and each workflow's concurrency group makes
-a run dispatched while one is going wait for it. A refused dispatch is recorded only as the step's
-outcome on [`GET /status`](#get-status), and the next tick tries again; it never stops the cron.
+a run dispatched while one is going wait for it. A dispatch is recorded before it is sent, so that an
+answer that is lost never sends it twice; at worst one is skipped until the next is due. One that
+GitHub refuses (a 4xx) is taken back: it is only the step's outcome on [`GET /status`](#get-status),
+and the next tick tries again. Neither stops the cron.
 
 The dispatch needs the Worker secret `GITHUB_DISPATCH_TOKEN`: a fine-grained personal access token
 with access to `seandavi/bioc-infrastructure` only and the repository permission **Actions: Read
@@ -956,25 +957,18 @@ When no migration is pending, `npx wrangler deploy` as above does it all.
 
 Hyperdrive now and then closes a session with a statement in flight (`write CONNECTION_CLOSED`, or `Network
 connection lost.`), in bursts of minutes that some callers meet and others do not
-([#372](https://github.com/seandavi/bioc-infrastructure/issues/372)). `retry()` in `src/db.ts` runs the work again
-on a new client, at most three more times and none after five seconds. After that a request is a 503 with
-`Retry-After`, never a 500, and a cron step is `database` on [`GET /status`](#get-status).
+([#372](https://github.com/seandavi/bioc-infrastructure/issues/372)). The statement may have been applied.
 
-The statement may have been applied before its connection was lost, so only what is safe to repeat is in a `retry()`:
-every read; both routes of a [push](#pushing-a-build), whose rows are inserted once whoever asks (the bytes are not
-sent again: they are in the bucket by then, or the body is still unread); `publish()`, `addBinaries()` and
-`recordDecisions()`, which change nothing the second time; and the cron's other upserts. Not repeated:
+- **Requests.** A route that only reads, and the two routes of a [push](#pushing-a-build), whose writes change
+  nothing the second time, are run again on a new client, at most twice. Then, and at once on `/admin`, the answer is
+  503 with `Retry-After`. Any other database error is a 500.
+- **The cron** runs no write again. The step ends, is `database` on [`GET /status`](#get-status), and is done by the
+  next tick; the other steps have clients of their own. A look at a pushed build that ended so does not count toward
+  its five, unless the statement that takes it back is lost too.
 
-- the count of a pushed build's looks (`attempts`); a look that ends in a loss is taken off it again;
-- a workflow's dispatch: only the note of it is. If that is lost four times, the next tick dispatches again;
-- `/admin` routes as a whole. They answer 503 at once, and all can be called again;
-- a cron step that has run for five seconds. The next tick goes on from what the database says.
-
-A `refresh` that loses the names or the vocabulary of a version four times keeps the previous ones for a day, as when
-their source is down.
-
-Each loss is one line in the Worker's log: `{"event":"db_lost","step","attempt","colo","elapsed_ms","gave_up","error"}`,
-`colo` being where the request entered Cloudflare (null for the cron). To count them, before and after a deploy:
+Each loss is one line in the Worker's log: `{"event":"db_lost","step","attempt","colo","elapsed_ms","gave_up","error"}`.
+`colo` is where the request entered Cloudflare (null for the cron); where the Worker ran is only in the response's
+`cf-placement`. To count them, before and after a deploy:
 
 ```bash
 python3 scripts/db-loss.py probe --minutes 20          # what a client sees from here

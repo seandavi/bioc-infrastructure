@@ -3,7 +3,7 @@
 // except the Archive/ fallback, so installs keep working when it is down.
 import { Hono } from "hono";
 import { cors } from "hono/cors";
-import { connect, retry } from "./db.ts";
+import { read } from "./db.ts";
 import type { Env } from "./db.ts";
 import { described, matchSel, parseRepoDir } from "./dcf.ts";
 import { resolveFile } from "./filestore.ts";
@@ -145,11 +145,8 @@ app.get("/*", async (c) => {
     // Archive/{package}/{package}_{version}.tar.gz, from the database.
     const v = name.startsWith(segs[3] + "_") && name.endsWith(".tar.gz") ? name.slice(segs[3].length + 1, -7) : "";
     if (!v) return notFound();
-    const sql = connect(c.env, c.req.raw.cf?.colo as string | undefined);
-    try {
-      const a = await retry(sql, "archive", () => archivedSource(sql, version, segs[3], v));
-      file = a && { sha256: a.sha256, immutable: a.origin !== "bioconductor" };
-    } finally { await sql.end({ timeout: 5 }); }
+    const a = await read(c.env, "archive", (c.req.raw.cf?.colo as string | undefined) ?? null, (sql) => archivedSource(sql, version, segs[3], v));
+    file = a && { sha256: a.sha256, immutable: a.origin !== "bioconductor" };
   } else {
     // Resolve the file name the way that directory's PACKAGES was built.
     const sel = parseRepoDir(segs.slice(0, -1));

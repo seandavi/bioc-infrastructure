@@ -148,7 +148,7 @@ test("errors are {error} JSON with CORS; a 500 says nothing of its cause", async
       assert.deepEqual([res.status, res.headers.get("retry-after"), await body(res)],
         [503, "5", { error: "the database cannot be reached now; try again" }], path);
     }
-    assert.deepEqual(log.lines.map((l) => [l.step, l.attempt, l.gave_up]), [...[1, 2, 3, 4].map((n) => ["GET /api/v1/cas/:sha256", n, n === 4]), ["GET /admin/status", 1, true]]);
+    assert.deepEqual(log.lines.map((l) => [l.step, l.attempt, l.gave_up]), [...[1, 2, 3].map((n) => ["GET /api/v1/cas/:sha256", n, n === 3]), ["GET /admin/status", 1, true]]);
   } finally {
     console.error = logged;
     log.restore();

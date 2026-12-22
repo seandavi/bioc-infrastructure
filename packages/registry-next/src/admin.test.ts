@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cron, errorCode } from "./admin.ts";
 import app from "./index.ts";
+import { DB_SOCKETS } from "./db.ts";
 import { ASSIGNMENTS } from "./record.ts";
 import { testDb } from "./testdb.ts";
 import { cutProxy, lossLog } from "./testproxy.ts";
@@ -309,33 +310,50 @@ test("cron: a failure to record a step's outcome does not stop the cron", async 
   }
 });
 
-// #372: a loss in a transaction leaves one of postgres.js's two connections taking statements that it never sends.
-test("cron: a connection lost in any step's transaction, or between steps, does not cost the tick its other steps", async () => {
+// #372: nothing of a lost step is run again in its tick, and each other step has a client that works.
+test("cron: a connection lost in a step ends that step alone, and the next tick does it", async () => {
   const proxy = await cutProxy(db.url), log = lossLog();
   const lossy = { ...env, HYPERDRIVE: { connectionString: proxy.url } };
+  const steps = async () => (await status()).cron.map((s: any) => [s.step, s.ok, s.code]);
   try {
     await quietCron();
-    const usual = (await status()).cron.map((s: any) => [s.step, s.ok, s.code]);
-    for (const how of ["close", "reset"] as const)
-      for (const at of [/pg_advisory_xact_lock/, /delete from assignments/, /as stale/, /select bioc_version, r_minor/, /select digest from observations/, /insert into cron_state/, /from capture_queue/])
-        for (const when of ["before", "after"] as const) {
-          Object.assign(proxy, { how, made: 0, cuts: [{ at, when }] });
-          const t = Date.now();
-          await quietCron(undefined, undefined, lossy);
-          assert.equal(proxy.made, 1, `${at}`);
-          assert.deepEqual((await status()).cron.map((s: any) => [s.step, s.ok, s.code]), usual, `${how} ${when} ${at}`);
-          assert.ok(Date.now() - t < 4000, "nothing waits for a dead client");
-        }
-    assert.ok(log.lines.every((l) => l.colo === null && !l.gave_up));
-
-    // One step's own table lost for good: that step says `database`, and the rest go on.
-    proxy.always = { at: /select digest from observations/, when: "before" };
-    await quietCron(undefined, undefined, lossy);
-    const s = await status();
-    assert.deepEqual([stepOf(s, "poll/bioc-release").ok, stepOf(s, "poll/bioc-release").code], [false, "database"]);
-    assert.deepEqual(s.cron.filter((x: any) => !x.step.startsWith("poll/")).map((x: any) => [x.step, x.ok, x.code]), usual.filter(([n]: string[]) => !n.startsWith("poll/")));
+    const usual = await steps();
+    const LOST: [RegExp, string][] = [[/pg_advisory_xact_lock/, "assignments"], [/delete from assignments/, "assignments"],
+      [/select bioc_version, r_minor/, "versions"], [/select digest from observations/, "poll/bioc-release"]];
+    for (const how of ["close", "reset"] as const) for (const when of ["before", "after"] as const) {
+      for (const [at, step] of LOST) {
+        Object.assign(proxy, { how, made: 0, peak: 0, cuts: [{ at, when }] });
+        log.lines.length = 0;
+        const t = Date.now();
+        await quietCron(undefined, undefined, lossy);
+        assert.equal(proxy.made, 1, `${at}`);
+        assert.deepEqual(await steps(), usual.map((s: any) => (s[0] === step ? [step, false, "database"] : s)), `${how} ${when} ${at}`);
+        assert.deepEqual(log.lines.map((l) => [l.step, l.attempt, l.gave_up]), [[`cron/${step}`, 1, true]]);
+        assert.ok(Date.now() - t < 4000, "nothing waits for a dead client");
+        assert.ok(proxy.peak <= DB_SOCKETS, `${proxy.peak} sockets`);
+        await quietCron(undefined, undefined, lossy);
+        assert.deepEqual(await steps(), usual);
+      }
+      // Between steps: the check whether a refresh is due and /status's snapshot are reads, and are tried again.
+      for (const [at, step] of [[/as stale/, "cron/stale"], [/insert into cron_state/, "cron/state"], [/from capture_queue/, "cron/status"]] as const) {
+        Object.assign(proxy, { made: 0, cuts: [{ at, when }] });
+        log.lines.length = 0;
+        await quietCron(undefined, undefined, lossy);
+        assert.deepEqual([proxy.made, log.lines.map((l) => l.step)], [1, [step]], `${at}`);
+        assert.deepEqual(await steps(), usual);
+      }
+    }
   } finally {
     log.restore();
     await proxy.close();
   }
+});
+
+test("cron: a refresh that lost its database is run again at the next tick, not the next day", async () => {
+  await db.sql`update cron_state set ok = false, code = 'database' where step = 'refresh'`;
+  await quietCron();
+  assert.equal(stepOf(await status(), "refresh").code, null);
+  const [{ at }] = await db.sql`select at from cron_state where step = 'refresh'`;
+  await quietCron();
+  assert.deepEqual((await db.sql`select at from cron_state where step = 'refresh'`)[0].at, at);
 });

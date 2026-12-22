@@ -8,8 +8,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import app from "./index.ts";
 import { ingestSource } from "./ingest.ts";
+import { DB_SOCKETS } from "./db.ts";
 import { AUDIENCE, jwksCache, verifyToken } from "./oidc.ts";
-import { pushBuild } from "./push.ts";
+import { pushBuild, readRecord } from "./push.ts";
 import { BUILDERS } from "./record.ts";
 import { testDb } from "./testdb.ts";
 import { cutProxy, lossLog } from "./testproxy.ts";
@@ -371,7 +372,7 @@ test("64 files are stored by one insert, and only by the call that finished the 
         return s.begin(tx);
       },
     });
-    assert.equal((await pushBuild(late, who(17), new Blob([JSON.stringify(rec)]).stream())).status, "stored");
+    assert.equal((await pushBuild(late, who(17), await readRecord(new Blob([JSON.stringify(rec)]).stream()))).status, "stored");
     assert.equal((await sql`select count(*)::int as n from inserts`)[0].n, 1);
   } finally {
     await sql`drop trigger count_insert on build_files`;
@@ -428,7 +429,7 @@ test("a receipt lists nothing missing, though another call stored the last file 
       });
     },
   });
-  const r = await pushBuild(slow, who(25), new Blob([text]).stream());
+  const r = await pushBuild(slow, who(25), await readRecord(new Blob([text]).stream()));
   assert.deepEqual([raced, r.status, r.missing], [true, "stored", []]);
 });
 
@@ -510,6 +511,7 @@ test("a connection lost at any statement of a push costs the builder nothing: ea
       for (const at of GET) await cut(at, () => through("GET", `/v1/builds/${run}-1`, undefined));
     }
     assert.ok(log.lines.length > 0 && log.lines.every((l) => l.event === "db_lost" && !l.gave_up));
+    assert.ok(proxy.peak <= DB_SOCKETS, `${proxy.peak} sockets`);
 
     // Lost every time: 503 and Retry-After, never 500, and the body is still the client's to send.
     await fresh();

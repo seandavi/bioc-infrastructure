@@ -8,7 +8,6 @@
 // report must never write them.
 import { HTTPException } from "hono/http-exception";
 import type { Sql, TransactionSql } from "postgres";
-import { retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import { fateOf } from "./builds.ts";
 import type { Fate } from "./builds.ts";
@@ -64,7 +63,7 @@ function checkSizes(files: File[], have: Map<string, number>) {
       throw err(422, `${f.file}: size_bytes is ${f.size_bytes}, but ${f.sha256} has ${have.get(f.sha256)} bytes`);
 }
 
-async function readRecord(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; rec: RecordV2 }> {
+export async function readRecord(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; rec: RecordV2 }> {
   const text = await recordText(body);
   if (text === null) throw err(422, `record: over ${RECORD_MAX} bytes`);
   let parsed;
@@ -99,26 +98,21 @@ async function insertFiles(tx: TransactionSql, { b, run }: Caller, rec: RecordV2
 
 // POST /v1/builds. The first call records the build; any call that finds every file stored
 // finishes it, and says so again each time after.
-export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStream<Uint8Array> | null): Promise<Receipt> {
-  const { text, rec } = await readRecord(body);
+// Safe to run again when its connection was lost (#372), whatever was applied: the insert changes only a row
+// that is `failed` or `refused`, and leaves it `incomplete`; the update changes only one not yet `stored`; and
+// the files are inserted in that update's transaction.
+export async function pushBuild(sql: Sql, { b, run }: Caller, { text, rec }: { text: string; rec: RecordV2 }): Promise<Receipt> {
   const j = judge(b, run, rec);
   if ("refused" in j) throw err(403, j.refused);
   const files = recordFiles(rec);
   checkFiles(rec, files);
-  // Safe to repeat: the row is inserted once, and finished once, whoever asks.
-  return retry(sql, "push/record", () => recordBuild(sql, { b, run }, { text, rec, files, ...j }));
-}
-
-async function recordBuild(sql: Sql, { b, run }: Caller, { text, rec, files, trust, reasons }: {
-  text: string; rec: RecordV2; files: File[]; trust: Trust; reasons: string[];
-}): Promise<Receipt> {
   const have = await storedSizes(sql, files), missing = missingOf(files, have);
   checkSizes(files, have);
   const key = sql`gh_repo = ${b.gh_repo} and run_id = ${run.id} and run_attempt = ${run.run_attempt}`;
   try {
     await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, reasons,
         head_branch, package, version, record, received_at)
-      values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, 'incomplete', ${trust}, ${sql.json(reasons)},
+      values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, 'incomplete', ${j.trust}, ${sql.json(j.reasons)},
         ${b.branch}, ${rec.package}, ${rec.version}, ${text}::text::jsonb, now())
       on conflict (gh_repo, run_id, run_attempt) do update set status = excluded.status, trust = excluded.trust,
         reasons = excluded.reasons, error = null, package = excluded.package, version = excluded.version,
@@ -151,15 +145,17 @@ async function recordBuild(sql: Sql, { b, run }: Caller, { text, rec, files, tru
 // PUT /v1/builds/{id}/files/{sha256}. R2 checks the bytes against the sha256. For a file already
 // stored the body is not read, whatever it holds: `stored` says that the bytes with this sha256 are
 // here, which is true, and nothing sent can change them.
+// Safe to run again when its connection was lost (#372), though the body can be read only once: it is not
+// touched before the database has said that the file is not here, and the one write, the object's row (which
+// changes nothing when there is one, but an md5 it lacks), comes when R2 has the object. The next run finds
+// it there.
 export async function pushFile(
   env: Pick<Env, "BUCKET">, sql: Sql, { b, run }: Caller, id: string, sha256: string,
   contentLength: string | undefined, body: ReadableStream<Uint8Array> | null,
 ): Promise<void> {
   if (id !== idOf(run)) throw err(403, `the token is for build ${idOf(run)}, not ${id}`);
-  // Nothing reads the body until storeObject() has asked the database and R2 whether the file is there. Once
-  // it is in R2 a loss needs no body: the object is found there, by the retry or by the client's next PUT.
-  const [row] = await retry(sql, "push/file", () => sql`select record from build_runs where gh_repo = ${b.gh_repo}
-    and run_id = ${run.id} and run_attempt = ${run.run_attempt} and received_at is not null`);
+  const [row] = await sql`select record from build_runs where gh_repo = ${b.gh_repo} and run_id = ${run.id}
+    and run_attempt = ${run.run_attempt} and received_at is not null`;
   if (!row) throw err(404, `no build ${id}: POST its record to /v1/builds first`);
   const file = recordFiles(row.record as RecordV2).find((f) => f.sha256 === sha256);
   if (!file) throw err(422, `the record of build ${id} names no file ${sha256}`);
@@ -174,7 +170,7 @@ export async function pushFile(
     throw e;
   }
   // The object's own size: it may have been stored before this call, or be one R2 held without a row.
-  checkSizes([file], await retry(sql, "push/size", () => storedSizes(sql, [file])));
+  checkSizes([file], await storedSizes(sql, [file]));
 }
 
 // GET /v1/builds/{id}: a pushed build, or null. A run id is unique across GitHub.

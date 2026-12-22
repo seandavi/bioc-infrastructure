@@ -5,15 +5,15 @@ import { HTTPException } from "hono/http-exception";
 import type { Context, Handler, Next } from "hono";
 import { routePath } from "hono/route";
 import type { Sql } from "postgres";
-import { Unavailable, connect, logLoss, lost, retry } from "./db.ts";
-import type { Client, Env } from "./db.ts";
+import { Unavailable, connect, drop, logLoss, lost, retry } from "./db.ts";
+import type { Env } from "./db.ts";
 import { ORIGIN, gate } from "./gate.ts";
 import type { GateConfig, Origin } from "./gate.ts";
 import admin, { cron } from "./admin.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
-import { build, caller, pushBuild, pushFile } from "./push.ts";
+import { build, caller, pushBuild, pushFile, readRecord } from "./push.ts";
 import { RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
 import {
@@ -23,7 +23,7 @@ import {
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
-type AppEnv = { Bindings: Env; Variables: { sql: Client } };
+type AppEnv = { Bindings: Env; Variables: { sql: Sql } };
 const app = new OpenAPIHono<AppEnv>({
   defaultHook: (r, c) => {
     if (!r.success)
@@ -43,12 +43,11 @@ app.use(async (c, next) => {
 // A client per request, closed after the response. Connecting is lazy, so a route that
 // never queries costs nothing.
 app.use(async (c, next) => {
-  const sql = connect(c.env, c.req.raw.cf?.colo as string | undefined);
-  c.set("sql", sql);
+  c.set("sql", connect(c.env));
   try {
     await next();
   } finally {
-    const done = sql.end({ timeout: 5 });
+    const done = lost(c.error) ? drop(c.get("sql")) : c.get("sql").end({ timeout: 5 });
     try {
       c.executionCtx.waitUntil(done);
     } catch {
@@ -57,11 +56,17 @@ app.use(async (c, next) => {
   }
 });
 
-// app.openapi() for a route that only reads the database: its handler is run again from the start when a
-// connection is lost under it. The two that write, for builders, do the same inside push.ts, which knows
-// what has become of the body.
+// run() with the request's client, and again with a new one in its place when the connection is lost.
+const colo = (c: Context<AppEnv>) => (c.req.raw.cf?.colo as string | undefined) ?? null;
+const retried = <T>(c: Context<AppEnv>, run: (sql: Sql) => PromiseLike<T>) => retry(`${c.req.method} ${routePath(c)}`, colo(c), (sockets) => {
+  const sql = connect(c.env, sockets);
+  c.set("sql", sql);
+  return sql;
+}, run);
+// app.openapi() for a route that only reads: its handler is what is run again. No other route is, but
+// for the two of a push.
 const reads: typeof app.openapi = (route, handler, hook) => app.openapi(route, ((c: Context<AppEnv>, next: Next) =>
-  retry(c.get("sql"), `${c.req.method} ${routePath(c)}`, async () => (handler as Handler<AppEnv>)(c, next))) as typeof handler, hook);
+  retried(c, async () => (handler as Handler<AppEnv>)(c, next))) as typeof handler, hook);
 
 // Everything that writes needs the maintenance key. Unset means closed, not open.
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -85,11 +90,7 @@ app.onError((err, c) => {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
   // Not a bug here, and worth asking again (#372).
   if (err instanceof Unavailable || lost(err)) {
-    const sql = c.get("sql");
-    if (lost(err)) { // a route without a retry, /admin's
-      logLoss(sql, `${c.req.method} ${c.req.path}`, err);
-      sql.renew();
-    }
+    if (lost(err)) logLoss(`${c.req.method} ${c.req.path}`, colo(c), err); // /admin, which is not retried
     return c.json({ error: "the database cannot be reached now; try again" }, 503, { "retry-after": "5" });
   }
   console.error(err);
@@ -318,7 +319,8 @@ app.openapi(createRoute({
   },
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
-  return c.json(await pushBuild(c.get("sql"), who, c.req.raw.body), 200);
+  const rec = await readRecord(c.req.raw.body);
+  return c.json(await retried(c, (sql) => pushBuild(sql, who, rec)), 200);
 });
 
 app.openapi(createRoute({
@@ -337,7 +339,7 @@ app.openapi(createRoute({
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
   const { id, sha256 } = c.req.valid("param");
-  await pushFile(c.env, c.get("sql"), who, id, sha256, c.req.header("content-length"), c.req.raw.body);
+  await retried(c, (sql) => pushFile(c.env, sql, who, id, sha256, c.req.header("content-length"), c.req.raw.body));
   return c.json({ sha256, status: "stored" as const }, 200);
 });
 

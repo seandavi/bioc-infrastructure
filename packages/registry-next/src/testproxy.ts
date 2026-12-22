@@ -1,25 +1,27 @@
 // A TCP proxy in front of the test database that loses connections where a test says, as Hyperdrive
 // does (#372): the statement whose text matches `at` is not passed on (`before`), or passed on and its
 // connection cut at the server's first answer, before it is run when it has parameters (`described`), or
-// at its result, once it has been applied (`after`). `startup` cuts a new session before it is ready.
+// at its result, once it has been applied (`after`), or where its transaction has been committed (`commit`).
 import { connect, createServer } from "node:net";
 import type { AddressInfo, Socket } from "node:net";
 
-export type Cut = { at: RegExp; when: "before" | "described" | "after" } | { when: "startup" };
+export type Cut = { at: RegExp; when: "before" | "described" | "after" | "commit" };
 export type How = "close" | "reset";
 
 // CommandComplete: C, a length, then the tag.
-const RESULT = /C\0\0\0.(SELECT|INSERT|UPDATE|DELETE|BEGIN|COMMIT|ROLLBACK)/s;
+const COMMITTED = /C\0\0\0.COMMIT/s, RESULT = /C\0\0\0.(SELECT|INSERT|UPDATE|DELETE|BEGIN|COMMIT|ROLLBACK)/s;
 
 export async function cutProxy(url: string) {
   const target = new URL(url), here = new URL(url), sockets = new Set<Socket>();
   // `cuts` are made once each, in order; `always` every time.
-  const p = { url: "", cuts: [] as Cut[], always: undefined as Cut | undefined, how: "close" as How, made: 0, sessions: 0, close };
+  const p = { url: "", cuts: [] as Cut[], always: undefined as Cut | undefined, how: "close" as How, made: 0, sessions: 0, open: 0, peak: 0, close };
   const server = createServer((client) => {
     p.sessions++;
+    p.peak = Math.max(p.peak, ++p.open);
+    client.on("close", () => { p.open--; });
     const db = connect(Number(target.port), target.hostname);
     const due = () => p.always ?? p.cuts[0];
-    let armed: "described" | "after" | "startup" | undefined;
+    let armed: "described" | "after" | "commit" | undefined;
     const cut = () => {
       p.made++;
       if (!p.always) p.cuts.shift();
@@ -28,17 +30,16 @@ export async function cutProxy(url: string) {
       else client.end();
       db.destroy();
     };
-    if (due()?.when === "startup") armed = "startup";
     client.on("data", (d) => {
       const c = due();
-      if (c && "at" in c && c.at.test(d.toString("latin1"))) {
+      if (c && c.at.test(d.toString("latin1"))) {
         if (c.when === "before") return cut();
         armed = c.when;
       }
       db.write(d);
     });
     db.on("data", (d) => {
-      if (armed && (armed !== "after" || RESULT.test(d.toString("latin1")))) return cut();
+      if (armed && (armed === "described" || (armed === "commit" ? COMMITTED : RESULT).test(d.toString("latin1")))) return cut();
       client.write(d);
     });
     for (const [a, b] of [[client, db], [db, client]]) {

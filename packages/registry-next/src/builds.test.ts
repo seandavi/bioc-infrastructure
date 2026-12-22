@@ -10,7 +10,7 @@ import app from "./index.ts";
 import { BUILDS_PER_TICK, branchHead, claims, publishBuilds } from "./builds.ts";
 import type { BuildRow } from "./builds.ts";
 import { OutOfSubrequests } from "./capture.ts";
-import { connect } from "./db.ts";
+import { DB_SOCKETS, connect, drop, lost } from "./db.ts";
 import { observe } from "./observe.ts";
 import { ASSIGNMENTS, BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import { materialize } from "./materialize.ts";
@@ -691,37 +691,48 @@ test("a build that keeps failing hard is given up after five looks, and says so"
   assert.deepEqual((await step()).published.map((p) => p.package), ["gesel"]);
 });
 
-test("a lost database connection fails no build and does not count against one", async () => {
-  const proxy = await cutProxy(db.url), log = lossLog();
-  const lossy = connect({ HYPERDRIVE: { connectionString: proxy.url } });
-  const step = () => publishBuilds({ BUCKET: store.bucket }, lossy, { fetch: git, write: files });
+test("a lost database connection ends the call and counts against no build; the next call goes on (#372)", async () => {
+  const proxy = await cutProxy(db.url), log = lossLog(), lossy = { HYPERDRIVE: { connectionString: proxy.url } };
+  const step = async () => {
+    const s = connect(lossy);
+    try { return await publishBuilds({ BUCKET: store.bucket }, s, { fetch: git, write: files, again: () => connect(lossy, 1) }); }
+    finally { await drop(s); }
+  };
+  const row = async () => (({ outcome, attempts }) => [outcome, attempts])((await sql`select outcome, attempts from build_runs`)[0]);
+  const PUBLISH = /insert into publications/, COUNT = /update build_runs set attempts/;
   try {
-    for (const pkg of ["gesel", "limma"]) assign(pkg);
-    heads["limma/devel"] = HEAD;
-    await build(1);
-    await build(2, { pkg: "limma" });
+    assign("gesel");
     await syncAssignments(sql);
-    // Lost every time, a few looks in a row.
-    await sql`update build_runs set attempts = 4 where run_id = 1`;
-    proxy.always = { at: /insert into publications/, when: "before" };
-    assert.deepEqual((await step()).failed.map((f) => [f.id, f.error.startsWith("database unavailable")]), [["1-1", true], ["2-1", true]]);
-    assert.deepEqual([...await sql`select outcome, attempts from build_runs order by run_id`].map((r) => ({ ...r })),
-      [{ outcome: "waiting", attempts: 4 }, { outcome: "waiting", attempts: 0 }]);
-    proxy.always = undefined;
-    // The versions' state could not be read for the first build: the second one asks for itself.
-    const state = { at: /from known_external_deps/, when: "before" } as const;
-    proxy.cuts = [state, state, state, state];
-    assert.deepEqual([await step()].map((r) => [r.failed.map((f) => f.id), r.published.map((p) => p.id)]), [[["1-1"], ["2-1"]]]);
-    // Once, at the commit that had gone through.
-    proxy.cuts = [{ at: /insert into publications/, when: "after" }, { at: /commit\0/, when: "after" }];
+    await build(1);
+    await sql`update build_runs set attempts = 4`;
+    // Where the look is counted, applied or not; in the look; and in publish().
+    for (const how of ["close", "reset"] as const) for (const when of ["before", "after"] as const) for (const at of [COUNT, /from known_external_deps/, PUBLISH]) {
+      Object.assign(proxy, { how, peak: 0, cuts: [{ at, when }] });
+      await assert.rejects(step(), lost, `${how} ${when} ${at}`);
+      assert.deepEqual([(await row())[1], proxy.cuts, (await current()).length], [4, [], 0], `${how} ${when} ${at}`);
+      assert.ok(proxy.peak <= DB_SOCKETS);
+    }
+    // Lost again where the count is taken back, it stays.
+    proxy.cuts = [{ at: PUBLISH, when: "before" }, { at: COUNT, when: "before" }];
+    await assert.rejects(step(), lost);
+    assert.deepEqual([await row(), log.lines.map((l) => l.step)], [["waiting", 5], ["cron/builds/attempts"]]);
+
+    // publish()'s commit went through and only its answer was lost: published once, its files the next call's.
+    await sql`update build_runs set attempts = 4`;
+    proxy.cuts = [{ at: PUBLISH, when: "commit" }];
+    await assert.rejects(step(), lost);
+    assert.deepEqual([(await current()).map((p) => p.build_id), await row()], [["1-1"], ["waiting", 4]]);
     const r = await step();
-    assert.deepEqual([r.failed, r.published.map((p) => p.id), proxy.cuts], [[], ["1-1"], []]);
-    assert.deepEqual([await fate(1), await fate(2)], [["published", []], ["published", []]]
-      .map(([o]) => [o, (LINUX as string[])]));
-    assert.deepEqual((await current()).map((p) => p.build_id), ["1-1", "2-1"]);
+    assert.deepEqual([r.considered, r.written.length > 0, await row()], [0, true, ["published", 4]]);
+
+    // A verdict that was recorded stands.
+    await sql`truncate build_runs, publications cascade`;
+    await build(2, { edit: (r) => { for (const j of r.jobs) j.verdict = "ERROR"; } });
+    proxy.cuts = [{ at: /update build_runs set outcome/, when: "after" }];
+    await assert.rejects(step(), lost);
+    assert.deepEqual(await row(), ["rejected", 0]);
   } finally {
     log.restore();
-    await lossy.end({ timeout: 0 });
     await proxy.close();
   }
 });
