@@ -80,7 +80,7 @@ class Requirements(unittest.TestCase):
     def test_tells_a_failed_download_or_a_full_disk_from_a_failure(self):
         for said in ["Could not resolve host: github.com", "Couldn't connect to server", "Timeout was reached [x.org]",
                      "Timeout of 60 seconds was reached", "Failure when receiving data from the peer", "SSL connect error",
-                     "Network is unreachable", "transfer closed with 10 bytes remaining to read", "API rate limit exceeded",
+                     "Network is unreachable", "transfer closed with 10 bytes remaining to read", "end of response with 5 bytes missing", "API rate limit exceeded",
                      "cannot open URL 'https://x.org/f': HTTP status was '503 Service Unavailable'", "HTTP 502 Bad Gateway.",
                      "tar: x: Cannot write: No space left on device"]:
             self.assertTrue(check.AMBIGUOUS.search(said.encode()), said)
@@ -297,7 +297,7 @@ class Limits(unittest.TestCase):
         url, to, files = self.serve(answer), self.tmp / "f", check.Downloads()
         files.get(f"{url}/f[1].tar.gz", to, sha256=hashlib.sha256(b"x" * 10).hexdigest())
         self.assertEqual(to.read_bytes(), b"x" * 10)
-        for path, how, why in [("gone", {}, "404"), ("torn", {}, "remaining"), ("f", {"sha256": "0" * 64}, "sha256 mismatch")]:
+        for path, how, why in [("gone", {}, "404"), ("torn", {}, r"\(18\)"), ("f", {"sha256": "0" * 64}, "sha256 mismatch")]:
             with self.assertRaisesRegex(OSError, why):
                 files.get(f"{url}/{path}", to, **how)
 

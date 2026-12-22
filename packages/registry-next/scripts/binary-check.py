@@ -81,7 +81,7 @@ DONE, FAILED, KILLED, LATE = 10, 11, 12, 13
 # of the server's or the container's was reached. Not a 404: that file is gone for users too.
 AMBIGUOUS = re.compile(rb"could(n't| not) (resolve|connect)|failed to connect|time-?out (of \d+ seconds )?was reached|timed out"
                        rb"|connection (reset|refused|closed|was closed|aborted)|(network is|host is) (unreachable|down)|no route to host"
-                       rb"|SSL connect error|receiving data from the peer|transfer closed|recv failure|unexpected eof"
+                       rb"|SSL connect error|receiving data from the peer|transfer closed|bytes missing|recv failure|unexpected eof"
                        rb"|temporary failure in name resolution|name or service not known|rate limit"
                        rb"|HTTP (status was '|error |status |)(429|5\d\d)\b"
                        rb"|no space left on device|cannot allocate memory", re.I)
