@@ -1,0 +1,112 @@
+# 0021 — Builders push finished builds; the registry only listens
+
+- **Status:** Draft, in use. While it is a draft, this ADR is edited in place and each edit is
+  dated under [Revisions](#revisions).
+- **Date:** 2026-12-21
+- **Issues:** [#357](https://github.com/seandavi/bioc-infrastructure/issues/357) (our own builds),
+  [#166](https://github.com/seandavi/bioc-infrastructure/issues/166) (push endpoint),
+  [#288](https://github.com/seandavi/bioc-infrastructure/issues/288) (build record v2),
+  [#297](https://github.com/seandavi/bioc-infrastructure/issues/297) (builds from GitHub Actions)
+- **Amends:** [ADR 0010](https://seandavi.github.io/bioc-infrastructure/adr/0010-two-new-repos-for-the-build-system-and-the-manifest-name.html)
+  (the dispatcher moves out of the registry) and
+  [ADR 0020](https://seandavi.github.io/bioc-infrastructure/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.html)
+  (producers push; pulling moves into adapters)
+
+## Context
+
+The registry finds builds itself. It polls r-universe, reads GitHub Actions runs, and copies logs
+before GitHub deletes them. So it holds code and credentials for each builder's conventions, and a
+change at r-universe can break it.
+
+We also want to build some packages ourselves (#357). That needs something to decide what to build,
+and ADR 0010 put that dispatcher in the registry. Then one service would decide both what to build
+and what users may install.
+
+## Decision
+
+### Two systems, one crossing
+
+| | Build system | Registry |
+|---|---|---|
+| Question it answers | What should be built? | What may users install? |
+| Remembers | Its own attempts | What it accepted and published |
+| Responsible for | Noticing commits, building, delivering until it has a receipt | Checking identity and files, the gate, publishing |
+
+What crosses is a finished build: build record v2 (#288) and the files it names. The registry
+answers with a receipt. It does not know that a scheduler exists, and the scheduler never asks it
+what to build. If either is down, the other keeps working.
+
+### The push
+
+Two routes, both safe to repeat:
+
+1. `POST /v1/builds` with the record. The registry checks who is calling, stores the record, and
+   answers with a build `id`, a `status` and `missing`: the sha256 of each file it does not have.
+2. `PUT /v1/builds/{id}/files/{sha256}` for each missing file. Only files the record names are
+   taken, and R2 refuses bytes that do not match the sha256.
+
+The builder then repeats the first call. With nothing missing, the build is `stored` and the answer
+is the **receipt**. Pushing a stored build again returns the same receipt. A different record for
+the same run attempt is refused with 409. `GET /v1/builds/{id}` is public.
+
+A receipt means stored, not published. The gate
+([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html))
+decides separately, and its reasons stay public.
+
+Files go through the Worker up to 100 MB. Larger ones need the presigned uploads and the mover of
+ADR 0020, which are not built yet; until then such a build is refused with that reason.
+
+### Identity
+
+A builder on GitHub sends its Actions OIDC token, so it stores no secret. The registry verifies the
+signature against GitHub's published keys and checks the issuer, audience, expiry, repository,
+workflow file and branch against its allowlist. The token's run id and attempt must be the
+record's, so a token can only push its own run.
+
+The push runs in its own job. Jobs that run package code never get permission to request the token.
+
+A build counts for publishing only if its builder is trusted to publish and is the one assigned to
+that package. Every other build is kept as a report.
+
+### The scheduler
+
+It lives with the build workflow, as a Cloudflare Worker with its own D1 database. Its GitHub
+credential can start workflows in the builder's repository and nothing else.
+
+It builds when the commit wanted differs from the commit last tried:
+
+- **Bioconductor's commit feeds** every few minutes, for speed;
+- **a sweep of every branch head** on git.bioconductor.org every few hours, for correctness;
+- **a setting we change on purpose**, for a new R version or container image;
+- **a person**, at any time.
+
+A failed build is not retried for the same commit, except once after an infrastructure failure.
+A finished build without a receipt is reported as undelivered.
+
+### r-universe becomes an adapter
+
+An adapter watches r-universe, turns its builds into records and pushes them like any builder. The
+registry's polling, observing and log capture move into it. This happens last, beside the current
+code until the results match.
+
+## Consequences
+
+- The registry loses its r-universe and GitHub code once the adapter is in place.
+- A registry that only listens cannot tell "no commits" from "the builder died". The health check
+  has to compare what should be published with what is.
+- The registry trusts the adapter's account of r-universe's builds. Each record links to the
+  original run so that it can be checked.
+- Leaf packages, which no other Bioconductor package depends on, can move first: their
+  dependencies still come from r-universe. Moving core packages needs a repository of the latest
+  good builds, on the build side.
+
+## Open
+
+- Where the assignment of packages to builders lives. The manifest is the natural place; the trial
+  uses a list in code.
+- The adapter's credential, since a Worker has no Actions token.
+- Pushing logs and check output with the build, in place of capture.
+
+## Revisions
+
+- 2026-12-21: first draft.

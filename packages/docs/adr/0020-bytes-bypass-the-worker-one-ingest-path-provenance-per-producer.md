@@ -120,3 +120,6 @@ Daily and weekly checks that tolerate a few hours of slip may stay on `schedule`
 ## Revisions
 
 - 2026-12-16: first draft, after the 3.25 annotation import.
+- 2026-12-21: [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html) amends this one. Every
+  producer pushes; fetching from r-universe moves into an adapter outside the registry. Files up to
+  100 MB are pushed through the Worker.

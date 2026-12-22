@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-09-03
+- **Amended by:** [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html): the dispatcher
+  belongs to the build system, not the registry
 
 ## Context
 
