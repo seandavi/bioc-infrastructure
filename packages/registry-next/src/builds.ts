@@ -159,11 +159,10 @@ async function atHead(b: BuildRow, f: typeof fetch): Promise<{ otherwise: "super
 
 // ---------- the files ----------
 
-// The Linux load check (scripts/binary-check.R) installs and loads the binaries of many packages as one
-// user, with one library and one file of results, so a package in it can decide another's result. Until
-// it runs each package apart, a pushed build's Linux binaries are not published at all: a published one is
-// served at its path, and handed to that check, whether listed or not. Not even one without compiled code,
-// which the check leaves alone: "none" is a rule that can be seen to hold.
+// A pushed build's Linux binaries are not published at all until what README.md, "Before a pushed build's
+// Linux binaries", lists is settled: a published one is served at its path, and handed to the load check
+// (scripts/binary-check.py), whether listed or not. Not even one without compiled code, which the check
+// leaves alone: "none" is a rule that can be seen to hold.
 const LINUX_BINARIES: boolean = false;
 
 // DESCRIPTION's Built: "R 4.7.0; x86_64-pc-linux-gnu; 2026-12-22 02:57:07 UTC; unix". The platform is
@@ -192,7 +191,7 @@ async function binaryOf(bucket: R2Bucket, b: BuildRow, bin: RecordV2["binaries"]
   if (type !== (os === "win" ? "windows" : "unix") || (platform && normArch(PLATFORM[os].exec(platform)?.[1] ?? "") !== arch))
     throw new Error(`built for ${platform || type}, not ${sys} ${arch}`);
   if (!platform && libs) throw new Error("has compiled code in libs/, but its Built field names no platform");
-  if (os === "linux" && !LINUX_BINARIES) throw new Error("no pushed build's Linux binary is published until the load check runs each package apart");
+  if (os === "linux" && !LINUX_BINARIES) throw new Error("no pushed build's Linux binary is published yet");
   // One without compiled code is for every architecture, unless the job of another did not pass.
   const others = rec.jobs.map((j) => str(j.config) ?? "").filter((c) => CONFIG.exec(c)?.[1] === sys);
   return {

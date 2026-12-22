@@ -266,12 +266,12 @@ test("branchHead: from git's list of refs, whole or not at all", async () => {
 // The rules that leave out the Linux binaries of every pushed build of gesel, for now.
 const LINUX = GESEL.binaries.map((b: Rec) => `binary/${b.config}`).filter((c: string) => c.startsWith("binary/linux-"));
 
-test("no Linux binary of a pushed build is served, or handed to the load check it would share with other packages", async () => {
+test("no Linux binary of a pushed build is served, or handed to the load check", async () => {
   assign("gesel");
   await build(1, { files: { "linux-devel-arm64": built("gesel", "1.1.1", "4.7.0", "linux", "") } });
   await step({ write: files });
   assert.equal(LINUX.length, 2);
-  for (const rule of LINUX) assert.match(await why(1, rule), /^left out: no pushed build's Linux binary is published until the load check/);
+  for (const rule of LINUX) assert.match(await why(1, rule), /^left out: no pushed build's Linux binary is published yet/);
   assert.equal((await sql`select count(*)::int as n from published_artifacts where os = 'linux'`)[0].n, 0);
   for (const arch of ["x86_64", "arm64"])
     assert.deepEqual([...await pendingBinaryChecks(sql, { bioc_version: "3.25", r_minor: "4.7", arch, distro: "resolute", image: "i" })], []);
@@ -872,6 +872,6 @@ test("real deliveries: every binary is a built package, and the build passes but
     const r = await step(), bad = (await get(`/v1/builds/${run}-1`)).body.publication.reasons.filter((x: any) => !x.ok);
     quiet(run, pkg, rec.version, JSON.stringify([r.published.length, await slots(), bad.map((x: any) => `${x.rule}: ${x.detail}`)], null, 1));
     assert.deepEqual(r.failed, []);
-    for (const x of bad) assert.match(x.detail, /until the load check|verdict is (ERROR|FAIL)|no family passed/);
+    for (const x of bad) assert.match(x.detail, /Linux binary is published yet|verdict is (ERROR|FAIL)|no family passed/);
   }
 });

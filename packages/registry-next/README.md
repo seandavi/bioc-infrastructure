@@ -756,9 +756,9 @@ through these rules, in this order; the first that fails decides its outcome. Ev
   only, so the binaries r-universe adds for other R versions, and its wasm ones, are not there for an
   assigned package.
 - **No Linux binary of a pushed build is published yet** (`LINUX_BINARIES` in `src/builds.ts`), so users on
-  Linux compile an assigned package from source. The [load check](#linux-binary-load-check) runs many
-  packages as one user, with one library and one file of results, so a package in it could decide another's
-  result. The `linux-*` files are read and reported on like the others, and then left out.
+  Linux compile an assigned package from source. The `linux-*` files are read and reported on like the
+  others, and then left out. The [load check](#linux-binary-load-check) now runs each package apart;
+  [what else must hold first](#before-a-pushed-builds-linux-binaries).
 - **Metadata** comes from the tarball: vignettes from their `\VignetteIndexEntry` lines, the commit's
   date from the `git_last_commit_date` the builder writes, if `git_last_commit` is the commit. A published
   package stays in its repository; a new one is classified by `biocViews`.
@@ -855,41 +855,70 @@ A compiled Linux binary is listed in `PACKAGES` only after it loads in the `bioc
 image for its Bioconductor version and architecture
 ([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)).
 The workflow `registry-next / binary check`, [dispatched by the cron](#workflow-dispatch), resolves the image tag (`devel` for 3.25) to
-per-architecture digests, then on x86_64 and aarch64 runs `scripts/binary-check.R` inside that
-image, pinned by digest. The script asks `GET /api/v1/binary-checks/pending` for unchecked
-binaries and, for each, makes sure its `Depends`, `Imports` and `LinkingTo` are met, version
-constraints included and recursively through what they need, in a library shared across the run:
-a missing or out-of-range dependency is installed or upgraded from r-universe's Linux binaries,
-Bioconductor's annotation and experiment data repositories and the image's CRAN. Then it installs
-the binary into a fresh library and runs `library()` in a new R process, and records ok or not,
-with the last 2,000 characters of output for a failure. A binary whose requirements are still
-not met is not recorded, so a later run retries it. The script stops starting binaries after four
-hours.
+per-architecture digests, then on x86_64 and aarch64 runs `scripts/binary-check.py`, which asks
+`GET /api/v1/binary-checks/pending` for unchecked binaries and checks each in a container of its own,
+from that image by digest:
 
-That job installs and loads third-party packages, so it has no secrets: it uploads its results
-as an artifact. A separate `report` job, on a plain runner, runs no package code. It asks
-`GET /api/v1/binary-checks/pending` itself, with the same architecture, image and limit, keeps
-only well-formed results for binaries that list still names, and sends them to
-`POST /admin/binary-checks` in batches of 25 with the repository secret `REGISTRY_NEXT_MAINT_KEY`
-(`scripts/binary-check-report.py`). A malicious package in the check job cannot reach the key; it
-can at most forge results for binaries pending in that same run. A binary that newly enters the
-first `limit` pending between the two jobs has its result dropped and is checked again next run.
-The workflow skips both jobs while the secret is not set.
+1. **What it needs.** Its `Depends`, `Imports` and `LinkingTo`, version constraints included and
+   recursively, from the image where the image's copy will do, else from r-universe's Linux binaries,
+   Bioconductor's annotation and experiment data repositories and the image's CRAN.
+2. **Its dependencies**, each installed once for the run, in a container of its own.
+3. **The check.** A new container installs the binary into an empty library and runs `library()` in a new R
+   process. Its exit code is the verdict, with the last 2,000 characters of its output for a failure.
 
-`scripts/binary-check-fixture.sh` is an offline regression test for the check script: an older
-dependency already installed, a binary needing a newer one (upgraded, then ok), one needing a
-version no repository has (skipped, not recorded) and one that fails to load (not ok):
+Several containers run at once, and nothing new starts after four hours.
+
+**A failure of the machinery is no verdict.** Only two exit codes, which the check's own script gives, are.
+When a download, a dependency's installation or Docker fails, the binary is not recorded, and a later run
+tries it again; the log says why. A binary that is still loading after ten minutes, or needs over 3 GB of
+memory, is recorded as failed, as R's own errors are.
+
+### What a package can do
+
+Each container has a read-only image, no network, no Linux capabilities, no way to gain privileges, an
+unprivileged user, no secret or token, no Docker socket, and limits on memory, CPU, processes and time. It sees
+its own file, the installed dependencies, and a library of links to the ones it needs, all read-only, and
+writes only to its own `/tmp`, in memory. A dependency being installed can also write the directory it is
+installed to. The results file is written outside, by a program that opens no package file; when a
+container's first process ends, so does everything it started. So:
+
+- **A package can misreport its own result.** Its code runs in the process that is asked whether it loads.
+  `ok` means that it says it loads, not that it is safe.
+- **It can do the same to a package that depends on it**, whose process loads its code too, as it does for
+  every user of that package. It reaches no other.
+- **It can cost time.** Installing a dependency from source can use up to an hour of a CPU, or fill the
+  machine's disk. What is then not checked stays pending; no verdict changes.
+- The containers share the machine's kernel. A package that breaks out of one could forge the results of
+  that run, but not reach the key, which is in another job on another machine.
+
+That other job, `report`, runs no package code and holds the repository secret `REGISTRY_NEXT_MAINT_KEY`. It
+asks `GET /api/v1/binary-checks/pending` itself, with the same architecture, image and limit, keeps only
+well-formed results for binaries that list still names, and sends them to `POST /admin/binary-checks` in
+batches of 25 (`scripts/binary-check-report.py`). A binary that newly enters the first `limit` pending
+between the two jobs has its result dropped and is checked again next run. The workflow skips both jobs
+while the secret is not set.
+
+### Before a pushed build's Linux binaries
+
+`LINUX_BINARIES` in `src/builds.ts` stays `false` until, besides the isolation above, these are settled:
+
+- **What the check never sees.** A binary without compiled code, or whose source says `NeedsCompilation: no`,
+  is listed without a load check. For r-universe's that rests on its build; for a pushed one, on the
+  package's own word.
+- **Which dependencies it is checked with.** They come from r-universe, not from this registry. Once a
+  package is assigned, the build others are checked with is not the one that is served beside them.
+
+### Trying it
 
 ```bash
-docker run --rm --network none --platform linux/amd64 -v "$PWD:/w:ro" -w /w \
-  bioconductor/bioconductor_docker:devel bash scripts/binary-check-fixture.sh
-python3 -m unittest discover -s scripts   # the report job's validation
+# The tests: what a hostile package can reach, dependencies, and failures of Docker's, in real containers
+BINARY_CHECK_IMAGE=bioconductor/bioconductor_docker:devel python3 -m unittest discover -s scripts
+# A branch's check in GitHub Actions: posts nothing, and takes binaries already checked too
+gh workflow run registry-next-binary-check.yml --ref BRANCH -f dry_run=true -f limit=150
 ```
 
-The check script reads a pending response from `PENDING_FILE` instead of the registry, and a
-binary there may carry `url`, a full download URL used instead of the registry origin plus
-`path`; `DEP_LIB` and `DEP_REPOS` replace the dependency library and repositories. It writes
-`OUT_FILE` and posts nothing.
+`registry-next / test` runs the first on every pull request. The second's results are the run's artifacts,
+`binary-check-x86_64` and `binary-check-aarch64`.
 
 ## Development
 
