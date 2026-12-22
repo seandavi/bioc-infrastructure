@@ -1,14 +1,13 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { connect, drop, lost } from "./db.ts";
+import { connect } from "./db.ts";
 import {
   BINARY_CHECK, CHECKS_PUBLISH, MIN_GAP, SAFETY_NET, binaryCheckDue, checksPublishDue, dispatchBinaryCheck,
   dispatchChecksPublish, dispatchWorkflow,
 } from "./dispatch.ts";
 import { publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
 import { testDb } from "./testdb.ts";
-import { cutProxy } from "./testproxy.ts";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 const ago = (ms: number) => new Date(NOW - ms);
@@ -113,39 +112,4 @@ test("dispatchChecksPublish: when a live version's revision moved; a refused dis
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP)).status, "dispatched", "3.25 moved, retried");
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP + SAFETY_NET)).status, "dispatched", "the safety net");
   assert.deepEqual(gh.sent.map((s) => s.workflow), [CHECKS_PUBLISH, CHECKS_PUBLISH, CHECKS_PUBLISH]);
-});
-
-test("a workflow is not dispatched twice because an answer was lost, the database's or GitHub's (#372)", async () => {
-  const proxy = await cutProxy(db.url), gh = github();
-  const once = async (f: typeof fetch, now: number) => {
-    const lossy = connect({ HYPERDRIVE: { connectionString: proxy.url } });
-    try { return (await dispatchChecksPublish(env, lossy, f, now)).status; } finally { await drop(lossy); }
-  };
-  try {
-    await sql`truncate workflow_dispatches`;
-    // Never recorded: not sent, and due at the next tick.
-    proxy.cuts = [{ at: /insert into workflow_dispatches/, when: "before" }];
-    await assert.rejects(once(gh.f, NOW), lost);
-    assert.equal(gh.sent.length, 0);
-    assert.equal(await once(gh.f, NOW), "dispatched");
-    // Recorded, for all we know: not sent, and not due until the gap is over.
-    await sql`truncate workflow_dispatches`;
-    proxy.cuts = [{ at: /insert into workflow_dispatches/, when: "after" }];
-    await assert.rejects(once(gh.f, NOW), lost);
-    assert.equal(await once(gh.f, NOW), "not_due");
-    assert.equal(gh.sent.length, 1);
-    // Sent, for all we know.
-    for (const fail of [() => { throw new Error("reset"); }, () => new Response(null, { status: 502 })]) {
-      await sql`truncate workflow_dispatches`;
-      const f = (async () => fail()) as unknown as typeof fetch;
-      await assert.rejects(once(f, NOW), /reset|HTTP 502/);
-      assert.equal(await once(gh.f, NOW), "not_due");
-    }
-    // Two ticks at once.
-    await sql`truncate workflow_dispatches`;
-    assert.deepEqual((await Promise.all([once(gh.f, NOW), once(gh.f, NOW)])).sort(), ["dispatched", "not_due"]);
-    assert.equal(gh.sent.length, 2);
-  } finally {
-    await proxy.close();
-  }
 });

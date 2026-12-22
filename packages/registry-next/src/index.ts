@@ -3,9 +3,8 @@ import { OpenAPIHono, createRoute, z } from "@hono/zod-openapi";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import type { Context, Handler, Next } from "hono";
-import { routePath } from "hono/route";
 import type { Sql } from "postgres";
-import { Unavailable, connect, drop, logLoss, lost, retry } from "./db.ts";
+import { closeLater, connect, retry } from "./db.ts";
 import type { Env } from "./db.ts";
 import { ORIGIN, gate } from "./gate.ts";
 import type { GateConfig, Origin } from "./gate.ts";
@@ -43,30 +42,22 @@ app.use(async (c, next) => {
 // A client per request, closed after the response. Connecting is lazy, so a route that
 // never queries costs nothing.
 app.use(async (c, next) => {
-  c.set("sql", connect(c.env));
+  const sql = connect(c.env);
+  c.set("sql", sql);
   try {
     await next();
   } finally {
-    const done = lost(c.error) ? drop(c.get("sql")) : c.get("sql").end({ timeout: 5 });
-    try {
-      c.executionCtx.waitUntil(done);
-    } catch {
-      await done; // no ExecutionContext under app.request() in tests
-    }
+    await closeLater(c, sql);
   }
 });
 
-// run() with the request's client, and again with a new one in its place when the connection is lost.
-const colo = (c: Context<AppEnv>) => (c.req.raw.cf?.colo as string | undefined) ?? null;
-const retried = <T>(c: Context<AppEnv>, run: (sql: Sql) => PromiseLike<T>) => retry(`${c.req.method} ${routePath(c)}`, colo(c), (sockets) => {
-  const sql = connect(c.env, sockets);
-  c.set("sql", sql);
-  return sql;
-}, run);
-// app.openapi() for a route that only reads: its handler is what is run again. No other route is, but
-// for the two of a push.
+// app.openapi() for a route that only reads the database: its handler is run again when the connection is lost
+// (retry() in db.ts), with that try's client as `sql`.
 const reads: typeof app.openapi = (route, handler, hook) => app.openapi(route, ((c: Context<AppEnv>, next: Next) =>
-  retried(c, async () => (handler as Handler<AppEnv>)(c, next))) as typeof handler, hook);
+  retry(c, async (sql) => {
+    c.set("sql", sql);
+    return (handler as Handler<AppEnv>)(c, next);
+  })) as typeof handler, hook);
 
 // Everything that writes needs the maintenance key. Unset means closed, not open.
 const sha = (s: string) => createHash("sha256").update(s).digest();
@@ -88,11 +79,6 @@ app.use("/data/*", cors({ exposeHeaders: ["content-range", "content-length", "et
 // schema). A 500's message can name internals, so it goes to the log, not the caller.
 app.onError((err, c) => {
   if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
-  // Not a bug here, and worth asking again (#372).
-  if (err instanceof Unavailable || lost(err)) {
-    if (lost(err)) logLoss(`${c.req.method} ${c.req.path}`, colo(c), err); // /admin, which is not retried
-    return c.json({ error: "the database cannot be reached now; try again" }, 503, { "retry-after": "5" });
-  }
   console.error(err);
   return c.json({ error: "internal server error" }, 500);
 });
@@ -320,7 +306,7 @@ app.openapi(createRoute({
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
   const rec = await readRecord(c.req.raw.body);
-  return c.json(await retried(c, (sql) => pushBuild(sql, who, rec)), 200);
+  return c.json(await retry(c, (sql) => pushBuild(sql, who, rec)), 200);
 });
 
 app.openapi(createRoute({
@@ -339,7 +325,7 @@ app.openapi(createRoute({
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
   const { id, sha256 } = c.req.valid("param");
-  await retried(c, (sql) => pushFile(c.env, sql, who, id, sha256, c.req.header("content-length"), c.req.raw.body));
+  await retry(c, (sql) => pushFile(c.env, sql, who, id, sha256, c.req.header("content-length"), c.req.raw.body));
   return c.json({ sha256, status: "stored" as const }, 200);
 });
 

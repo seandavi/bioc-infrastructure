@@ -3,7 +3,6 @@
 // build environment read out of the log. A missed one is unrecoverable, so a failure stops the
 // drain and the row waits, backing off, rather than being passed.
 import type { Sql } from "postgres";
-import { lost } from "./db.ts";
 import type { Env } from "./db.ts";
 import { fixedLength } from "./ingest.ts";
 import { branchVersion } from "./observe.ts";
@@ -432,7 +431,6 @@ export async function drain(
       n[saved || "gone"]++;
     } catch (e) {
       if (e instanceof OutOfSubrequests) return { status: "out_of_subrequests", ...counts(), released: await release() };
-      if (lost(e)) throw e; // says nothing about the job (#372); the lease runs out before the next tick
       const error = message(e);
       await sql`update capture_queue set attempts = attempts + 1, last_error = ${error}, lease = null,
         next_attempt_at = now() + least(interval '15 minutes' * power(2, least(attempts, 7)), interval '1 day')

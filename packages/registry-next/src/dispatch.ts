@@ -1,6 +1,6 @@
 // The GitHub workflows the cron starts with workflow_dispatch, because GitHub's schedule slipped
 // by 7 to 22 hours (#327; ADR 0020, "Cloudflare decides when; GitHub runs it"). Each dispatch is
-// recorded in workflow_dispatches first, and no workflow is dispatched again within MIN_GAP of the
+// recorded in workflow_dispatches, and no workflow is dispatched again within MIN_GAP of the
 // last, so the cron does not pile runs up; the workflows' concurrency groups keep any that do
 // overlap from running at once.
 import type { Sql } from "postgres";
@@ -31,9 +31,6 @@ export function checksPublishDue(revisions: Record<string, number>, last: LastDi
   return age >= SAFETY_NET || Object.entries(revisions).some(([v, r]) => last.revisions[v] !== r);
 }
 
-// GitHub's own no. A 5xx is not one: the workflow may have been started behind it.
-class Refused extends Error {}
-
 // One workflow_dispatch on main. Throws `HTTP <status>` unless GitHub accepted it, which needs a
 // token with Actions write on DISPATCH_REPO.
 export async function dispatchWorkflow(token: string, workflow: string, inputs: Record<string, string>,
@@ -45,32 +42,15 @@ export async function dispatchWorkflow(token: string, workflow: string, inputs: 
     body: JSON.stringify({ ref: "main", inputs }),
   });
   await res.body?.cancel().catch(() => {});
-  if (!res.ok) throw new (res.status < 500 ? Refused : Error)(`HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
 const lastDispatch = async (sql: Sql, workflow: string): Promise<LastDispatch | undefined> =>
   (await sql`select at, revisions from workflow_dispatches where workflow = ${workflow}`)[0] as LastDispatch | undefined;
 
-// Recorded, then sent, so that an answer lost after it was sent, the database's (#372) or GitHub's, never
-// sends it twice: at worst one is skipped, until it is due again after MIN_GAP or SAFETY_NET. Only GitHub's
-// refusal takes the record back. False when another tick recorded one since `last` was read.
-async function sendOnce(sql: Sql, workflow: string, now: number, last: LastDispatch | undefined, revisions: Record<string, number>,
-  send: () => Promise<void>): Promise<boolean> {
-  const at = new Date(now);
-  const mine = await sql`insert into workflow_dispatches (workflow, at, revisions) values (${workflow}, ${at}, ${sql.json(revisions)})
-    on conflict (workflow) do update set at = excluded.at, revisions = excluded.revisions
-      where workflow_dispatches.at <= ${new Date(now - MIN_GAP)} returning 1`;
-  if (!mine.length) return false;
-  try {
-    await send();
-  } catch (e) {
-    if (e instanceof Refused)
-      await (last ? sql`update workflow_dispatches set at = ${last.at}, revisions = ${sql.json(last.revisions)} where workflow = ${workflow} and at = ${at}`
-        : sql`delete from workflow_dispatches where workflow = ${workflow} and at = ${at}`);
-    throw e;
-  }
-  return true;
-}
+const recordDispatch = (sql: Sql, workflow: string, now: number, revisions: Record<string, number> = {}) =>
+  sql`insert into workflow_dispatches (workflow, at, revisions) values (${workflow}, ${new Date(now)}, ${sql.json(revisions)})
+    on conflict (workflow) do update set at = excluded.at, revisions = excluded.revisions`;
 
 // The devel version's compiled Linux binaries not yet checked, on both architectures, in the image
 // the checker last used there (every one, before its first check). The workflow checks devel only.
@@ -104,10 +84,10 @@ export async function dispatchBinaryCheck(env: Pick<Env, "GITHUB_DISPATCH_TOKEN"
   const token = dispatchToken(env);
   if (!token) return { status: "skipped" };
   const { bioc_version, pending } = await pendingBinaryCount(sql);
-  const last = await lastDispatch(sql, BINARY_CHECK);
-  if (!bioc_version || !binaryCheckDue(pending, last, now)
-    || !await sendOnce(sql, BINARY_CHECK, now, last, {}, () => dispatchWorkflow(token, BINARY_CHECK, { bioc_version }, f)))
+  if (!bioc_version || !binaryCheckDue(pending, await lastDispatch(sql, BINARY_CHECK), now))
     return { status: "not_due", counts: { pending, dispatched: 0 } };
+  await dispatchWorkflow(token, BINARY_CHECK, { bioc_version }, f);
+  await recordDispatch(sql, BINARY_CHECK, now);
   return { status: "dispatched", counts: { pending, dispatched: 1 } };
 }
 
@@ -115,9 +95,10 @@ export async function dispatchChecksPublish(env: Pick<Env, "GITHUB_DISPATCH_TOKE
   now = Date.now()): Promise<DispatchResult> {
   const token = dispatchToken(env);
   if (!token) return { status: "skipped" };
-  const revisions = await liveRevisions(sql), last = await lastDispatch(sql, CHECKS_PUBLISH);
-  if (!checksPublishDue(revisions, last, now)
-    || !await sendOnce(sql, CHECKS_PUBLISH, now, last, revisions, () => dispatchWorkflow(token, CHECKS_PUBLISH, {}, f)))
+  const revisions = await liveRevisions(sql);
+  if (!checksPublishDue(revisions, await lastDispatch(sql, CHECKS_PUBLISH), now))
     return { status: "not_due", counts: { dispatched: 0 } };
+  await dispatchWorkflow(token, CHECKS_PUBLISH, {}, f);
+  await recordDispatch(sql, CHECKS_PUBLISH, now, revisions);
   return { status: "dispatched", counts: { dispatched: 1 } };
 }

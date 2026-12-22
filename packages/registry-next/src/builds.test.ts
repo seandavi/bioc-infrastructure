@@ -10,7 +10,6 @@ import app from "./index.ts";
 import { BUILDS_PER_TICK, branchHead, claims, publishBuilds } from "./builds.ts";
 import type { BuildRow } from "./builds.ts";
 import { OutOfSubrequests } from "./capture.ts";
-import { DB_SOCKETS, connect, drop, lost } from "./db.ts";
 import { observe } from "./observe.ts";
 import { ASSIGNMENTS, BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import { materialize } from "./materialize.ts";
@@ -18,7 +17,6 @@ import {
   addBinaries, biocVersions, pendingBinaryChecks, publish, putCasObject, putPackageVersion, setBiocVersions, setKnownExternal, syncAssignments,
 } from "./store.ts";
 import { testDb } from "./testdb.ts";
-import { cutProxy, lossLog } from "./testproxy.ts";
 import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
@@ -691,52 +689,6 @@ test("a build that keeps failing hard is given up after five looks, and says so"
   assert.deepEqual((await step()).published.map((p) => p.package), ["gesel"]);
 });
 
-test("a lost database connection ends the call and counts against no build; the next call goes on (#372)", async () => {
-  const proxy = await cutProxy(db.url), log = lossLog(), lossy = { HYPERDRIVE: { connectionString: proxy.url } };
-  const step = async () => {
-    const s = connect(lossy);
-    try { return await publishBuilds({ BUCKET: store.bucket }, s, { fetch: git, write: files, again: () => connect(lossy, 1) }); }
-    finally { await drop(s); }
-  };
-  const row = async () => (({ outcome, attempts }) => [outcome, attempts])((await sql`select outcome, attempts from build_runs`)[0]);
-  const PUBLISH = /insert into publications/, COUNT = /update build_runs set attempts/;
-  try {
-    assign("gesel");
-    await syncAssignments(sql);
-    await build(1);
-    await sql`update build_runs set attempts = 4`;
-    // Where the look is counted, applied or not; in the look; and in publish().
-    for (const how of ["close", "reset"] as const) for (const when of ["before", "after"] as const) for (const at of [COUNT, /from known_external_deps/, PUBLISH]) {
-      Object.assign(proxy, { how, peak: 0, cuts: [{ at, when }] });
-      await assert.rejects(step(), lost, `${how} ${when} ${at}`);
-      assert.deepEqual([(await row())[1], proxy.cuts, (await current()).length], [4, [], 0], `${how} ${when} ${at}`);
-      assert.ok(proxy.peak <= DB_SOCKETS);
-    }
-    // Lost again where the count is taken back, it stays.
-    proxy.cuts = [{ at: PUBLISH, when: "before" }, { at: COUNT, when: "before" }];
-    await assert.rejects(step(), lost);
-    assert.deepEqual([await row(), log.lines.map((l) => l.step)], [["waiting", 5], ["cron/builds/attempts"]]);
-
-    // publish()'s commit went through and only its answer was lost: published once, its files the next call's.
-    await sql`update build_runs set attempts = 4`;
-    proxy.cuts = [{ at: PUBLISH, when: "commit" }];
-    await assert.rejects(step(), lost);
-    assert.deepEqual([(await current()).map((p) => p.build_id), await row()], [["1-1"], ["waiting", 4]]);
-    const r = await step();
-    assert.deepEqual([r.considered, r.written.length > 0, await row()], [0, true, ["published", 4]]);
-
-    // A verdict that was recorded stands.
-    await sql`truncate build_runs, publications cascade`;
-    await build(2, { edit: (r) => { for (const j of r.jobs) j.verdict = "ERROR"; } });
-    proxy.cuts = [{ at: /update build_runs set outcome/, when: "after" }];
-    await assert.rejects(step(), lost);
-    assert.deepEqual(await row(), ["rejected", 0]);
-  } finally {
-    log.restore();
-    await proxy.close();
-  }
-});
-
 test("each build has a budget of its own: five of near the most documents leave each other enough, and no sixth is started that could not be paid for", async () => {
   const docs = (pkg: string) => tgz({ [`${pkg}/DESCRIPTION`]: `Package: ${pkg}\nVersion: 1.1.1\n${SAID}NeedsCompilation: no\n`,
     ...Object.fromEntries(Array.from({ length: 480 }, (_, i) => [`${pkg}/inst/doc/${i}.R`, pkg])) });
@@ -895,6 +847,8 @@ test("the preview: slots claimed, slots served and what bioconductor.org would s
   assert.deepEqual(builds.map((b: any) => [b.id, b.bioc_version]).sort(), [["1-1", "3.25"], ["5-1", "3.24"]]);
   const { claimed, ...rest } = builds.find((b: any) => b.id === "1-1").slots;
   assert.deepEqual(claimed.sort(), ["linux|4.7|arm64|resolute", "linux|4.7|x86_64|resolute", "win|4.7|arm64|", "win|4.7|x86_64|"]);
+  rest.lost.sort(); // the database gives a publication's slots in no order
+  rest.bioconductor_org.lost.sort();
   assert.deepEqual(rest, { served: ["win|4.7|x86_64|"], lost: ["linux|4.7|arm64|resolute", "linux|4.7|x86_64|resolute", "win|4.6|x86_64|"],
     bioconductor_org: { served: [], lost: ["linux|4.7|arm64|resolute", "linux|4.7|x86_64|resolute"] } });
 });

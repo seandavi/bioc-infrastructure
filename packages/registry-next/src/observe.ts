@@ -3,7 +3,6 @@
 // observe() runs it against the database a bounded batch at a time, and every step is safe to
 // repeat, so calling it until `remaining` is 0 is the whole backfill.
 import type { Sql } from "postgres";
-import { lost } from "./db.ts";
 import type { Env } from "./db.ts";
 import {
   GATE_FAMILIES, binaryArtifacts, depConstraints, describe, gate, isoOrNull, packageNames, passingFamilies,
@@ -341,7 +340,6 @@ export async function observe(
         published.push({ bioc_version: c.bioc_version, repo: c.repo, repo_by: c.repo_by, package: c.package, version: c.version });
         touch(c.bioc_version, c.repo, c.package);
       } catch (e) {
-        if (lost(e)) throw e; // the call's end (#372): the next one plans again
         failed.push({ package: c.package, error: message(e) });
         held.add(c.package);
         remaining++;
@@ -359,7 +357,6 @@ export async function observe(
         touch(t.bioc_version, t.repo, t.package);
       }
     } catch (e) {
-      if (lost(e)) throw e;
       failed.push({ package: t.package, error: message(e) });
       remaining++;
     }
@@ -415,7 +412,6 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
       await setBiocViewsVocab(sql, v, ref, edges);
       vocab[v] = Object.keys(edges).length;
     } catch (e) {
-      if (lost(e)) throw e;
       vocab[v] = `failed, previous vocabulary kept: ${message(e)}`;
     }
     try {
@@ -437,7 +433,6 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
       await setKnownExternal(sql, v, [...names]);
       known[v] = names.size;
     } catch (e) {
-      if (lost(e)) throw e;
       known[v] = `failed, previous names kept: ${message(e)}`;
     }
   }

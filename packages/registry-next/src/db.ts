@@ -1,5 +1,8 @@
 import postgres from "postgres";
 import type { Sql, TransactionSql } from "postgres";
+import type { Context } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { routePath } from "hono/route";
 
 // Bindings.
 export type Env = {
@@ -21,11 +24,25 @@ export type Env = {
 // leaves one write its slot; a test holds the sum there.
 export const DB_SOCKETS = 2;
 
+// One client per request: Workers cannot share a socket between requests, and Hyperdrive
+// does the pooling. fetch_types saves a round trip per connection; no query here needs it.
+export const connect = (env: Pick<Env, "HYPERDRIVE">): Sql =>
+  postgres(env.HYPERDRIVE.connectionString, { max: DB_SOCKETS, fetch_types: false, onnotice() {} });
+
+// Closes a request's client after the response.
+export async function closeLater(c: Context, sql: Sql): Promise<void> {
+  const done = sql.end({ timeout: 5 });
+  try {
+    c.executionCtx.waitUntil(done);
+  } catch {
+    await done; // no ExecutionContext under app.request() in tests
+  }
+}
+
 // ---------- lost connections (#372) ----------
 
-// Hyperdrive closes a session now and then with a statement in flight. Only the driver's own word for it
-// counts: its two codes, and a socket's error, which names no database (R2 and fetch() fail with the same
-// words) but has the statement on it that the driver was waiting for.
+// Only the driver's own word for it: its two codes, or a socket's error with the statement on it that the
+// driver was waiting for. R2 and fetch() fail with the same words, without one.
 export function lost(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
   const code = String((e as { code?: unknown }).code ?? "");
@@ -33,71 +50,58 @@ export function lost(e: unknown): boolean {
     || ("query" in e && (/^E[A-Z]+$/.test(code) || e.message.startsWith("Network connection lost")));
 }
 
-// One line per loss, so that they can be counted (scripts/db-loss.py). `colo` is where the request entered
-// Cloudflare, not where the Worker ran.
-export function logLoss(step: string, colo: string | null, e: unknown, attempt = 1, elapsed_ms = 0, gave_up = true): void {
-  console.warn(JSON.stringify({ event: "db_lost", step, attempt, colo, elapsed_ms, gave_up,
-    error: (e as { code?: string }).code ?? (e as Error).message })); // the driver's message names the host
-}
-
-// The end of a client that lost a connection: what is still running on it fails from here on. postgres.js 3
-// would wait out any timeout for the lost one (porsager/postgres#1097). The quarter of a second is for its
-// other socket, which the driver never closes when it is told to while still opening it.
-export const drop = (sql: Sql): Promise<void> => sql.end({ timeout: 0.25 });
-
-// Retried in vain, and logged.
-export class Unavailable extends Error {}
-
-const TRIES = 3;
-
-// run(), on a new client each time, at most twice more when its connection is lost. A lost statement may
-// have been applied, so this is only for what may be done twice: reads, and the two push routes (push.ts
-// says why). open() makes a client of at most `sockets`: a retry's has one, so that even with one that drop()
-// could not close there are never more than DB_SOCKETS.
-// ponytail: a session closed before it is ready is none of this: postgres.js 3 opens another by itself, at
-// once and without end, for as long as the caller waits. No option of the driver bounds that.
-export async function retry<T>(step: string, colo: string | null, open: (sockets: number) => Sql, run: (sql: Sql) => PromiseLike<T>): Promise<T> {
-  const start = Date.now();
-  for (let attempt = 1; ; attempt++) {
-    const sql = open(attempt === 1 ? DB_SOCKETS : 1);
-    try {
-      return await run(sql);
-    } catch (e) {
-      if (!lost(e)) throw e;
-      logLoss(step, colo, e, attempt, Date.now() - start, attempt === TRIES);
-      await drop(sql);
-      if (attempt === TRIES) throw new Unavailable(`database unavailable: ${(e as Error).message}`, { cause: e });
-      await new Promise((r) => setTimeout(r, 100 * 5 ** (attempt - 1) * (0.5 + Math.random())));
-    }
-  }
-}
-
-// retry() for a read that has no client yet, and closes its own.
-export async function read<T>(env: Pick<Env, "HYPERDRIVE">, step: string, colo: string | null, run: (sql: Sql) => PromiseLike<T>): Promise<T> {
-  let sql: Sql | undefined;
-  try {
-    return await retry(step, colo, (sockets) => (sql = connect(env, sockets)), run);
-  } finally {
-    await sql?.end({ timeout: 5 });
-  }
-}
-
-// One client per request: Workers cannot share a socket between requests, and Hyperdrive
-// does the pooling. fetch_types saves a round trip per connection; no query here needs it.
-export function connect(env: Pick<Env, "HYPERDRIVE">, sockets = DB_SOCKETS): Sql {
-  const sql = postgres(env.HYPERDRIVE.connectionString, { max: sockets, fetch_types: false, connect_timeout: 5, onnotice() {} });
-  // A transaction whose connection is lost ends there: postgres.js 3 would write a rollback to the closed
-  // socket, an uncaught error. The server rolls back by itself.
+// The client of one try: one socket, and a begin() that postgres.js 3 gets wrong in two ways when the connection
+// is lost. It writes a rollback to the closed socket, an uncaught error (the server rolls back by itself); and
+// when the rollback of a failed statement is what is lost, it reports that and not the statement's error.
+function connectOnce(env: Pick<Env, "HYPERDRIVE">): Sql {
+  const sql = postgres(env.HYPERDRIVE.connectionString, { max: 1, fetch_types: false, connect_timeout: 5, onnotice() {} });
   const begin = sql.begin as (fn: (tx: TransactionSql) => unknown) => Promise<unknown>;
   return Object.assign(sql, { begin: (fn: (tx: TransactionSql) => unknown) => new Promise((resolve, reject) => {
+    let failed: { e: unknown } | undefined;
     begin(async (tx) => {
       try {
         return await fn(tx);
       } catch (e) {
-        if (!lost(e)) throw e;
-        reject(e);
-        return new Promise(() => {});
+        if (lost(e)) return reject(e), new Promise(() => {}); // never settles, so nothing is written
+        failed = { e };
+        throw e;
       }
-    }).then(resolve, reject);
+    }).then(resolve, (e) => reject(failed && lost(e) ? failed.e : e));
   }) }) as Sql;
+}
+
+const TRIES = 3;
+
+// run(), and at most twice more when its connection is lost, each time on a client of its own; then a 503. A lost
+// statement may have been applied, so this is only for what may be done twice: reads, and a push (push.ts says why).
+// run() must send one statement at a time. Then the lost socket is the only one there was, and nothing waits
+// for which the driver would open another, so the client is over before the next one starts. (With a second
+// statement waiting, the driver reconnects for it, and end() does not stop that.)
+// ponytail: a session closed before it is ready is reopened by postgres.js 3 itself, without end, as ever.
+export async function retry<T>(c: Context, run: (sql: Sql) => PromiseLike<T>): Promise<T> {
+  const start = Date.now();
+  for (let attempt = 1; ; attempt++) {
+    const sql = connectOnce(c.env);
+    try {
+      const r = await run(sql);
+      await closeLater(c, sql);
+      return r;
+    } catch (e) {
+      if (!lost(e)) {
+        await closeLater(c, sql);
+        throw e;
+      }
+      await sql.end({ timeout: 0 }); // no longer: the driver would wait for the lost statement
+      const gave_up = attempt === TRIES;
+      // Counted by scripts/db-loss.py. `colo` is where the request entered; the driver's message names the host.
+      console.warn(JSON.stringify({ event: "db_lost", step: `${c.req.method} ${routePath(c)}`, attempt,
+        colo: c.req.raw.cf?.colo ?? null, elapsed_ms: Date.now() - start, gave_up,
+        error: (e as { code?: string }).code ?? (e as Error).message }));
+      if (gave_up) {
+        c.header("retry-after", "5");
+        throw new HTTPException(503, { message: "the database cannot be reached now; try again", cause: e });
+      }
+      await new Promise((r) => setTimeout(r, 100 * 5 ** (attempt - 1) * (0.5 + Math.random())));
+    }
+  }
 }

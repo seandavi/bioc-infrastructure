@@ -7,7 +7,6 @@
 import type { Sql } from "postgres";
 import { Unavailable, installedPackage, reading } from "./binaries.ts";
 import { OutOfSubrequests, metered } from "./capture.ts";
-import { drop, logLoss, lost } from "./db.ts";
 import type { Env } from "./db.ts";
 import { normArch, rMinor } from "./dcf.ts";
 import { GATE_BAD, gate, isoOrNull, PKG_EXT, waveGateConfig } from "./gate.ts";
@@ -377,11 +376,10 @@ export type BuildsResult = {
 // what passes: each on its own, so that one that fails, or waits, holds up no other. A build is done
 // with once it is published and its repository's files are written, or superseded or rejected; stopped
 // anywhere, the next call goes on from what the database says.
-// A lost connection (#372) ends the call. `again` makes the client that then takes the look back.
 // ponytail: one at a time, not gated as a wave, so a package that needs another's new version is
 // published a call later than it.
 export async function publishBuilds(
-  env: Bucket, sql: Sql, opts: { limit?: number; fetch?: typeof fetch; write?: WriteRepos; again?: () => Sql } = {},
+  env: Bucket, sql: Sql, opts: { limit?: number; fetch?: typeof fetch; write?: WriteRepos } = {},
 ): Promise<BuildsResult> {
   const out: BuildsResult = { considered: 0, published: [], waiting: 0, superseded: 0, rejected: 0, failed: [], written: [] };
   const fail = (id: string, e: unknown) => {
@@ -402,10 +400,10 @@ export async function publishBuilds(
     const v = versions.find((x) => x.bioc_version === a.bioc_version);
     return b && v?.universe ? [{ package: a.package, gh_repo: b.gh_repo, branch: branchOf(v.universe, v.bioc_version) }] : [];
   });
-  const rows = !wanted.length ? [] : await sql`select ${COLS(sql)}, b.attempts from build_runs b
+  const rows = !wanted.length ? [] : await sql`select ${COLS(sql)} from build_runs b
     join jsonb_to_recordset(${sql.json(wanted)}) as w(package text, gh_repo text, branch text)
       on w.package = b.package and w.gh_repo = b.gh_repo and w.branch = ${BRANCH_OF(sql)}
-    where ${open} order by b.decided_at nulls first, b.run_id limit ${opts.limit ?? BUILDS_PER_TICK}` as unknown as (BuildRow & { attempts: number })[];
+    where ${open} order by b.decided_at nulls first, b.run_id limit ${opts.limit ?? BUILDS_PER_TICK}` as unknown as BuildRow[];
   const { ctx, forget } = context(env, sql, versions, opts.fetch ?? fetch, assigned, false);
 
   let spent = 0;
@@ -419,7 +417,7 @@ export async function publishBuilds(
     out.considered++;
     let reasons: Reason[] = [];
     try {
-      await sql`update build_runs set attempts = ${b.attempts + 1}, decided_at = now() where ${key}`;
+      await sql`update build_runs set attempts = attempts + 1, decided_at = now() where ${key}`;
       const d = await decide({ ...ctx, bucket: m.bucket, f: m.fetch }, b);
       reasons = d.reasons;
       const { package: pkg, version, tarball } = b.record;
@@ -453,21 +451,9 @@ export async function publishBuilds(
       out.published.push({ id, bioc_version: d.bioc_version!, repo: d.repo!, package: pkg!, version: version! });
       await sql`update build_runs set attempts = 0 where ${key}`;
     } catch (e) {
-      if (lost(e)) {
-        // It says nothing about the build, so the count is again what it was, unless the look had come to its
-        // end or was never counted. Once only: when this is lost too, one look of ATTEMPTS is spent.
-        const one = opts.again?.();
-        if (one) await one`update build_runs set attempts = ${b.attempts} where ${key} and attempts = ${b.attempts + 1}`
-          .catch((x: Error) => (lost(x) ? logLoss("cron/builds/attempts", null, x) : console.error("builds", id, x.message)));
-        if (one) await drop(one);
-        throw e;
-      }
       fail(id, e);
       await settle("waiting", [...reasons, { rule: "registry", ok: false, detail: "an error in the registry; tried again" }], false)
-        .catch((x) => {
-          if (lost(x)) throw x;
-          console.error("builds", id, message(x));
-        });
+        .catch((x) => console.error("builds", id, message(x)));
     } finally {
       spent += m.used();
     }
@@ -484,7 +470,6 @@ export async function publishBuilds(
         where p.build_id = ${BUILD_ID(sql)} and p.id in (select jsonb_array_elements(${sql.json(u.ids)})::bigint)
           and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)`;
     } catch (e) {
-      if (lost(e)) throw e;
       fail(`${u.bioc_version}/${u.repo}`, e);
     }
   }
@@ -509,11 +494,10 @@ function slotsOf(rec: RecordV2, binaries: BinaryIn[], current: CurrentPub | null
     const [os, r_minor, arch, distro] = s.split("|");
     return slotDirs({ os, r_minor, arch, distro }).length > 0;
   };
-  // Sorted: the database gives a publication's slots in no order.
-  const served = binaries.map(slot).filter(inRepo), gone = (current?.slots ?? []).filter((s) => inRepo(s) && !served.includes(s)).sort();
+  const served = binaries.map(slot).filter(inRepo), lost = (current?.slots ?? []).filter((s) => inRepo(s) && !served.includes(s));
   const there = (list: string[]) => list.filter((s) =>
     s.startsWith(`${ON_BIOCONDUCTOR_ORG.os}|`) && ON_BIOCONDUCTOR_ORG.bioc_versions.includes(bioc_version ?? ""));
-  return { claimed, served, lost: gone, bioconductor_org: { served: there(served), lost: there(gone) } };
+  return { claimed, served, lost, bioconductor_org: { served: there(served), lost: there(lost) } };
 }
 
 // What publishBuilds() would decide, were each package assigned to the builder that built it, with

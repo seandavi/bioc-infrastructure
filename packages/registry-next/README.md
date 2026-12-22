@@ -44,7 +44,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | path | what |
 |---|---|
 | `src/migrations.ts` | the schema, as append-only migrations, and `migrate()` |
-| `src/db.ts` | bindings, the database client, and what is done about a lost connection ([below](#lost-database-connections)) |
+| `src/db.ts` | bindings, the database client, and `retry()` for a [lost connection](#lost-database-connections) |
 | `src/index.ts` | the Worker: a Hono app whose routes also generate `/openapi.json` |
 | `src/gate.ts` | the propagation gate ([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)), pure |
 | `src/store.ts` | every query, including `publish()`, the one write path for a publication |
@@ -84,7 +84,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 |---|---|
 | `GET /` | A landing page: what the registry is, links to the API reference, status and source, and an install example. |
 | `GET /docs` | The API reference: `/openapi.json` rendered by Scalar in the browser. |
-| `POST /gate` | Read-only, and a simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. It believes the body and looks at no build, so it does not say that a pushed build is eligible: `GET /v1/builds/{id}` does. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`, and `simulation: true`. A candidate's `origin` is `r-universe` (the default) or a builder's id; for a package [assigned](#publishing-a-pushed-build) to a builder, an `assignment` rule says that only that builder's build propagates. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON; a route that reads the database answers 503 with `Retry-After` while it [cannot be reached](#lost-database-connections). |
+| `POST /gate` | Read-only, and a simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. It believes the body and looks at no build, so it does not say that a pushed build is eligible: `GET /v1/builds/{id}` does. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`, and `simulation: true`. A candidate's `origin` is `r-universe` (the default) or a builder's id; for a package [assigned](#publishing-a-pushed-build) to a builder, an `assignment` rule says that only that builder's build propagates. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
@@ -95,7 +95,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
-| `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503, with `Retry-After` when it is the database, while that or GitHub's signing keys cannot be reached: send the same again. See [Pushing a build](#pushing-a-build). |
+| `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys or [the database](#lost-database-connections) cannot be reached: send the same again. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
 | `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, received_at, stored_at, publication}`. `publication` is `{outcome, reasons: [{rule, ok, detail}], decided_at}`: whether and why the build was or was not published, `published` meaning that the repository's files are written ([below](#publishing-a-pushed-build)). 404 for a build that was not pushed. |
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
@@ -747,8 +747,8 @@ through these rules, in this order; the first that fails decides its outcome. Ev
   build is another run. `published` is said once the repository's files are written; between the
   publication's transaction and that it is `waiting`, for the rule `files`. `null` is not decided:
   `reasons` then has the rules that need only the record. A file that cannot be read from the store, or an
-  error here, is `waiting`, never a verdict; after errors in five looks in a row (a [lost database
-  connection](#lost-database-connections) does not count) the build is `failed` and not looked at again. To try it again:
+  error here, is `waiting`, never a verdict; after errors in five looks in a row the build is `failed` and
+  not looked at again. To try it again:
   `update build_runs set outcome = null, attempts = 0 where run_id = …`.
 - **A field the record leaves out** fails its rule, and the detail says what the builder must add.
 - **Binaries** go in r-universe's slots, under its file names, each by its own job's verdict: arm64's job
@@ -837,10 +837,8 @@ repository's workflows itself with `workflow_dispatch` on `main`
 
 Neither is dispatched within an hour of its last dispatch (`workflow_dispatches` keeps the time,
 and the revisions checks-publish was dispatched for), and each workflow's concurrency group makes
-a run dispatched while one is going wait for it. A dispatch is recorded before it is sent, so that an
-answer that is lost never sends it twice; at worst one is skipped until the next is due. One that
-GitHub refuses (a 4xx) is taken back: it is only the step's outcome on [`GET /status`](#get-status),
-and the next tick tries again. Neither stops the cron.
+a run dispatched while one is going wait for it. A refused dispatch is recorded only as the step's
+outcome on [`GET /status`](#get-status), and the next tick tries again; it never stops the cron.
 
 The dispatch needs the Worker secret `GITHUB_DISPATCH_TOKEN`: a fine-grained personal access token
 with access to `seandavi/bioc-infrastructure` only and the repository permission **Actions: Read
@@ -955,25 +953,20 @@ When no migration is pending, `npx wrangler deploy` as above does it all.
 
 ### Lost database connections
 
-Hyperdrive now and then closes a session with a statement in flight (`write CONNECTION_CLOSED`, or `Network
-connection lost.`), in bursts of minutes that some callers meet and others do not
-([#372](https://github.com/seandavi/bioc-infrastructure/issues/372)). The statement may have been applied.
+Hyperdrive now and then closes a session with a statement in flight, in bursts of minutes, mostly where the Worker
+runs at IAD ([#372](https://github.com/seandavi/bioc-infrastructure/issues/372)). The statement may have been applied.
+A public route that only reads, and the two routes of a [push](#pushing-a-build), whose writes change nothing the
+second time, are run again on a new client, at most twice; then the answer is 503 with `Retry-After`. Any other
+error is a 500, and so is a lost connection on `/admin`. The cron runs nothing again within a tick.
 
-- **Requests.** A route that only reads, and the two routes of a [push](#pushing-a-build), whose writes change
-  nothing the second time, are run again on a new client, at most twice. Then, and at once on `/admin`, the answer is
-  503 with `Retry-After`. Any other database error is a 500.
-- **The cron** runs no write again. The step ends, is `database` on [`GET /status`](#get-status), and is done by the
-  next tick; the other steps have clients of their own. A look at a pushed build that ended so does not count toward
-  its five, unless the statement that takes it back is lost too.
-
-Each loss is one line in the Worker's log: `{"event":"db_lost","step","attempt","colo","elapsed_ms","gave_up","error"}`.
-`colo` is where the request entered Cloudflare (null for the cron); where the Worker ran is only in the response's
-`cf-placement`. To count them, before and after a deploy:
+Each loss on those routes is one line in the Worker's log:
+`{"event":"db_lost","step","attempt","colo","elapsed_ms","gave_up","error"}`. `colo` is where the request entered
+Cloudflare; where the Worker ran is in the response's `cf-placement`. To count them:
 
 ```bash
-python3 scripts/db-loss.py probe --minutes 20          # what a client sees from here
+python3 scripts/db-loss.py probe --minutes 20                    # what a client sees from here
 npx wrangler tail bioc-registry-next --format json > tail.json   # then Ctrl-C
-python3 scripts/db-loss.py count tail.json             # what the Worker saw, also in tails from before the retries
+python3 scripts/db-loss.py count tail.json                       # what the Worker saw
 ```
 
 The database answers on the Postgres ports only. A network that blocks outbound 5432 cannot reach

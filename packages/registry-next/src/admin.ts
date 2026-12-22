@@ -5,7 +5,7 @@ import type { Sql } from "postgres";
 import { z } from "zod";
 import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
 import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
-import { DB_SOCKETS, connect, drop, logLoss, lost, read } from "./db.ts";
+import { connect } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
@@ -224,7 +224,7 @@ export default admin;
 // can name hosts, URLs or tokens. Messages go to the log only.
 export function errorCode(e: unknown): string {
   const name = (e as { name?: string })?.name, code = (e as { code?: unknown })?.code;
-  if (lost(e) || name === "PostgresError" || (typeof code === "string" && /^(CONNECT|CONNECTION_)/.test(code))) return "database";
+  if (name === "PostgresError" || (typeof code === "string" && /^(CONNECT|CONNECTION_)/.test(code))) return "database";
   const m = e instanceof Error ? e.message : String(e);
   const http = /\bHTTP (\d{3})\b/.exec(m);
   if (http?.[1] === "429" || /rate.?limit/i.test(m)) return "rate_limited";
@@ -239,28 +239,19 @@ const ok = (counts: Record<string, number> = {}): Outcome => ({ ok: true, code: 
 
 // One cron step, run, logged and its outcome upserted into cron_state for GET /status. A failed
 // step does not stop the next, and a failure to record the outcome only logs.
-// Each step has a client of its own. A lost connection (#372) ends its step, and nothing in it is run
-// again here: the next tick does it, from what the database says then. After one, clients have a single
-// socket, as retry()'s do.
-async function step<T>(tick: { env: Env; sockets: number }, name: string, run: (sql: Sql) => Promise<T>, judge: (r: T) => Outcome): Promise<void> {
-  let sql = connect(tick.env, tick.sockets), out: Outcome;
+async function step<T>(sql: Sql, name: string, run: () => Promise<T>, judge: (r: T) => Outcome): Promise<void> {
+  let out: Outcome;
   try {
-    const r = await run(sql);
+    const r = await run();
     console.log(name, JSON.stringify(r));
     out = judge(r);
   } catch (e) {
     console.log(name, "error", e instanceof Error ? e.message : String(e));
     out = { ok: false, code: errorCode(e), counts: {} };
-    if (lost(e)) {
-      logLoss(`cron/${name}`, null, e);
-      await drop(sql);
-      sql = connect(tick.env, tick.sockets = 1);
-    }
   }
   await sql`insert into cron_state (step, at, ok, code, counts) values (${name}, now(), ${out.ok}, ${out.code}, ${sql.json(out.counts)})
     on conflict (step) do update set at = excluded.at, ok = excluded.ok, code = excluded.code, counts = excluded.counts`
-    .catch((e: Error) => (lost(e) ? logLoss("cron/state", null, e) : console.error("cron_state", name, e.message)));
-  await sql.end({ timeout: 1 });
+    .catch((e: Error) => console.error("cron_state", name, e.message));
 }
 
 // ponytail: no Workflows. A 15-minute cron observing a bounded batch per tick covers steady
@@ -269,62 +260,64 @@ async function step<T>(tick: { env: Env; sockets: number }, name: string, run: (
 // package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
 // POST /admin/observe in a loop.
 export async function cron(base: Env, limit = 25): Promise<void> {
-  const tick = { env: base, sockets: DB_SOCKETS };
+  const sql = connect(base);
   // Counted, so the drain is given what poll and observe left of the subrequest limit.
   const m = metered(base.BUCKET, globalThis.fetch);
   const env = { ...base, BUCKET: m.bucket }, f = m.fetch;
-  // First, and only here (see syncAssignments()): what publishes below goes by it.
-  await step(tick, "assignments", (sql) => syncAssignments(sql), (changed) => ok({ assigned: ASSIGNMENTS.length, changed: Number(changed) }));
-  // Daily, and again at the next tick when the last one lost its database.
-  const [v] = await read(base, "cron/stale", null, (sql) => sql`select coalesce(max(updated_at) < now() - interval '1 day', true)
-    or exists (select 1 from cron_state where step = 'refresh' and code = 'database') as stale from bioc_versions`)
-    .catch((e: Error) => (console.error("stale", e.message), [{ stale: false }]));
-  // Neither a failed refresh nor a failed write stops observation; versions.json is written
-  // whenever it differs, so one that failed is retried on the next tick.
-  if (v.stale) await step(tick, "refresh", (sql) => refresh(sql, { fetch: f }), (r) => {
-    // A version whose names or vocabulary failed keeps its previous ones; the step is not ok.
-    const failed = [...Object.entries(r.known), ...Object.entries(r.vocab)]
-      .filter((e): e is [string, string] => typeof e[1] === "string" && e[1].startsWith("failed"));
-    const counts = { versions: r.versions.length, failed_versions: new Set(failed.map(([v]) => v)).size };
-    return failed.length ? { ok: false, code: errorCode(failed[0][1]), counts } : ok(counts);
-  });
-  await step(tick, "versions", (sql) => materializeVersions(env.BUCKET, sql), (w) => ok({ written: w.length }));
-  for (const u of UNIVERSES) {
-    // One universe failing must not stop the other, and a failed poll still observes what the
-    // last one archived.
-    await step(tick, `poll/${u}`, (sql) => poll(env, sql, u, f), (r) => ok({ archived: r.status === "archived" ? 1 : 0 }));
-    // A package that failed is not ok; one left for the next tick by the limit is.
-    await step(tick, `observe/${u}`, (sql) => observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) }), (r) => {
-      const counts = { published: r.published?.length ?? 0, topped_up: r.topped_up ?? 0,
-        failed: r.failed?.length ?? 0, remaining: r.remaining ?? 0 };
-      return r.failed?.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
-    });
-  }
-  // After observe, so a revision it moved is seen this tick. Skipped (no token) is not ok.
-  const dispatched = (r: DispatchResult): Outcome =>
-    r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
-  await step(tick, "dispatch/binary-check", (sql) => dispatchBinaryCheck(base, sql, f), dispatched);
-  await step(tick, "dispatch/checks-publish", (sql) => dispatchChecksPublish(base, sql, f), dispatched);
-  const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
-  // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
-  await step(tick, "capture", (sql) => capture(base, sql, { budget }), (r) => {
-    if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
-    const counts = { done: r.done, gone: r.gone, present: r.present };
-    return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
-  });
-  // Last: it reads what builders sent, and a file that takes the invocation down takes no other
-  // step with it. One that waits is fine; one that failed is not.
-  const pointers = { pointers: POINTERS_PER_CALL };
-  await step(tick, "builds", (sql) => publishBuilds(base, sql, { write: (t) => write(base, sql, t, pointers), again: () => connect(base, 1) }), (r) => {
-    const counts = { considered: r.considered, published: r.published.length, waiting: r.waiting,
-      superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
-    return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
-  });
-  // /status serves this, so a request never runs the aggregates.
   try {
-    await env.BUCKET.put("status.json", JSON.stringify(await read(base, "cron/status", null, statusSnapshot)),
-      { httpMetadata: { contentType: "application/json" } });
-  } catch (e) {
-    console.error("status.json", e instanceof Error ? e.message : String(e));
+    // First, and only here (see syncAssignments()): what publishes below goes by it.
+    await step(sql, "assignments", () => syncAssignments(sql), (changed) => ok({ assigned: ASSIGNMENTS.length, changed: Number(changed) }));
+    const [v] = await sql`select coalesce(max(updated_at) < now() - interval '1 day', true) as stale
+      from bioc_versions`;
+    // Neither a failed refresh nor a failed write stops observation; versions.json is written
+    // whenever it differs, so one that failed is retried on the next tick.
+    if (v.stale) await step(sql, "refresh", () => refresh(sql, { fetch: f }), (r) => {
+      // A version whose names or vocabulary failed keeps its previous ones; the step is not ok.
+      const failed = [...Object.entries(r.known), ...Object.entries(r.vocab)]
+        .filter((e): e is [string, string] => typeof e[1] === "string" && e[1].startsWith("failed"));
+      const counts = { versions: r.versions.length, failed_versions: new Set(failed.map(([v]) => v)).size };
+      return failed.length ? { ok: false, code: errorCode(failed[0][1]), counts } : ok(counts);
+    });
+    await step(sql, "versions", () => materializeVersions(env.BUCKET, sql), (w) => ok({ written: w.length }));
+    for (const u of UNIVERSES) {
+      // One universe failing must not stop the other, and a failed poll still observes what the
+      // last one archived.
+      await step(sql, `poll/${u}`, () => poll(env, sql, u, f), (r) => ok({ archived: r.status === "archived" ? 1 : 0 }));
+      // A package that failed is not ok; one left for the next tick by the limit is.
+      await step(sql, `observe/${u}`, () => observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) }), (r) => {
+        const counts = { published: r.published?.length ?? 0, topped_up: r.topped_up ?? 0,
+          failed: r.failed?.length ?? 0, remaining: r.remaining ?? 0 };
+        return r.failed?.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+      });
+    }
+    // After observe, so a revision it moved is seen this tick. Skipped (no token) is not ok.
+    const dispatched = (r: DispatchResult): Outcome =>
+      r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
+    await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
+    await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
+    const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
+    await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {
+      if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
+      const counts = { done: r.done, gone: r.gone, present: r.present };
+      return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
+    });
+    // Last: it reads what builders sent, and a file that takes the invocation down takes no other
+    // step with it. One that waits is fine; one that failed is not.
+    const pointers = { pointers: POINTERS_PER_CALL };
+    await step(sql, "builds", () => publishBuilds(base, sql, { write: (t) => write(base, sql, t, pointers) }), (r) => {
+      const counts = { considered: r.considered, published: r.published.length, waiting: r.waiting,
+        superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
+      return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+    });
+    // /status serves this, so a request never runs the aggregates.
+    try {
+      await env.BUCKET.put("status.json", JSON.stringify(await statusSnapshot(sql)),
+        { httpMetadata: { contentType: "application/json" } });
+    } catch (e) {
+      console.error("status.json", e instanceof Error ? e.message : String(e));
+    }
+  } finally {
+    await sql.end({ timeout: 5 });
   }
 }

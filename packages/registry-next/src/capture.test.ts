@@ -1,9 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
-import { connect, drop, lost } from "./db.ts";
 import { testDb } from "./testdb.ts";
-import { cutProxy } from "./testproxy.ts";
 import { testBucket } from "./testr2.ts";
 
 const db = await testDb();
@@ -414,23 +412,4 @@ test("drain: the subrequest budget running out releases what is left, without an
     [["pending", 0, 0]]);
   assert.equal((await db.sql`select count(*)::int as n from capture_queue where lease is not null`)[0].n, 0);
   await db.sql`delete from capture_queue`;
-});
-
-test("drain: a lost database connection ends it without an attempt; the lease runs out before the next tick (#372)", async () => {
-  await db.sql`delete from capture_queue`;
-  await enqueue(90, "log");
-  gh[`${API}/bioc/actions/jobs/90/logs`] = JOB_LOG;
-  const { bucket } = testBucket(), proxy = await cutProxy(db.url);
-  const s = connect({ HYPERDRIVE: { connectionString: proxy.url } });
-  try {
-    proxy.cuts = [{ at: /set status = /, when: "before" }];
-    await assert.rejects(drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, s, { fetch: github }), lost);
-    assert.deepEqual(await queue(), [{ job: 90, kind: "log", status: "pending", attempts: 0, last_error: null, wait_min: 10, done: false }]);
-    await db.sql`update capture_queue set next_attempt_at = now()`;
-    assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
-      { status: "drained", done: 0, gone: 0, present: 1, touched: [] });
-  } finally {
-    await drop(s);
-    await proxy.close();
-  }
 });
