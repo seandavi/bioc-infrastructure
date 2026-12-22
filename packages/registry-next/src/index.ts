@@ -318,7 +318,7 @@ app.openAPIRegistry.register("BuildRecordV2", RecordV2);
 const ID = z.string().openapi({ description: "<run_id>-<run_attempt>", example: "20412345678-1" });
 const pushErrors = {
   401: json(Err, "No token, or one that is invalid or expired"),
-  403: json(Err, "Not an allowlisted builder, workflow and branch, or a token for another run"),
+  403: json(Err, "Not an allowlisted builder, workflow, branch, event and environment, or a token for another run"),
   503: json(Err, "GitHub's signing keys cannot be read now; try again"),
 };
 
@@ -331,11 +331,11 @@ app.openapi(createRoute({
     ...pushErrors,
     409: json(Err, "This run attempt was recorded with a different record"),
     413: json(Err, "The record names a file over 100 MB; nothing is recorded"),
-    422: json(Err, "Not a valid build record v2, or its source tarball is not the package it says"),
+    422: json(Err, "Not a valid build record v2, or it gives a stored file another size"),
   },
 }), async (c) => {
   const who = await caller(c.req.header("authorization"));
-  return c.json(await pushBuild(c.env, c.get("sql"), who, await c.req.text()), 200);
+  return c.json(await pushBuild(c.get("sql"), who, c.req.raw.body), 200);
 });
 
 app.openapi(createRoute({

@@ -416,6 +416,9 @@ create index build_runs_run on build_runs (run_id, run_attempt);
 export async function migrate(sql: Sql): Promise<string[]> {
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(7203113)`;
+    // A migration waiting for a table's lock holds up every query that comes after it. So give up
+    // soon: the transaction rolls back, nothing is applied, and the call can be made again.
+    await tx`set local lock_timeout = '5s'`;
     await tx`create table if not exists schema_migrations (
       id text primary key, applied_at timestamptz not null default now())`;
     const done = new Set((await tx`select id from schema_migrations`).map((r) => r.id as string));

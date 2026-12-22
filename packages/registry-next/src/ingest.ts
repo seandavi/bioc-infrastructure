@@ -93,35 +93,25 @@ export type SourceExtra = {
   git_url?: string | null; git_branch?: string | null; git_commit?: string | null; git_commit_at?: string | null;
 };
 
-// The tarball itself is at fault, not the database or the bucket: trying again will not help.
-export class BadSource extends Error {}
-
 // Reads cas/{sha256} back through the inspector: its documents to docs/{sha256}/, its
 // DESCRIPTION and inventory to package_versions. Idempotent: an existing row means done. Bytes
 // that are not the expected package and version write nothing: the row's git fields and meta
-// are the caller's, and would otherwise stick to another package's version for good. They throw
-// BadSource, as unreadable bytes do.
+// are the caller's, and would otherwise stick to another package's version for good.
 export async function ingestSource(
   bucket: R2Bucket, sql: Sql, sha256: string, extra: SourceExtra, expect: { package: string; version: string },
 ): Promise<{ package: string; version: string }> {
   const [done] = await sql`select package, version from package_versions where src_sha256 = ${sha256}`;
   if (done && (done.package !== expect.package || done.version !== expect.version))
-    throw new BadSource(`source tarball is ${done.package} ${done.version}, not ${expect.package} ${expect.version}`);
+    throw new Error(`source tarball is ${done.package} ${done.version}, not ${expect.package} ${expect.version}`);
   if (done) return { package: done.package, version: done.version };
   const obj = await bucket.get(`cas/${sha256}`);
   if (!obj) throw new Error(`cas/${sha256} is not in the bucket`);
-  let putFailed = false;
   const ins = await inspectTarball(obj.body, {
     expect,
     onDoc: async (path, bytes) => {
-      try {
-        await bucket.put(`docs/${sha256}/${path}`, bytes, { httpMetadata: { contentType: contentType(path) } });
-      } catch (e) {
-        putFailed = true;
-        throw e;
-      }
+      await bucket.put(`docs/${sha256}/${path}`, bytes, { httpMetadata: { contentType: contentType(path) } });
     },
-  }).catch((e: Error) => { throw putFailed ? e : new BadSource(e.message); });
+  });
   if (ins.sha256 !== sha256) throw new Error(`cas/${sha256} holds bytes hashing to ${ins.sha256}`);
   await putPackageVersion(sql, {
     src_sha256: sha256, package: ins.package, version: ins.version,

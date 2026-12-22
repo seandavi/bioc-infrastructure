@@ -97,7 +97,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, received_at, stored_at}`. 404 for a build that was not pushed. |
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
-| `POST /admin/migrate` | Applies pending migrations. Needs `x-maint-key`, as every `/admin` route does. |
+| `POST /admin/migrate` | Applies pending migrations, all or none. Waits at most 5 seconds for a table another transaction holds, then answers 500 with nothing applied: call it again. Needs `x-maint-key`, as every `/admin` route does. |
 | `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
@@ -611,7 +611,7 @@ file the run built with its artifact and sha256. bioc-builder-toy writes it toda
   `intake` step also lists each builder's 30 newest completed runs and ingests up to 5 it has not
   (a failed one up to 5 tries), so a lost hint costs at most a few ticks.
 - **The allowlist** is `BUILDERS` in `src/intake.ts`: per GitHub repository (name and id), its workflow, the
-  branch that counts, the adapter (`record-v2`) and the trust level (`report` or `publish`). A
+  branch that counts, the event and environment a pushing job must have, the adapter (`record-v2`) and the trust level (`report` or `publish`). A
   change to who may build is a pull request. The hint names no adapter or contract: what a run is
   and how it is read is the allowlist's to say, never the sender's, and `record.json` carries
   `schema_version`.
@@ -619,12 +619,14 @@ file the run built with its artifact and sha256. bioc-builder-toy writes it toda
   workflow, or a record naming another run or attempt, is refused. The builder's trust is lowered to
   `report` when the run is on another branch than the pinned one, or the record's `source.git_url`
   is not `https://git.bioconductor.org/packages/{package}` (the builder takes any URL, forks
-  included). `reasons` says which. The record's own `builder.trust` is ignored.
+  included). `reasons` says which, without repeating the URL: reasons are public. The record's own `builder.trust` is ignored.
 - **Bytes.** Every file the record names is copied from its artifact into `cas/`: the zip's
   directory read by range, the entry streamed (inflated) into an R2 put that carries the record's
   sha256, so R2 refuses bytes that do not match and the run is `failed`. A file already in `cas/`
-  is not fetched. The source tarball then goes through the inspector into `package_versions`.
-- **Tables.** `build_runs`, one row per run attempt with the record, status, trust and reasons;
+  is not fetched. The source tarball is not opened: `package_versions` and `docs/` hold what
+  publications serve, and the first writer of a row wins, so a report must not write them. The
+  build's git facts stay in its record; publishing a build will read its tarball from `cas/`.
+- **Tables.** `build_runs`, one row per run attempt with the whole record, status, trust and reasons;
   `build_files`, each stored file keyed by artifact (two configs can build the same file name).
 
 Not yet: nothing is published from here, whatever the trust; the gate reading `build_runs` is
@@ -644,14 +646,25 @@ a builder delivers its own build, and keeps trying until it has a receipt.
 - **Identity.** The builder's job asks GitHub for an OIDC token (`permissions: id-token: write`) with
   audience `https://registry.bioconductor.org`, so it holds no secret. The registry checks the
   signature against GitHub's keys, the issuer, the audience and the dates (a minute of clock
-  difference is allowed), then the repository, its id, the workflow file and the branch against
-  `BUILDERS`. Unlike the pull, a run on another branch is refused, not lowered to `report`; so is a
-  `pull_request` run. The token's run and attempt must be the record's. A token is
+  difference is allowed), then the repository, its id, the workflow file, the branch and the event
+  (`workflow_dispatch`) against `BUILDERS`. Unlike the pull, a run on another branch is refused, not
+  lowered to `report`. The token's run and attempt must be the record's. A token is
   short-lived: ask for a new one when the registry answers 401 `expired`.
-- **One record per run attempt.** Records are compared as JSON values, so key order does not matter. A
-  different record is a 409; a re-run of the workflow is another attempt, and so another build.
-- **Files** go through the Worker, so none may be over 100 MB (100,000,000 bytes); a record naming a
-  larger one is refused with 413 and not recorded. Each file needs an artifact name of its own.
+- **The job** that pushes must be in the GitHub environment its `BUILDERS` entry names
+  (`environment: registry-push` for bioc-builder-toy). Any job with `id-token: write` can get a
+  token, and the environment is what tells the job that delivers from the others of the run.
+- **One record per run attempt.** Records are compared as whole JSON values, fields the schema does
+  not know included; key order and whitespace do not matter. A different record is a 409; a re-run of
+  the workflow is another attempt, and so another build.
+- **Limits.** A record is at most 1,000,000 bytes and names at most 64 files, each with an artifact
+  name of its own; a package, version, file or artifact name is at most 255 characters. Files go
+  through the Worker, so none may be over 100 MB (100,000,000 bytes); a record naming a larger one is
+  refused with 413. A refused record is not recorded.
+- **`stored` for a file** says that the bytes with that sha256 are here. For a file the registry
+  already holds, a `PUT` answers 200 without reading its body: the store is addressed by content, so
+  nothing sent can change it. The record's size is still checked against the stored object's.
+- **What a file holds** is not looked at: a tarball that is not the package the record names is stored
+  and gets its receipt. Publishing will have to check that.
 - **Beside the pull.** Both write `build_runs` and `build_files`. The sweep and the hint leave a pushed
   build alone. A push replaces a pull that failed or was refused; a run already ingested with the
   same record gets its receipt at once.

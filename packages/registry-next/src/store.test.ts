@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { connect } from "./db.ts";
-import { MIGRATIONS } from "./migrations.ts";
+import { MIGRATIONS, migrate } from "./migrations.ts";
 import { testDb } from "./testdb.ts";
 import {
   addBinaries, biocVersion, biocVersions, casDoc, changedSince, knownExternal, packageDoc, parseBiocConfig,
@@ -316,6 +316,29 @@ test("migration 0008 puts every existing publication and version at revision 1",
     assert.deepEqual((await old.sql`select bioc_version, revision::int from version_revisions order by 1`)
       .map((r) => [r.bioc_version, r.revision]), [["3.24", 1], ["3.25", 1]]);
     assert.deepEqual((await old.sql`select distinct revision::int from publications`).map((r) => r.revision), [1]);
+  } finally {
+    await old.close();
+  }
+});
+
+test("migrate() gives up on a table another transaction holds, applies nothing, and works when called again", async () => {
+  const old = await testDb({ migrate: false });
+  try {
+    const before = MIGRATIONS.slice(0, MIGRATIONS.findIndex((m) => m.id === "0017_pushed_builds"));
+    await old.sql`create table schema_migrations (id text primary key, applied_at timestamptz not null default now())`;
+    for (const m of before) {
+      await old.sql.unsafe(m.sql);
+      await old.sql`insert into schema_migrations (id) values (${m.id})`;
+    }
+    const pending = MIGRATIONS.slice(before.length).map((m) => m.id);
+    await old.sql.begin(async (tx) => {
+      await tx`insert into build_runs (gh_repo, run_id, run_attempt, builder, status) values ('a/b', 1, 1, 'x', 'ingested')`;
+      const waited = new Promise((_, no) => { setTimeout(no, 15_000, new Error("still waiting")).unref(); });
+      await assert.rejects(Promise.race([migrate(old.sql), waited]), { code: "55P03" }); // lock_not_available
+    });
+    assert.equal((await old.sql`select count(*)::int as n from schema_migrations`)[0].n, before.length);
+    assert.equal((await old.sql`select 1 from information_schema.columns where table_name = 'build_runs' and column_name = 'received_at'`).length, 0);
+    assert.deepEqual(await migrate(old.sql), pending);
   } finally {
     await old.close();
   }

@@ -7,9 +7,11 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import app from "./index.ts";
+import { ingestSource } from "./ingest.ts";
 import { BUILDERS, hint, sweep } from "./intake.ts";
 import type { GhRun } from "./intake.ts";
 import { AUDIENCE, jwksCache, verifyToken } from "./oidc.ts";
+import { pushBuild } from "./push.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -29,8 +31,9 @@ const jwk = (k: { publicKey: KeyObject }, kid: string) => ({ ...k.publicKey.expo
 const JWKS = "https://token.actions.githubusercontent.com/.well-known/jwks";
 // The app reads GitHub's keys with the global fetch; nothing else may use it.
 let keyFetches = 0;
-globalThis.fetch = (async (u: string) => {
+globalThis.fetch = (async (u: string, init: { cf?: object }) => {
   assert.equal(u, JWKS);
+  assert.deepEqual(init.cf, { cacheTtl: 60, cacheEverything: true }, "one fetch a minute for all isolates of a data center");
   keyFetches++;
   return Response.json({ keys: [jwk(github, "k1")] });
 }) as typeof fetch;
@@ -39,12 +42,13 @@ const toy = BUILDERS[0], REPO = toy.gh_repo;
 const now = () => Math.floor(Date.now() / 1000);
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
 const claims = (run: number, o: Record<string, unknown> = {}) => ({
-  iss: "https://token.actions.githubusercontent.com", aud: AUDIENCE, exp: now() + 300, nbf: now() - 5, iat: now() - 5,
+  iss: "https://token.actions.githubusercontent.com", aud: AUDIENCE, exp: now() + 300, nbf: now() - 600, iat: now() - 300,
   repository: REPO, repository_id: String(toy.gh_repo_id), workflow_ref: `${REPO}/${toy.workflow}@refs/heads/main`,
-  event_name: "workflow_dispatch", run_id: String(run), run_attempt: "1", ...o,
+  event_name: "workflow_dispatch", run_id: String(run), run_attempt: "1", environment: "registry-push",
+  job_workflow_ref: `${REPO}/${toy.workflow}@refs/heads/main`, ...o,
 });
-function sign(c: object, header: object = { alg: "RS256", kid: "k1", typ: "JWT" }, key = github.privateKey) {
-  const input = `${b64(header)}.${b64(c)}`;
+function sign(c: object | string, header: object = { alg: "RS256", kid: "k1", typ: "JWT" }, key = github.privateKey) {
+  const input = `${b64(header)}.${typeof c === "string" ? Buffer.from(c).toString("base64url") : b64(c)}`;
   return `${input}.${createSign("RSA-SHA256").update(input).sign(key).toString("base64url")}`;
 }
 
@@ -114,8 +118,6 @@ test("a build is pushed: missing files, each file, the receipt; every step again
   const files = await sql`select artifact, config, sha256 from build_files where run_id = 1 order by artifact`;
   assert.deepEqual(files.map((x) => [x.artifact, x.config, x.sha256]),
     [["package-docker", "docker-devel-x86_64", sha(bin)], ["package-source", "source", sha(src)]]);
-  const [pv] = await sql`select package, git_commit from package_versions where src_sha256 = ${sha(src)}`;
-  assert.deepEqual({ ...pv }, { package: "Toy", git_commit: "a".repeat(40) });
   assert.equal((await sql`select count(*)::int as n from publications`)[0].n, 0, "nothing is published");
 });
 
@@ -163,7 +165,10 @@ test("a source elsewhere than git.bioconductor.org is a report, and says so", as
     const fork = { git_url: "https://github.com/someone/Toy", commit: "a".repeat(40) };
     const r = await post(record(5, { source: fork }), sign(claims(5)));
     assert.deepEqual([r.body.trust, r.body.reasons],
-      ["report", ["source is https://github.com/someone/Toy, not https://git.bioconductor.org/packages/Toy"]]);
+      ["report", ["source is not the package's repository on git.bioconductor.org"]]);
+    const secret = { git_url: "https://user:hunter2@git.example/Toy?token=x", commit: "a".repeat(40) };
+    await post(record(15, { source: secret }), sign(claims(15)));
+    assert.doesNotMatch(JSON.stringify(await call("GET", "/v1/builds/15-1")), /hunter2|git\.example|token=x/, "GET is public");
     assert.equal((await post(record(6), sign(claims(6)))).body.trust, "publish");
   } finally {
     BUILDERS[0] = toy;
@@ -182,7 +187,15 @@ test("tokens: 401 for one that is not GitHub's, for us and in date; 403 for the 
     ["expired", sign(claims(7, { exp: now() - 120 })), 401, /expired/],
     ["not yet valid", sign(claims(7, { nbf: now() + 120 })), 401, /not valid yet/],
     ["issued in the future", sign(claims(7, { iat: now() + 120 })), 401, /not valid yet/],
-    ["no exp", sign(claims(7, { exp: undefined })), 401, /no exp/],
+    ["no exp", sign(claims(7, { exp: undefined })), 401, /exp: /],
+    ["an endless exp", sign(JSON.stringify(claims(7)).replace(/"exp":\d+/, '"exp":1e999')), 401, /exp: /],
+    ["expires before it was issued", sign(claims(7, { exp: now() - 30, iat: now() })), 401, /exp is not after/],
+    ["a run id that is not canonical", sign(claims(7, { run_id: "07" })), 401, /run_id: /],
+    ["a run id that is a number", sign(claims(7, { run_id: 7 })), 401, /run_id: /],
+    ["attempt 0", sign(claims(7, { run_attempt: "0" })), 401, /run_attempt: /],
+    ["no event", sign(claims(7, { event_name: undefined })), 401, /event_name: /],
+    ["over 8192 characters", sign(claims(7, { pad: "x".repeat(8192) })), 401, /too long/],
+    ["a kid over 128 characters", sign(claims(7), { alg: "RS256", kid: "k".repeat(129) }), 401, /named key/],
     ["wrong audience", sign(claims(7, { aud: "https://github.com/seandavi" })), 401, /audience/],
     ["wrong issuer", sign(claims(7, { iss: "https://evil.example" })), 401, /issuer/],
     ["tampered payload", `${h}.${b64(claims(8))}.${s}`, 401, /signature/],
@@ -197,6 +210,10 @@ test("tokens: 401 for one that is not GitHub's, for us and in date; 403 for the 
     ["another branch", sign(claims(7, { workflow_ref: `${REPO}/${toy.workflow}@refs/heads/fix/x` })), 403, /allowlisted/],
     ["pull_request", sign(claims(7, { event_name: "pull_request" })), 403, /pull_request/],
     ["pull_request_target", sign(claims(7, { event_name: "pull_request_target" })), 403, /pull_request_target/],
+    ["push", sign(claims(7, { event_name: "push" })), 403, /only workflow_dispatch/],
+    ["another job of the run", sign(claims(7, { environment: undefined })), 403, /registry-push environment/],
+    ["a job in another environment", sign(claims(7, { environment: "production" })), 403, /registry-push environment/],
+    ["a job of a reusable workflow", sign(claims(7, { job_workflow_ref: "someone/else/.github/workflows/x.yml@refs/heads/main" })), 403, /another workflow/],
     ["another run", sign(claims(8)), 403, /another run/],
     ["another attempt", sign(claims(7, { run_attempt: "2" })), 403, /another run/],
   ];
@@ -217,10 +234,19 @@ test("tokens: 401 for one that is not GitHub's, for us and in date; 403 for the 
 
 test("a clock a little off is allowed", async () => {
   const key = jwksCache();
-  assert.equal((await verifyToken(`Bearer ${sign(claims(1, { exp: now() - 30, nbf: now() + 30, iat: now() + 30 }))}`, key)).run_id, "1");
+  assert.equal((await verifyToken(`Bearer ${sign(claims(1, { exp: now() - 30, nbf: now() - 90, iat: now() - 90 }))}`, key)).run_id, "1");
+  assert.equal((await verifyToken(`Bearer ${sign(claims(1, { nbf: now() + 30, iat: now() + 30 }))}`, key)).run_id, "1");
+  // GitHub does not always send it.
+  assert.equal((await verifyToken(`Bearer ${sign(claims(1, { job_workflow_ref: undefined }))}`, key)).job_workflow_ref, undefined);
 });
 
-test("GitHub's keys: cached, read again for an unknown kid, at most five times a minute, and a 503 when unreadable", async () => {
+test("a token or kid too long to be GitHub's never reaches the keys", async () => {
+  const never = () => { throw new Error("looked up"); };
+  await assert.rejects(verifyToken(`Bearer ${sign(claims(1, { pad: "x".repeat(8192) }))}`, never), { status: 401 });
+  await assert.rejects(verifyToken(`Bearer ${sign(claims(1), { alg: "RS256", kid: "k".repeat(129) })}`, never), { status: 401 });
+});
+
+test("GitHub's keys: cached, read again for an unknown kid, at most five times a minute, and a 503 when unread", async () => {
   let t = 0, n = 0, keys = [jwk(github, "k1")], up = true;
   const key = jwksCache((async () => {
     n++;
@@ -228,7 +254,9 @@ test("GitHub's keys: cached, read again for an unknown kid, at most five times a
   }) as unknown as typeof fetch, () => t);
   assert.ok(await key("k1") && await key("k1"));
   assert.equal(n, 1);
-  for (let i = 0; i < 50; i++) assert.equal(await key(`junk${i}`), null);
+  for (let i = 0; i < 4; i++) assert.equal(await key(`junk${i}`), null);
+  // Not asked, so not known: the kid may be one GitHub has just begun to use.
+  for (let i = 0; i < 50; i++) await assert.rejects(key(`more${i}`), { status: 503 });
   assert.equal(n, 5);
   assert.ok(await key("k1"), "junk does not lock out a known key");
   t += 61_000;
@@ -253,6 +281,12 @@ test("records: 422 for a bad one, 413 for a file over 100 MB; nothing recorded",
     [record(9, { binaries: [binary(bin), binary(src)] }), 422, /same artifact/],
     [record(9, { jobs: [{ note: "\u0000" }] }), 422, /unsupported Unicode/],
     [record(9, { jobs: [{ note: "x".repeat(1_000_000) }] }), 422, /over 1000000/],
+    [record(9, { jobs: [{ note: "\u00e9".repeat(600_000) }] }), 422, /over 1000000 bytes/],
+    [JSON.stringify(record(9)).replace('"jobs":[]', `"jobs":[{"x":${"[".repeat(100_000)}${"]".repeat(100_000)}}]`), 422, /stack depth/],
+    [record(9, { binaries: Array.from({ length: 64 }, (_, i) => ({ ...binary(bin), artifact: `a${i}` })) }), 422, /at most 64 files/],
+    [record(9, { binaries: [binary(bin), { ...binary(bin), artifact: "b", size_bytes: 15 }] }), 422, /two sizes/],
+    [record(9, { binaries: [{ ...binary(bin), artifact: "a".repeat(256) }] }), 422, /artifact: /],
+    [record(9, { binaries: [{ ...binary(bin), file: "f".repeat(256) }] }), 422, /file: /],
     [record(9, { binaries: [{ ...binary(bin), size_bytes: 100_000_001 }] }), 413, /100 MB.*Toy_1.0.0_R/],
   ];
   for (const [rec, status, why] of bad) {
@@ -289,31 +323,115 @@ test("files: 422 for wrong bytes, a wrong size or one not in the record; 404 bef
   assert.match(r.body.error, /size_bytes is 15/);
 });
 
-test("a source tarball that is not the package it is named for never gets a receipt", async () => {
+test("a pushed build writes nothing that publications serve; whoever publishes the tarball says what it is", async () => {
   await fresh();
-  const other = tgz("Other", "2.0.0"), t = sign(claims(12)), rec = record(12, { tarball: tarball(other), binaries: [] });
+  const t = sign(claims(12)), rec = record(12, { source: { git_url: "https://evil.example/Toy", commit: "e".repeat(40) } });
   await post(rec, t);
-  await put("12-1", other, t);
-  const r = await post(rec, t);
-  assert.deepEqual(r, { status: 422, body: { error: "Toy_1.0.0.tar.gz: source tarball is Other 2.0.0, not Toy 1.0.0" } });
-  assert.equal((await call("GET", "/v1/builds/12-1")).body.status, "incomplete");
-  assert.match((await sql`select error from build_runs where run_id = 12`)[0].error, /Other 2.0.0/);
+  await put("12-1", src, t);
+  await put("12-1", bin, t);
+  assert.equal((await post(rec, t)).body.status, "stored");
+  assert.equal((await sql`select count(*)::int as n from package_versions`)[0].n, 0);
+  assert.deepEqual([...store.objects.keys()].filter((k) => !k.startsWith("cas/")), []);
+  // The observer, later, with r-universe's word for the same bytes.
+  await ingestSource(store.bucket, sql, sha(src), { git_url: "https://github.com/bioc/Toy", git_commit: "b".repeat(40), meta: { a: 1 } },
+    { package: "Toy", version: "1.0.0" });
+  const [pv] = await sql`select git_url, git_commit, meta from package_versions where src_sha256 = ${sha(src)}`;
+  assert.deepEqual({ ...pv }, { git_url: "https://github.com/bioc/Toy", git_commit: "b".repeat(40), meta: { a: 1 } });
 });
 
-test("a failure that is not the builder's is a 500, and the next POST finishes the build", async () => {
+test("a record's body is read no further than its cap", async () => {
+  let sent = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull(c) { sent++; c.enqueue(new Uint8Array(100_000).fill(32)); } });
+  const res = await app.request(`${HOST}/v1/builds`, {
+    method: "POST", body: endless, duplex: "half", headers: { authorization: `Bearer ${sign(claims(16))}` },
+  } as RequestInit, { HYPERDRIVE: { connectionString: db.url }, BUCKET: store.bucket });
+  assert.deepEqual([res.status, await res.json()], [422, { error: "record: over 1000000 bytes" }]);
+  assert.ok(sent < 15, `${sent} chunks of 100,000 bytes`);
+});
+
+const who = (run: number) => ({ b: toy, run: { id: run, run_attempt: 1, path: toy.workflow, head_branch: "main", repository: { full_name: REPO } } });
+
+test("64 files are stored by one insert, and only by the call that finished the build", async () => {
   await fresh();
-  const t = sign(claims(13)), rec = record(13, { binaries: [] });
-  await post(rec, t);
-  await put("13-1", src, t);
-  const bytes = store.objects.get(`cas/${sha(src)}`)!;
-  store.objects.delete(`cas/${sha(src)}`);
-  assert.deepEqual(await post(rec, t), { status: 500, body: { error: "internal server error" } });
-  store.objects.set(`cas/${sha(src)}`, bytes);
-  assert.equal((await post(rec, t)).body.status, "stored");
+  await sql.unsafe(`create table inserts (n int);
+    create function count_insert() returns trigger language plpgsql as 'begin insert into inserts values (1); return null; end';
+    create trigger count_insert after insert on build_files for each statement execute function count_insert()`);
+  const t = sign(claims(17));
+  const rec = record(17, { binaries: Array.from({ length: 63 }, (_, i) => ({ ...binary(bin), artifact: `package-${i}`, os: i ? "linux" : null })) });
+  try {
+    assert.deepEqual((await post(rec, t)).body.missing, [sha(src), sha(bin)]);
+    await put("17-1", src, t);
+    await put("17-1", bin, t);
+    // Another call finishes the build just before this one would.
+    const late = new Proxy(sql, {
+      get: (s, p) => p !== "begin" ? Reflect.get(s, p) : async (tx: never) => {
+        assert.equal((await post(rec, t)).body.status, "stored");
+        return s.begin(tx);
+      },
+    });
+    assert.equal((await pushBuild(late, who(17), new Blob([JSON.stringify(rec)]).stream())).status, "stored");
+    assert.equal((await sql`select count(*)::int as n from inserts`)[0].n, 1);
+  } finally {
+    await sql`drop trigger count_insert on build_files`;
+  }
+  const [n] = await sql`select count(*)::int as n, count(os)::int as os, count("check")::int as "check" from build_files where run_id = 17`;
+  assert.deepEqual({ ...n }, { n: 64, os: 62, check: 63 });
+});
+
+test("a stored object of another size than the record's: PUT is a 422 on reuse and on recovery, GET still answers", async () => {
+  await fresh();
+  const wrong = (run: number) => record(run, { binaries: [{ ...binary(bin), size_bytes: 15 }] });
+  const t = sign(claims(18));
+  await post(wrong(18), t);
+  await post(wrong(19), sign(claims(19)));
+  // In the bucket, verified by R2, its row never written.
+  await store.bucket.put(`cas/${sha(bin)}`, bin, { sha256: sha(bin) });
+  for (const [id, token, what] of [["18-1", t, "recovered"], ["19-1", sign(claims(19)), "reused"]]) {
+    const r = await put(id, bin, token, sha(bin), "15");
+    assert.deepEqual([r.status, /size_bytes is 15.* has 14 bytes/.test(r.body.error)], [422, true], what);
+  }
+  assert.equal((await sql`select size_bytes::int as n from cas_objects where sha256 = ${sha(bin)}`)[0].n, 14, "recorded as it is");
+  const g = await call("GET", "/v1/builds/18-1");
+  assert.deepEqual([g.status, g.body.status, g.body.missing], [200, "incomplete", [sha(src)]]);
+});
+
+test("a field the schema does not know counts: another job_id in a binary is another record", async () => {
+  await fresh();
+  const t = sign(claims(23)), rec = (job_id: number) => record(23, { binaries: [{ ...binary(bin), job_id }] });
+  assert.equal((await post(rec(1), t)).status, 200);
+  assert.equal((await post(rec(2), t)).status, 409);
+  assert.equal((await post(rec(1), t)).status, 200);
+  assert.equal((await sql`select record->'binaries'->0->>'job_id' as j from build_runs where run_id = 23`)[0].j, "1", "kept in full");
+  // Numbers a double cannot tell apart.
+  const big = (n: string) => JSON.stringify(record(24, { jobs: [{ n: 1 }] })).replace('"n":1', `"n":${n}`);
+  assert.equal((await post(big("9007199254740992"), sign(claims(24)))).status, 200);
+  assert.equal((await post(big("9007199254740993"), sign(claims(24)))).status, 409);
+});
+
+test("a receipt lists nothing missing, though another call stored the last file and finished the build meanwhile", async () => {
+  await fresh();
+  const t = sign(claims(25)), text = JSON.stringify(record(25));
+  await post(text, t);
+  let raced = false;
+  const slow = new Proxy(sql, {
+    apply(f, self, args: [TemplateStringsArray, ...unknown[]]) {
+      const q = Reflect.apply(f as never, self, args);
+      if (raced || !args[0][0].startsWith("select sha256")) return q;
+      raced = true;
+      return (q as Promise<unknown>).then(async (r) => {
+        await put("25-1", src, t);
+        await put("25-1", bin, t);
+        assert.equal((await post(text, t)).body.status, "stored");
+        return r;
+      });
+    },
+  });
+  const r = await pushBuild(slow, who(25), new Blob([text]).stream());
+  assert.deepEqual([raced, r.status, r.missing], [true, "stored", []]);
 });
 
 test("GET: 404 for an unknown id", async () => {
-  for (const id of ["999-1", "1", "x", "1-1-1", "99999999999999999999-1"])
+  for (const id of ["999-1", "1", "x", "1-1-1", "01-1", "1-01", "99999999999999999999-1"])
     assert.deepEqual(await call("GET", `/v1/builds/${id}`), { status: 404, body: { error: "not found" } });
 });
 
