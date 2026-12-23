@@ -40,13 +40,18 @@ export async function resolveFile(bucket: R2Bucket, path: string): Promise<Packa
   return fromMeta((await bucket.head(PREFIX + path))?.customMetadata);
 }
 
-// Makes the pointers under `prefix` ("3.24/bioc/") exactly `files`: publishes what is missing or
-// differs, then unpublishes what is no longer there, at most `budget.pointers` changes in all
-// (each change is one R2 call, and a Worker invocation has a subrequest limit). The budget is
-// decremented by what was done, so callers can share one. Returns the changes left undone.
-export async function syncFiles(
+// Making the pointers under `prefix` ("3.24/bioc/") exactly `files` takes two calls, with the index
+// files written between them: publishChanged() before, for what the new indexes name, and
+// unpublishStale() after, for what the old ones did. So an index never names a file already gone,
+// wherever a rewrite stops (#368). Together they make at most `budget.pointers` changes (each may be
+// one R2 call, and a Worker invocation has a subrequest limit); the budget is decremented by what
+// was done, so callers can share one.
+
+// Publishes the pointers that are missing or differ. Returns how many the budget left undone, and
+// the paths with a pointer that are no longer in `files`.
+export async function publishChanged(
   bucket: R2Bucket, prefix: string, files: Map<string, PackageFile>, budget: { pointers: number },
-): Promise<number> {
+): Promise<{ left: number; stale: string[] }> {
   const have = new Map<string, Record<string, string> | undefined>();
   let cursor: string | undefined;
   do {
@@ -58,17 +63,20 @@ export async function syncFiles(
   const same = (a: Record<string, string> | undefined, b: Record<string, string>) =>
     !!a && Object.keys(b).every((k) => a[k] === b[k]) && Object.keys(a).length === Object.keys(b).length;
   const publish = [...files].filter(([p, f]) => !same(have.get(p), toMeta(f)));
-  const stale = [...have.keys()].filter((p) => !files.has(p));
-
-  // New files first: they are what an index about to be written names.
   const now = publish.slice(0, Math.max(0, budget.pointers));
   budget.pointers -= now.length;
   // ponytail: one put per pointer, four in flight (the database's idle sockets share the
   // request's six connections, db.ts); R2 has no batch put.
   for (let i = 0; i < now.length; i += 4)
     await Promise.all(now.slice(i, i + 4).map(([p, f]) => publishFile(bucket, p, f)));
+  return { left: publish.length - now.length, stale: [...have.keys()].filter((p) => !files.has(p)) };
+}
+
+// Unpublishes publishChanged()'s stale paths, once no index names them. Returns how many the budget
+// left undone: all of them when it did not reach every new pointer.
+export async function unpublishStale(bucket: R2Bucket, stale: string[], budget: { pointers: number }): Promise<number> {
   const gone = stale.slice(0, Math.max(0, budget.pointers));
   budget.pointers -= gone.length;
   await unpublishFile(bucket, gone);
-  return publish.length - now.length + stale.length - gone.length;
+  return stale.length - gone.length;
 }

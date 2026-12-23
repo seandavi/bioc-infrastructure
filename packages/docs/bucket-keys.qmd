@@ -86,7 +86,7 @@ bytes. A reader can serve a repository's files with no index to parse and no dat
 |---|---|---|
 | `pkg/{bioc_version}/{repo}/{path}` | registry-next, when it rewrites the repository (`materialize`) | The pointer of the file served at `/packages/{bioc_version}/{repo}/{path}`. An empty object; its custom metadata says which bytes to serve and how (below). |
 | `cas/{sha256}` | registry-next, when an artifact enters the store, or an archived release's `VIEWS` file is imported | The bytes. Never changes once written; `etag` is its md5. |
-| `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the pointers | Served as stored. Rewritten in place, so never immutable. |
+| `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the new pointers and before stale ones are deleted | Served as stored. Rewritten in place, so never immutable. |
 | `packages/versions.json` | registry-next, when `config.yaml` changes | `{release, devel, versions}`: which numbered version `release` and `devel` stand for. |
 
 `{bioc_version}` is always a number (`3.24`); `release` and `devel` are resolved through
@@ -115,8 +115,9 @@ be renamed.
 
 The rules a reader may rely on:
 
-- A rewrite writes a repository's pointers before its index files, so an index never names a file
-  without a pointer, and deletes the pointers of files it no longer serves.
+- A rewrite writes a repository's new pointers, then its index files, then deletes the pointers of
+  files it no longer serves, so an index never names a file without a pointer, even when a rewrite
+  stops partway.
 - A pointer changes only when its file does (a new build, or a seed replaced); the bytes it names
   never do.
 - **Until the backfill is done**, a file can still lack a pointer: registry-next writes at most a
