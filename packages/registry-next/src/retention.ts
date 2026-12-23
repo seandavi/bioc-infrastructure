@@ -7,6 +7,7 @@
 // of archived releases, packages/, pkg/, obs/, history/).
 import type { Sql, TransactionSql } from "postgres";
 import { captureKey } from "./capture.ts";
+import { BUILDERS } from "./record.ts";
 
 export const FILE_DAYS = 90;     // a package file, from when it was replaced or can no longer be published
 export const LOG_MONTHS = 18;    // a job's log, from when the job finished
@@ -16,6 +17,11 @@ export const LOG_MONTHS = 18;    // a job's log, from when the job finished
 export type Due = { key: string; bytes: number | null; builder: string; reason: string; since: Date };
 
 type Db = Sql | TransactionSql;
+
+// A builder's id in SQL, as what tells builders apart: its repository's id on GitHub, which a rename does not
+// change, so what is built under the new name replaces what was built under the old. Any other id is itself.
+const REPO_IDS = Object.fromEntries(BUILDERS.map((b) => [b.id, String(b.gh_repo_id)]));
+const oneBuilder = (sql: Db, id: ReturnType<Db>) => sql`coalesce(${sql.json(REPO_IDS)}::jsonb->>${id}, ${id})`;
 
 // Package files: cas/ objects that nothing holds any more. Every reference to an object is a row of `refs`,
 // with when it let go (null: it still holds), and an object is due FILE_DAYS after the last one did. A new
@@ -29,7 +35,7 @@ type Db = Sql | TransactionSql;
 // |                                  | replaces it; or, for a build that only waits for a dependency, its  |
 // |                                  | Bioconductor version closes: the next one is released               |
 //
-// Age alone never makes a file due, nor does a build that failed without files replace one. binary_checks also
+// The same builder: renamed or not (oneBuilder()). Age alone never makes a file due, nor does a build that failed without files replace one. binary_checks also
 // refers to files, but holds none: a check is a record about a file. An object that no row refers to is not
 // returned: the policy does not say when its time would start.
 export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
@@ -44,7 +50,7 @@ export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
       from bioc_versions),
     at as (
       select b.*, min(arrived) filter (where has_files and package is not null and bioc_version is not null)
-          over (partition by builder, package, bioc_version order by run_id, run_attempt
+          over (partition by ${oneBuilder(sql, sql`builder`)}, package, bioc_version order by run_id, run_attempt
             rows between 1 following and unbounded following) as newer,
         case when outcome = 'waiting' and decision @> '[{"rule": "deps", "ok": false}]'
           then v.next_released::timestamp at time zone 'utc' end as closing
@@ -82,11 +88,13 @@ export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
 
 // Job logs: LOG_MONTHS after the job finished, but for each builder, package, Bioconductor version and
 // config the newest log there is stays, whatever its age. A job of no known version (an r-universe build that
-// failed) counts with those of its universe.
+// failed) counts with those of its universe. A job pushed again by a later attempt has a log under each id, with
+// one finishing time: the highest id is the newest, and the other goes as an older log does.
 export async function dueLogs(sql: Db, at = new Date()): Promise<Due[]> {
   const rows = await sql`with logs as (
       select q.builder, q.universe, q.job, q.bytes, coalesce(r.built_at, r.first_obs_ts) as finished,
-        row_number() over (partition by r.builder, r.package, coalesce(r.bioc_version, r.universe), r.config
+        row_number() over (partition by ${oneBuilder(sql, sql`r.builder`)}, r.package,
+            coalesce(r.bioc_version, ${oneBuilder(sql, sql`r.universe`)}), r.config
           order by coalesce(r.built_at, r.first_obs_ts) desc, r.job desc) as nth
       from capture_queue q join job_runs r using (builder, universe, job)
       where q.kind = 'log' and q.status = 'done' and q.expired_at is null)

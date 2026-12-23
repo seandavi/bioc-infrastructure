@@ -543,14 +543,12 @@ test("outputs refused: who, which job, what; nothing stored", async () => {
   assert.equal((await output("52-1", 521, "log", "x", t)).status, 404, "before the record");
   const { inherited: _, ...unsaid } = ran(523, "bioc-checks");
   await post(record(52, { jobs: [ran(521, "source"), ran(522, "linux-devel-x86_64", { inherited: true }), unsaid, {}, ran(1.5, "odd"), ran(521, "twice")] }), t);
-  assert.deepEqual((await call("GET", "/v1/builds/52-1")).body.outputs_missing, missing(521));
+  assert.deepEqual((await call("GET", "/v1/builds/52-1")).body.outputs_missing, missing(521, 522, 523), "whatever it says of inherited, once each, by a usable id");
   const check = (o: unknown) => output("52-1", 521, "check", typeof o === "string" ? o : JSON.stringify(o), t);
   const cases: [string, ReturnType<typeof output>, number, RegExp][] = [
     ["no token", call("PUT", "/v1/builds/52-1/jobs/521/log", undefined, z), 401, /token/],
     ["another run's token", output("52-1", 521, "log", "x", sign(claims(53))), 403, /token is for build 53-1/],
     ["another job of the run", output("52-1", 521, "log", "x", sign(claims(52, { environment: undefined }))), 403, /environment/],
-    ["a job of an earlier attempt", output("52-1", 522, "log", "x", t), 422, /names no job 522 that ran in this attempt/],
-    ["one that does not say", output("52-1", 523, "log", "x", t), 422, /names no job 523/],
     ["no job of the build", output("52-1", 999, "log", "x", t), 422, /names no job 999/],
     ["not a number", output("52-1", "0521", "log", "x", t), 422, /names no job 0521/],
     ["another type", output("52-1", 521, "log", "x", t, { "content-type": "text/plain" }), 422, /content-type is text\/plain/],
@@ -597,7 +595,7 @@ test("our jobs change nothing said about r-universe's: siblings, last_pass, chec
   const before = await said();
   // Two of our builds of the same version, newer than r-universe's; the second also claims one of its job ids.
   for (const [run, jobs] of [[55, [ran(551, "source"), ran(552, "linux-devel-x86_64"), ran(553, null)]],
-    [56, [ran(561, "source", { verdict: "ERROR" }), ran(61, "bioc-checks")]]] as [number, ReturnType<typeof ran>[]][]) {
+    [56, [ran(561, "source", { verdict: "ERROR", completed_at: "2026-12-22T03:09:00Z" }), ran(61, "bioc-checks")]]] as [number, ReturnType<typeof ran>[]][]) {
     const t = sign(claims(run));
     await post(record(run, { jobs }), t);
     for (const j of jobs) assert.equal((await output(`${run}-1`, j.job_id, "log", "ours", t)).status, 200);
@@ -611,6 +609,26 @@ test("our jobs change nothing said about r-universe's: siblings, last_pass, chec
   assert.deepEqual(ours.siblings.map((s) => [s.config, s.job]), [["bioc-checks", 61], ["linux-devel-x86_64", 552], ["source", 561]]);
   assert.equal(ours.last_pass!.job, 551);
   assert.equal((await sql`select count(*)::int as n from gate_decisions`)[0].n, 0);
+});
+
+test("a push made again by a later attempt: its jobs are inherited, their logs taken, and none is newer or before itself", async () => {
+  await jobsFresh();
+  const again = { completed_at: "2026-12-22T05:00:00Z" };
+  await post(record(57, { jobs: [ran(571, "source"), ran(572, "bioc-checks")] }), sign(claims(57)));
+  await post(record(58, { jobs: [ran(581, "source", again)] }), sign(claims(58)));
+  // After a newer run: the first one's jobs under new ids, with their old times.
+  const t = sign(claims(57, { run_attempt: "2" })), inherited = { inherited: true };
+  const rec = record(57, { builder: { ...record(57).builder, run_attempt: 2 }, jobs: [ran(573, "source", inherited), ran(574, "bioc-checks", inherited)] });
+  assert.deepEqual((await post(rec, t)).body.outputs_missing, missing(573, 574));
+  for (const job of [573, 574]) assert.equal((await output("57-2", job, "log", `log ${job}`, t)).status, 200);
+  assert.equal((await output("57-2", 573, "check", JSON.stringify({ "00check.log": "x" }), t)).status, 200);
+  assert.deepEqual((await call("GET", "/v1/builds/57-2")).body.outputs_missing, []);
+  assert.equal(await (await read("/logs/573")).text(), "log 573");
+  const doc = async (job: number) => (await jobDoc(sql, job))!;
+  for (const job of [571, 573, 581])
+    assert.deepEqual((await doc(job)).siblings.map((s) => [s.config, s.job]), [["bioc-checks", 574], ["source", 581]]);
+  assert.deepEqual([(await doc(571)).last_pass, (await doc(573)).last_pass], [null, null], "the same job is not one before it");
+  assert.equal((await doc(581)).last_pass!.job, 573);
 });
 
 test("GET: 404 for an unknown id", async () => {

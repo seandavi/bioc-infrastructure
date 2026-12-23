@@ -690,7 +690,9 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
 
 // One build job: its row, the other configs' newest jobs for the same package version, the
 // newest passing job of the same config before it, both of the same builder, and what has been captured.
-// Null when unknown. A job id is one builder's; were another's record to claim it, r-universe's own stands.
+// Null when unknown. Newest is by when the registry first saw a job, but for a pushed build's by when it
+// finished: a later attempt pushes the job again under another id (push.ts), and that is not a job before it.
+// A job id is one builder's; were another's record to claim it, r-universe's own stands.
 // Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
 export async function jobDoc(sql: Db, job: number) {
   const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
@@ -698,14 +700,16 @@ export async function jobDoc(sql: Db, job: number) {
     from job_runs where job = ${job} order by builder <> 'r-universe', builder, universe limit 1`;
   if (!run) return null;
   const same = sql`builder = ${run.builder} and universe = ${run.universe} and package = ${run.package}`;
+  const at = run.build_id ? sql`coalesce(built_at, first_obs_ts)` : sql`first_obs_ts`;
+  const before = run.build_id ? sql`${at} < ${run.built_at ?? run.first_obs_ts}` : sql`${at} <= ${run.first_obs_ts}`;
   const siblings = await sql`select distinct on (config) config, "check", r, time_s, job::float8 as job, failure
     from job_runs where ${same} and version is not distinct from ${run.version}
       and bioc_version is not distinct from ${run.bioc_version} and config is not null
-    order by config, first_obs_ts desc, job desc`;
+    order by config, ${at} desc, job desc`;
   const [last_pass] = await sql`select job::float8 as job, version, commit, "check", r, built_at from job_runs
-    where ${same} and config = ${run.config} and job <> ${run.job} and first_obs_ts <= ${run.first_obs_ts}
+    where ${same} and config = ${run.config} and job <> ${run.job} and ${before}
       and "check" in ('OK', 'NOTE', 'WARNING')
-    order by first_obs_ts desc, job desc limit 1`;
+    order by ${at} desc, job desc limit 1`;
   const captured = Object.fromEntries((await sql`select kind, status from capture_queue
     where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`).map((c) => [c.kind, c.status]));
   const { universe, build_id, ...rest } = run;

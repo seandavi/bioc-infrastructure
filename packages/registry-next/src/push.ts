@@ -106,18 +106,19 @@ async function insertFiles(tx: TransactionSql, { b, run }: Caller, rec: RecordV2
 
 // ---------- jobs ----------
 
-type RanJob = Record<string, unknown> & { job_id: number };
-// The jobs that ran in this attempt, once each: their logs are this build's to send. One the record takes
-// over from an earlier attempt, or does not say of, is not.
-function ranJobs(rec: RecordV2): RanJob[] {
-  const jobs = rec.jobs.filter((j): j is RanJob => j.inherited === false && Number.isSafeInteger(j.job_id)
-    && (j.job_id as number) > 0 && (j.job_id as number) < 1e15);
+type RecordJob = Record<string, unknown> & { job_id: number };
+// The jobs a record names by a usable id, once each. The inherited ones too, which ran in an earlier attempt:
+// a push that failed can be made again by running only the last jobs again, and then every other one is
+// inherited. GitHub lists such a job under a new id with its old times, and serves its log there, so one job
+// can have a row, and a log, per attempt: what asks which job is newest goes by when it finished.
+function recordJobs(rec: RecordV2): RecordJob[] {
+  const jobs = rec.jobs.filter((j): j is RecordJob => Number.isSafeInteger(j.job_id) && (j.job_id as number) > 0 && (j.job_id as number) < 1e15);
   return [...new Map(jobs.map((j) => [j.job_id, j])).values()];
 }
 
 // Each of them into job_runs, once. `failure` stays false there: it is r-universe's _failure, a newer commit's
 // build beside the one it shows.
-async function insertJobs(sql: Sql, { b, run }: Caller, rec: RecordV2, jobs: RanJob[], bioc_version: string | null) {
+async function insertJobs(sql: Sql, { b, run }: Caller, rec: RecordV2, jobs: RecordJob[], bioc_version: string | null) {
   const str = (v: unknown) => (typeof v === "string" ? v : null);
   const when = (v: unknown) => (/^\d{4}-/.test(str(v) ?? "") ? isoOrNull(v as string) : null);
   const rows = jobs.map((j) => {
@@ -133,7 +134,7 @@ async function insertJobs(sql: Sql, { b, run }: Caller, rec: RecordV2, jobs: Ran
     on conflict do nothing`;
 }
 
-async function outputsMissing(sql: Sql, builder: string, jobs: RanJob[]): Promise<MissingOutput[]> {
+async function outputsMissing(sql: Sql, builder: string, jobs: RecordJob[]): Promise<MissingOutput[]> {
   const have = new Set((await sql`select job::float8 as job from capture_queue where builder = ${builder} and universe = ${builder}
     and kind = 'log' and status = 'done' and job in (select jsonb_array_elements(${sql.json(jobs.map((j) => j.job_id))})::bigint)`)
     .map((r) => r.job as number));
@@ -171,7 +172,7 @@ export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStre
   const [row] = await sql`select status, trust, reasons, record = ${text}::text::jsonb as same from build_runs where ${key}`;
   if (!row.same) throw err(409, `build ${idOf(run)} was recorded with a different record`);
   // On every call: a build can have been recorded by the Worker of before.
-  const jobs = ranJobs(rec);
+  const jobs = recordJobs(rec);
   await insertJobs(sql, { b, run }, rec, jobs, bioc_version);
   const outputs_missing = await outputsMissing(sql, b.id, jobs);
   const receipt = (status: Status): Receipt => ({
@@ -272,8 +273,8 @@ export async function pushOutput(
   head: { type: string | undefined; length: string | undefined }, body: ReadableStream<Uint8Array> | null,
 ): Promise<void> {
   const rec = await pushedRecord(sql, who, id), universe = who.b.id, key = captureKey(kind, universe, job_id);
-  if (!ranJobs(rec).some((j) => String(j.job_id) === job_id))
-    throw err(422, `the record of build ${id} names no job ${job_id} that ran in this attempt`);
+  if (!recordJobs(rec).some((j) => String(j.job_id) === job_id))
+    throw err(422, `the record of build ${id} names no job ${job_id}`);
   if ((await sql`select 1 from capture_queue where builder = ${universe} and universe = ${universe} and job = ${job_id}
     and kind = ${kind}`).length) return;
   if (head.type !== "application/gzip") throw err(422, `content-type is ${head.type ?? "missing"}, not application/gzip`);
@@ -310,7 +311,7 @@ export async function build(sql: Sql, id: string): Promise<Build | null> {
   return {
     ...rest, id, run_id: Number(m[1]), run_attempt: Number(m[2]),
     missing: row.status === "stored" ? [] : missingOf(files, await storedSizes(sql, files)),
-    outputs_missing: await outputsMissing(sql, row.builder, ranJobs(record as RecordV2)),
+    outputs_missing: await outputsMissing(sql, row.builder, recordJobs(record as RecordV2)),
     received_at: received_at.toISOString(), stored_at: stored_at?.toISOString() ?? null,
     publication: await fateOf(sql, { ...row, run_id: Number(m[1]), run_attempt: Number(m[2]) } as Parameters<typeof fateOf>[1]),
   } as Build;

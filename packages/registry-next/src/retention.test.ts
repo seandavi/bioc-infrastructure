@@ -2,6 +2,7 @@ import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { fillBuildVersions } from "./builds.ts";
+import { BUILDERS } from "./record.ts";
 import { FILE_DAYS, LOG_MONTHS, dueFiles, dueLogs } from "./retention.ts";
 import { biocVersions, publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
 import { testDb } from "./testdb.ts";
@@ -173,6 +174,22 @@ test("the same builds and publications from two builders get the same answer", a
   }
 });
 
+test("a renamed builder is one builder: what it makes under its new name replaces what it made under the old", async () => {
+  await versions();
+  const [old, now] = BUILDERS.map((b) => b.id);
+  assert.equal(BUILDERS[0].gh_repo_id, BUILDERS[1].gh_repo_id);
+  await build(1, 500, { builder: old });
+  await build(2, OLD, { builder: now });
+  assert.deepEqual((await dueFiles(sql, NOW)).map((d) => [names.get(d.key), d.builder]).sort(), [["bin 1", old], ["src 1", old]]);
+  await job(old, 1, 900);
+  await job(old, 2, 900, { v: null, config: "bioc-checks" });
+  await job("another", 3, 100);
+  assert.deepEqual(await logs(), []);
+  await job(now, 4, 100);
+  await job(now, 5, 100, { v: null, config: "bioc-checks" });
+  assert.deepEqual(await logs(), [`logs/${old}/1.txt`, `logs/${old}/2.txt`]);
+});
+
 test("an expired file is no longer due, its row says when and which, and it replaces as before", async () => {
   await versions();
   await build(1, 500);
@@ -227,6 +244,19 @@ test("a log goes 18 months after its job, but the newest of a package, version a
   assert.deepEqual(await logs(done), ["logs/bioc-release/1.txt", "logs/bioc-release/7.txt"]);
   await sql`update capture_queue set expired_at = now() where job = 1`;
   assert.deepEqual(await logs(), []);
+});
+
+test("one job under two ids, pushed by two attempts: one of its logs stays, the one that arrived if only one did", async () => {
+  const b = "bioc-package-builder";
+  await job(b, 1, 900);
+  await job(b, 2, 700);
+  await job(b, 3, 700, { status: "pending" });
+  assert.deepEqual(await logs(), [`logs/${b}/1.txt`]);
+  await sql`update capture_queue set status = 'done' where job = 3`;
+  assert.deepEqual(await logs(), [`logs/${b}/1.txt`, `logs/${b}/2.txt`]);
+  // The oldest job pushed again last is still the oldest.
+  await job(b, 4, 900);
+  assert.deepEqual(await logs(), [`logs/${b}/1.txt`, `logs/${b}/4.txt`, `logs/${b}/2.txt`]);
 });
 
 test("logs of failed builds of no known version count by universe, and by when they were seen", async () => {

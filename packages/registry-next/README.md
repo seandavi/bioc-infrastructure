@@ -90,14 +90,14 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
-| `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). A job of a [pushed build](#pushing-a-build) also has its `build_id`; `siblings` and `last_pass` are of the same builder. Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
+| `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). A job of a [pushed build](#pushing-a-build) also has its `build_id`; `siblings` and `last_pass` are of the same builder, by when the jobs finished. Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
 | `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise. 404 `{error}` until captured; 400 for a `job` that is not digits. |
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules, gzip included. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], outputs_missing: [{job_id, kind: "log"}], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt, whatever `outputs_missing` lists. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys cannot be read. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
-| `PUT /v1/builds/{id}/jobs/{job_id}/log`<br>`PUT /v1/builds/{id}/jobs/{job_id}/check` | What one job of the build wrote, gzipped, with `Content-Type: application/gzip` and its `Content-Length`: its log as plain text, or its check output as a JSON object of file name to text. Same token. 200 `{job_id, kind, status: "stored"}`, repeated or not: the first one stays. 401, 403 and 503 as above; 404 before the record is pushed; 413 past a [limit](#logs-and-check-output); 422 for a job the record does not name or that did not run in this attempt, a wrong header, or a body that is not whole gzip or not such JSON. |
+| `PUT /v1/builds/{id}/jobs/{job_id}/log`<br>`PUT /v1/builds/{id}/jobs/{job_id}/check` | What one job of the build wrote, gzipped, with `Content-Type: application/gzip` and its `Content-Length`: its log as plain text, or its check output as a JSON object of file name to text. Same token. 200 `{job_id, kind, status: "stored"}`, repeated or not: the first one stays. 401, 403 and 503 as above; 404 before the record is pushed; 413 past a [limit](#logs-and-check-output); 422 for a job the record does not name, a wrong header, or a body that is not whole gzip or not such JSON. |
 | `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, outputs_missing, received_at, stored_at, publication}`. `publication` is `{outcome, reasons: [{rule, ok, detail}], decided_at}`: whether and why the build was or was not published, `published` meaning that the repository's files are written ([below](#publishing-a-pushed-build)). 404 for a build that was not pushed. |
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
@@ -720,7 +720,8 @@ definition, a query per class that returns what is due, with key, bytes and reas
 | Job logs, `logs/` | `dueLogs()` | 18 months after the job finished, except the newest log of each builder, package, Bioconductor version and config |
 
 Records, sources that were published and their `docs/`, check output and build environments are kept forever, so
-there is no query for them. What holds a file, and until when:
+there is no query for them. Builders that `BUILDERS` (`src/record.ts`) gives the same `gh_repo_id` are one builder
+under two names, so a build from bioc-package-builder replaces one from bioc-builder-toy. What holds a file, and until when:
 
 - **A publication** holds its source forever, and its binaries until a newer publication of the package replaces it.
 - **A pushed build** holds its files until a newer build of the same builder, package and Bioconductor version is
@@ -803,14 +804,14 @@ today.
 ### Logs and check output
 
 [#384](https://github.com/seandavi/bioc-infrastructure/issues/384). Once the record is recorded, the builder sends
-what each of its jobs wrote. That is for the jobs whose `inherited` is `false`, those that ran in this attempt:
+what each of its jobs wrote, for every job in the record, `inherited` or not:
 
 4. `PUT /v1/builds/{id}/jobs/{job_id}/log`: the job's log, gzipped.
 5. `PUT /v1/builds/{id}/jobs/{job_id}/check`: for a job that has any, its check output, a gzipped JSON object of
    file name to text (`00check.log`, `00install.out`, `*.Rout`, `*.fail`, `00BiocCheck.log`, `build.log`).
 
 - **They never hold a build up.** `stored` depends on package files alone, and a build that failed at `source`, which
-  has none, is stored at once. `outputs_missing` lists the jobs whose log has not arrived. No check output is ever
+  has none, is stored at once. `outputs_missing` lists every job in the record whose log has not arrived. No check output is ever
   listed, since a job may have none.
 - **The first one stays.** Sending again is a 200 that changes nothing, also after the log has expired.
 - **Limits**, past which the answer is 413. The builder shortens what is larger, and says in the text how much it cut.
@@ -824,7 +825,14 @@ what each of its jobs wrote. That is for the jobs whose `inherited` is `false`, 
   `checks/{builder}/{job}.json` and, where the log names its dependencies, `builds/{builder}/{job}.json`. `/logs`,
   `/checks`, `/builds` and `/api/v1/jobs` answer for these jobs as for r-universe's. The text is a package's to
   choose, so it is served as plain text or JSON only, with `nosniff`.
-- **Tables.** Every `POST` puts the jobs that ran in this attempt in `job_runs`, with `build_id`, unless they are there.
+- **Inherited jobs count.** When a push fails and only the run's last jobs are run again, every other job of the new
+  attempt is inherited, and this is the only way their logs still arrive. GitHub lists an inherited job under a new
+  id with its original times, so one real job can have two `job_runs` rows and two logs, one per attempt pushed. That
+  is harmless, because pushed jobs are ordered by when they finished, then by id. Retention's newest log is the one
+  under the higher id, whose text is the same, or the other while only that one has arrived; the spare goes 18 months
+  after the job finished. `siblings` has one job per config, and an old run pushed again does not become the newest.
+  `last_pass` takes only jobs that finished earlier, so never the same job under its other id.
+- **Tables.** Every `POST` puts the record's jobs in `job_runs`, with `build_id`, unless they are there.
   An output's `capture_queue` row is written `done`, once it is in the bucket. `failure` is false for all of them: it
   means r-universe's failed build of a newer commit.
 - **Nothing said about r-universe's jobs changes.** `checks.json`, gate decisions, `/status`'s capture queue and a job's

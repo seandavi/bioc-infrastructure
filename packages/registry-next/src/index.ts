@@ -263,7 +263,7 @@ const Receipt = z.object({
   status: z.enum(["incomplete", "stored"]).openapi({ description: "stored: every file the record names is here. This is the receipt; it does not mean published" }),
   missing: z.array(z.string()).openapi({ description: "sha256 of each file still to PUT" }),
   outputs_missing: z.array(z.object({ job_id: z.number(), kind: z.literal("log") }))
-    .openapi({ description: "each job that ran in this attempt and whose log has not arrived. A build is stored without them" }),
+    .openapi({ description: "each job of the record whose log has not arrived, jobs taken over from an earlier attempt included. A build is stored without them" }),
   trust: z.enum(["report", "publish"]),
   reasons: z.array(z.string()).openapi({ description: "why trust is below the builder's" }),
   package: z.string().nullable(), version: z.string().nullable(),
@@ -334,7 +334,7 @@ for (const { kind, what, limit } of OUTPUTS)
   app.openapi(createRoute({
     method: "put", path: `/v1/builds/{id}/jobs/{job_id}/${kind}`, security: [{ ActionsOidc: [] }],
     summary: `Push what one job of a build wrote: ${what}, gzipped. Idempotent: the first one stays.`,
-    description: "For a job of the build's record that ran in this attempt (`inherited` is false). Content-Length is required. "
+    description: "For any job of the build's record, `inherited` or not. Content-Length is required. "
       + `It is then at /${kind}s/{job}${kind === "log" ? ", and the build environment it names at /builds/{job}" : ""}.`,
     request: {
       params: z.object({ id: ID, job_id: z.string().openapi({ description: "The job's id in the record", example: "157316266141" }) }),
@@ -345,7 +345,7 @@ for (const { kind, what, limit } of OUTPUTS)
       ...pushErrors,
       404: json(Err, "The build's record was not pushed yet"),
       413: json(Err, `Too large: ${limit}`),
-      422: json(Err, "The record names no such job of this attempt, a header is missing or wrong, or the body is not what it should be"),
+      422: json(Err, "The record names no such job, a header is missing or wrong, or the body is not what it should be"),
     },
   }), async (c) => {
     const who = await caller(c.req.header("authorization"));
