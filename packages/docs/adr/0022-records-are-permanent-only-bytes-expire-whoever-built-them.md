@@ -134,7 +134,7 @@ with [#347](https://github.com/seandavi/bioc-infrastructure/issues/347).
   slow down. By how much is not measured.
 - Expired is not missing. Readers get an answer that says "expired", not a plain 404. A builder that
   repeats a push whose files expired still gets its receipt and is not asked for them again.
-- The cleanup job has to know every table that refers to a file, and so does each new one. It also has
+- The cleanup job has to know every table that refers to a file, including any added later. It also has
   to be safe against a push that arrives while it deletes (#388).
 
 ## Open
