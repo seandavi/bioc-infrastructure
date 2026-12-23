@@ -6,12 +6,13 @@ import Info from "../components/Info.astro";
 import { HELP } from "../lib.ts";
 const base = import.meta.env.BASE_URL;
 ---
-<Base title="Build job">
+<Base title="Build job" live>
   <div class="crumb"><a href={base}>checks</a> / <span id="crumb">job</span></div>
   <h1 id="title">Build job</h1>
   <p id="sub" class="muted">Loading…</p>
-  <p class="muted small" id="otherslabel" hidden>Other configs, same version<Info text={HELP.siblings} /></p>
+  <p class="muted small" id="otherslabel" hidden>Results for this version<Info text={HELP.siblings} /></p>
   <div id="others" class="others"></div>
+  <details id="otherr" hidden><summary class="muted small"></summary><div class="others"></div></details>
 
   <section id="check" hidden>
     <h2>Check output<Info text={HELP.checkOutput} /> <span id="status" class="muted mono"></span></h2>
@@ -31,7 +32,7 @@ const base = import.meta.env.BASE_URL;
   <p><a id="log" class="go" href="#">Full job log →</a></p>
 </Base>
 <script>
-  import { REGISTRY, checkSections, cls, depsDiff, sortConfigs, statusLine } from "../lib.ts";
+  import { REGISTRY, checkSections, cls, depsDiff, onGatingR, parseConfig, siblingGroups, statusLine } from "../lib.ts";
 
   const $ = (id: string) => document.getElementById(id)!;
   const el = (tag: string, attrs: Record<string, string> = {}, ...kids: (Node | string)[]) => {
@@ -48,24 +49,36 @@ const base = import.meta.env.BASE_URL;
   async function main() {
     const id = new URLSearchParams(location.search).get("id") ?? "";
     if (!/^\d{1,15}$/.test(id)) { $("sub").textContent = "No job id in the address (?id=…)."; return; }
-    const job = await json(`/api/v1/jobs/${id}`);
+    // The version's R line comes from the Bioconductor version, never from the job or its config.
+    const [job, versions] = await Promise.all([json(`/api/v1/jobs/${id}`), json("/packages/versions.json").catch(() => null)]);
     if (!job) { $("sub").textContent = `Job ${id} is not in the registry.`; return; }
 
     document.title = `${job.package} · ${job.config} · Bioconductor checks`;
     const pkgUrl = `${import.meta.env.BASE_URL}${job.branch}/package/${job.package}/`;
     $("crumb").replaceChildren(el("a", { href: pkgUrl }, `${job.branch} / ${job.package} / ${job.version}`));
     $("title").replaceChildren(`${job.package} — ${job.config} `, el("span", { class: `badge ${cls(job.check)}` }, job.check ?? "no verdict"));
+    const gatingR: string | null = versions?.versions?.[job.bioc_version]?.r_minor ?? null;
+    const utc = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
     $("sub").replaceChildren(
-      `R ${job.r ?? "?"} · ${job.time_s ?? "?"} s · commit `, el("span", { class: "mono" }, (job.commit ?? "").slice(0, 7)),
-      job.built_at ? ` · built ${job.built_at.slice(0, 16).replace("T", " ")} UTC` : "",
+      `R ${job.r ?? "?"}${onGatingR(job, gatingR) ? "" : ` (Bioconductor ${job.bioc_version} is checked on R ${gatingR})`} · ${job.time_s ?? "?"} s · commit `, el("span", { class: "mono" }, (job.commit ?? "").slice(0, 7)),
+      job.built_at ? ` · r-universe build of ${utc(job.built_at)}` : "",
+      job.last_obs_ts ? ` · last seen by the registry ${utc(job.last_obs_ts)}` : "",
       job.failure ? " · a newer commit's failed build" : "",
       ` · GitHub Actions job ${job.job}`);
-    const sib = new Map<string, { config: string; check: string; job: number }>(job.siblings.map((s: { config: string }) => [s.config, s]));
+    type Sib = { config: string; check: string; job: number; r: string | null };
+    const { main, other } = siblingGroups<Sib>(job.siblings, gatingR);
+    const chip = (s: Sib) => el("a", { class: `chip ${cls(s.check)}${s.job === job.job ? " here" : ""}`,
+      href: `${import.meta.env.BASE_URL}job/?id=${s.job}`, ...(s.job === job.job ? { "aria-current": "page" } : {}) },
+      `${s.config} · R ${s.r ?? "?"}${["bioccheck", "wasm"].includes(parseConfig(s.config).kind) ? " · advisory" : ""} · ${s.check ?? "no verdict"}`);
     $("otherslabel").hidden = false;
-    $("others").replaceChildren(...sortConfigs(sib.keys()).map((c) => {
-      const s = sib.get(c)!;
-      return el("a", { class: `chip ${cls(s.check)}${s.job === job.job ? " here" : ""}`, href: `${import.meta.env.BASE_URL}job/?id=${s.job}`, title: s.check ?? "" }, c);
-    }));
+    $("others").replaceChildren(...main.map(chip));
+    if (other.length) {
+      const box = $("otherr") as HTMLDetailsElement;
+      box.hidden = false;
+      box.open = other.some((s) => s.job === job.job);
+      box.querySelector("summary")!.textContent = `Other R versions (${other.length}): not used to judge Bioconductor ${job.bioc_version}`;
+      box.querySelector("div")!.replaceChildren(...other.map(chip));
+    }
     ($("log") as HTMLAnchorElement).href = `${REGISTRY}/logs/${id}`;
 
     // Only what the record says is captured: the build environment comes with the log.
@@ -108,12 +121,14 @@ const base = import.meta.env.BASE_URL;
 </script>
 <style>
   .others { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 8px; }
+  #otherr summary { cursor: pointer; }
   :global(.chip) { padding: 5px 9px; border-radius: 4px; font: 500 11.5px var(--mono); text-decoration: none; }
   :global(.chip.here) { outline: 3px solid var(--fg); outline-offset: 1px; }
   #sections :global(details), #filelist :global(details) { background: var(--card); border: 1px solid var(--line); border-radius: 6px; margin: 6px 0; padding: 8px 12px; }
   #sections :global(summary), #filelist :global(summary) { cursor: pointer; font-weight: 600; }
   #sections :global(pre), #filelist :global(pre) { margin-top: 8px; max-height: 480px; overflow: auto; }
   #files { margin-top: 12px; }
+  #image { overflow-wrap: anywhere; }
   .deps { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 0 24px; font-size: 13px; }
   .deps :global(.dep) { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--line); }
   .deps :global(.dep.changed) { background: var(--warn-bg); color: var(--warn); }

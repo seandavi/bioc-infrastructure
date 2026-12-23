@@ -1,7 +1,9 @@
 ---
 import { builtAt } from "../data.ts";
-interface Props { title: string; branch?: string }
-const { title, branch } = Astro.props;
+import { SITE } from "../lib.ts";
+// live: the page reads its data in the browser, so the time of the build says nothing about it.
+interface Props { title: string; branch?: string; live?: boolean }
+const { title, branch, live } = Astro.props;
 const base = import.meta.env.BASE_URL;
 ---
 <!doctype html>
@@ -15,11 +17,11 @@ const base = import.meta.env.BASE_URL;
 <body>
   <header class="top">
     <a class="brand" href={base}>bioc <span>/checks</span></a>
-    {branch && <nav><a href={`${base}${branch}/bioc/`}>Software</a><a href={`${base}${branch}/data-experiment/`}>Experiment data</a><a href={`${base}${branch}/data-annotation/`}>Annotation</a><a href={`${base}${branch}/workflows/`}>Workflows</a></nav>}
-    <span class="pilot">pilot · built {builtAt.slice(0, 16).replace("T", " ")} UTC</span>
+    {branch && <nav><a href={`${base}${branch}/bioc/`}>Software</a><a href={`${base}${branch}/data-experiment/`}>Experiment data</a><a href={`${base}${branch}/data-annotation/`}>Annotation</a><a href={`${base}${branch}/workflows/`}>Workflows</a><a href={`${base}${branch}/books/`}>Books</a></nav>}
+    <span class="pilot">pilot · {live ? "live from the registry" : `report refreshed ${builtAt.slice(0, 16).replace("T", " ")} UTC`}</span>
   </header>
   <main><slot /></main>
-  <footer>Data: bioc-registry-next <code>checks.json</code> and <code>/api/v1/jobs</code>. Builds by r-universe.</footer>
+  <footer>Data: bioc-registry-next <code>checks.json</code> and <code>/api/v1/jobs</code>. Builds by r-universe. Older releases, GPU and long tests: <a href={`${SITE}/checkResults/`}>legacy build reports</a>.</footer>
 </body>
 </html>
 <style is:global>
@@ -40,7 +42,7 @@ const base = import.meta.env.BASE_URL;
   main { max-width: 1240px; margin: 0 auto; padding: 24px 16px 64px; }
   .top { display: flex; gap: 24px; align-items: center; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--card); }
   .brand { font-weight: 700; text-decoration: none; } .brand span { color: var(--muted); font-weight: 500; }
-  .top nav { display: flex; gap: 16px; } .top nav a { text-decoration: none; color: var(--muted); }
+  .top nav { display: flex; flex-wrap: wrap; gap: 4px 16px; } .top nav a { text-decoration: none; color: var(--muted); }
   .top nav a:hover { color: var(--fg); }
   .pilot { margin-left: auto; color: var(--muted); font-size: 12px; font-family: var(--mono); }
   footer { max-width: 1240px; margin: 0 auto; padding: 16px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); }
