@@ -605,9 +605,11 @@ create unique index retention_reports_open on retention_reports (kind) where fin
   },
 ];
 
-// Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an
-// advisory lock so two callers cannot interleave. An `online` one is run statement by statement, each on
-// its own, and noted once all are done. Returns the ids it applied.
+// Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so
+// two callers cannot interleave. Never several in one: locks kept from one migration to the next deadlocked
+// with the Worker's own queries, which take the same tables in another order (rehearsed 2026-12-23, #392). An
+// `online` one is run statement by statement, each on its own, and noted once all are done. Returns the ids
+// it applied.
 export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
   const applied: string[] = [];
   const pending = async (db: Sql | TransactionSql) => {
@@ -622,16 +624,16 @@ export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
       await tx`set local lock_timeout = '5s'`;
       await tx`create table if not exists schema_migrations (
         id text primary key, applied_at timestamptz not null default now())`;
-      const ids: string[] = [];
-      for (const m of await pending(tx)) {
-        if (m.online) break;
-        await tx.unsafe(m.sql);
-        await tx`insert into schema_migrations (id) values (${m.id})`;
-        ids.push(m.id);
-      }
-      return ids;
-    }) as string[];
-    applied.push(...ran);
+      const [m] = await pending(tx);
+      if (!m || m.online) return null;
+      await tx.unsafe(m.sql);
+      await tx`insert into schema_migrations (id) values (${m.id})`;
+      return m.id;
+    }) as string | null;
+    if (ran) {
+      applied.push(ran);
+      continue;
+    }
     const [next] = await pending(sql);
     if (!next) return applied;
     if (!next.online) continue;
