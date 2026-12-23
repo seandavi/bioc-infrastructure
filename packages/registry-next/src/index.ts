@@ -614,7 +614,7 @@ const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture or builds" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds or copy" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
@@ -652,6 +652,13 @@ const Status = z.object({
     builds: z.array(z.object({ outcome: z.string().nullable(), count: z.number() }))
       .openapi({ description: "stored builds by outcome (GET /v1/builds/{id}, publication.outcome); null: not decided" }),
   }),
+  waiting_copies: z.array(z.object({
+    bioc_version: z.string(), builds: z.number(),
+    builds_copied: z.number().openapi({ description: "of those, with every file copied" }),
+    files: z.number(), files_copied: z.number(),
+    files_failing: z.number().openapi({ description: "not copied yet, and the last attempt failed; tried again" }),
+    bytes_copied: z.number(),
+  })).openapi({ description: "r-universe's builds blocked only by a dependency, per version, and how much of them is copied here" }),
 }).openapi("Status");
 
 app.openapi(createRoute({
@@ -665,7 +672,7 @@ app.openapi(createRoute({
   return c.body(obj.body, 200, { "content-type": "application/json", "cache-control": "public, max-age=60" }) as never;
 });
 
-// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture and builds.
+// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds and copy.
 export default Object.assign(app, {
   scheduled: (_e: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(cron(env)),
 });

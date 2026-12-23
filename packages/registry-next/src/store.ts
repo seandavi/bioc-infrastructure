@@ -739,11 +739,13 @@ export type JobRun = {
 
 export type Observation = {
   digest: string; r2_key: string; obs_ts: Date; processed_at: Date | null; recorded_at: Date | null;
+  waiting_at: Date | null;   // when the plan its waiting builds were recorded from began (waiting.ts)
+  read_at: Date;
 };
 
 // The universe's newest observation, as poll() archived it.
 export async function latestObservation(sql: Db, universe: string): Promise<Observation | undefined> {
-  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at from observations
+  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at from observations
     where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
 }
@@ -868,6 +870,16 @@ export async function statusSnapshot(sql: Db) {
   // is not assigned to their builder. A published one counts once its files are written.
   const pushed = await sql`select outcome, count(*)::int as count from build_runs
     where status = 'stored' and received_at is not null group by 1 order by 1`;
+  // r-universe's builds that wait for a dependency alone, and how far copying their files is (waiting.ts).
+  const waiting_copies = await sql`select bioc_version, count(*)::int as builds,
+      count(*) filter (where f.copied = f.files)::int as builds_copied, sum(f.files)::int as files,
+      sum(f.copied)::int as files_copied, sum(f.failing)::int as files_failing, sum(f.bytes)::float8 as bytes_copied
+    from waiting_builds b join bioc_versions v using (bioc_version)
+    cross join lateral (select count(*) as files, count(x.sha256) as copied, count(x.last_error) as failing,
+        coalesce(sum(c.size_bytes), 0) as bytes
+      from waiting_files x left join cas_objects c using (sha256)
+      where (x.bioc_version, x.package, x.src_sha256) = (b.bioc_version, b.package, b.src_sha256)) f
+    where b.waiting and v.universe is not null group by 1 order by min(string_to_array(bioc_version, '.')::int[])`;
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
   const gone = queue.filter((q) => q.status === "gone");
@@ -887,5 +899,6 @@ export async function statusSnapshot(sql: Db) {
     pointers: [...pointers],
     unresolved_failures: [...unresolved_failures],
     pushed_builds: { assigned: ASSIGNMENTS.length, builds: [...pushed] },
+    waiting_copies: [...waiting_copies],
   };
 }

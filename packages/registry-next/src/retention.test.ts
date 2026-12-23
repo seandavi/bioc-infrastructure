@@ -5,11 +5,12 @@ import { fillBuildVersions } from "./builds.ts";
 import { BUILDERS } from "./record.ts";
 import { FILE_DAYS, LOG_MONTHS, dueFiles, dueLogs } from "./retention.ts";
 import { biocVersions, publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
+import { recordWaiting } from "./waiting.ts";
 import { testDb } from "./testdb.ts";
 
 const db = await testDb(), sql = db.sql;
 after(() => db.close());
-beforeEach(() => sql`truncate cas_objects, build_runs, capture_queue, job_runs, bioc_versions cascade`);
+beforeEach(() => sql`truncate cas_objects, build_runs, capture_queue, job_runs, bioc_versions, waiting_builds cascade`);
 
 const DAY = 864e5, NOW = new Date("2027-06-01T00:00:00Z");
 const ago = (days: number) => new Date(+NOW - days * DAY);
@@ -50,6 +51,16 @@ async function published(version: string, days: number, o: { origin?: "r-univers
     origin: o.origin ?? "r-universe", archs: ["linux"], binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: bin, sha256: sha(bin) }] });
   await sql`update publications set published_at = ${ago(days)} where id = ${publication_id}`;
   if (superseded) await sql`update publications set superseded_at = ${ago(days)} where id = ${superseded}`;
+}
+// r-universe's build `src`, copied `days` before NOW while it waited for a dependency, with its files.
+async function copied(src: string, days: number, o: { pkg?: string; files?: string[]; waiting?: boolean; replaced?: number } = {}) {
+  const pkg = o.pkg ?? "p", files = [src, ...o.files ?? []];
+  await sql`insert into waiting_builds (bioc_version, package, src_sha256, version, waiting, first_seen_at, replaced_at)
+    values ('3.24', ${pkg}, ${sha(src)}, '1.0', ${o.waiting ?? true}, ${ago(days)}, ${o.replaced === undefined ? null : ago(o.replaced)})`;
+  for (const f of files) {
+    await object(f);
+    await sql`insert into waiting_files (bioc_version, package, src_sha256, wanted, sha256) values ('3.24', ${pkg}, ${sha(src)}, ${sha(f)}, ${sha(f)})`;
+  }
 }
 const names = new Map<string, string>();
 const due = async (at = NOW) => (await dueFiles(sql, at)).map((d) => names.get(d.key) ?? d.key);
@@ -172,6 +183,66 @@ test("the same builds and publications from two builders get the same answer", a
     await published("1.1", OLD, { origin });
     assert.deepEqual((await dueFiles(sql, NOW)).map((d) => [names.get(d.key), d.builder]), [["bin p 1.0", origin]]);
   }
+});
+
+test("a copied build of r-universe's gets the same answer as a pushed one: held while it waits, 90 days once replaced or closed", async () => {
+  await versions();
+  for (const f of ["ru src", "ru bin"]) key(f);
+  const answer = async () => (await dueFiles(sql, NOW)).map((d) => [names.get(d.key)!.slice(-3), d.reason, +d.since]).sort();
+  const waits = { outcome: "waiting", failed: ["deps"] };
+  // The same story twice, each time told of a pushed build and then of a copied one.
+  const same = async (pushed: () => Promise<unknown>, ru: () => Promise<unknown>) => {
+    await sql`truncate build_runs, waiting_builds cascade`;
+    await pushed();
+    const a = await answer();
+    await sql`truncate build_runs, waiting_builds cascade`;
+    await ru();
+    assert.deepEqual(await answer(), a);
+    return a.length;
+  };
+  const mine = { files: ["ru src", "ru bin"] }, theirs = { files: ["ru bin"] };
+  const waited = () => same(() => build(1, 400, { ...mine, ...waits }), () => copied("ru src", 400, theirs));
+  assert.equal(await waited(), 0, "waited 400 days");
+  assert.equal(await same(async () => { await build(1, 400, mine); await build(2, OLD); },
+    () => copied("ru src", 400, { ...theirs, waiting: false, replaced: OLD })), 2);
+  assert.equal(await same(async () => { await build(1, 400, mine); await build(2, FILE_DAYS - 1); },
+    () => copied("ru src", 400, { ...theirs, waiting: false, replaced: FILE_DAYS - 1 })), 0);
+  await versions("03/03/2027");
+  assert.equal(await waited(), 2, "its version closed 90 days ago");
+  assert.equal((await dueFiles(sql, NOW))[0].builder, "r-universe");
+  assert.equal(await same(() => build(1, 400, { ...mine, outcome: "rejected", failed: ["families"] }),
+    () => copied("ru src", 400, { ...theirs, waiting: false })), 0, "fails its own checks now: only a newer build replaces it");
+  // Published: the publication holds its source for good, and the build still holds its binary.
+  await sql`truncate build_runs, waiting_builds cascade`;
+  await copied("ru src", 400, { ...theirs, waiting: false, replaced: OLD });
+  await putPackageVersion(sql, { src_sha256: sha("ru src"), package: "p", version: "1.0", description: {} });
+  assert.deepEqual(await due(), ["ru bin"]);
+});
+
+test("a file that a waiting build wants counts from when that is recorded, not from when its copy step runs", async () => {
+  await versions();
+  await build(1, 400, { files: ["src 1", "shared"] });
+  await build(2, OLD);
+  await object("ru src");
+  const record = (src: string, files: string[]) => {
+    const b = { bioc_version: "3.24", package: "w", src_sha256: sha(src) };
+    return recordWaiting(sql, { universe: "bioc-release", digest: "d", planned_at: NOW }, [b], [{ ...b, version: "1.0", files: files.map(sha) }]);
+  };
+  assert.deepEqual((await due()).sort(), ["shared", "src 1"]);
+  await record("ru src", ["ru src", "shared", "not here"]);
+  assert.equal((await sql`select 1 from waiting_files where sha256 is null`).length, 3, "nothing is copied yet");
+  assert.deepEqual(await due(), ["src 1"]);
+  // No longer listed by its build, a file that is here is held as a copied one is; one that is not here is forgotten.
+  await record("ru src", ["ru src"]);
+  assert.deepEqual((await sql`select wanted from waiting_files order by wanted`).map((x) => x.wanted), [sha("ru src"), sha("shared")].sort());
+  assert.deepEqual(await due(), ["src 1"]);
+  // Replaced before it was copied: 90 days from then.
+  await record("ru src 2", ["ru src 2"]);
+  await sql`update waiting_builds set first_seen_at = ${ago(300)}, replaced_at = ${ago(FILE_DAYS - 1)} where replaced_at is not null`;
+  key("ru src");
+  assert.deepEqual(await due(), ["src 1"]);
+  await sql`update waiting_builds set replaced_at = ${ago(FILE_DAYS)} where replaced_at is not null`;
+  assert.deepEqual((await due()).sort(), ["ru src", "shared", "src 1"]);
 });
 
 test("a renamed builder is one builder: what it makes under its new name replaces what it made under the old", async () => {

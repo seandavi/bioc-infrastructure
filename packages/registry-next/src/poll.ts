@@ -66,6 +66,6 @@ export async function poll(env: Pick<Env, "BUCKET">, sql: Sql, universe: string,
   await env.BUCKET.put(key, await gzip(body), { httpMetadata: { contentType: "application/json" } });
   await sql`insert into observations (universe, digest, obs_ts, r2_key) values (${universe}, ${digest}, ${ts}, ${key})
     on conflict (universe, digest) do update set obs_ts = excluded.obs_ts, r2_key = excluded.r2_key,
-      seen_at = now(), processed_at = null, recorded_at = null`;
+      seen_at = now(), processed_at = null, recorded_at = null, waiting_at = null`;
   return { status: "archived", digest, key };
 }

@@ -15,7 +15,7 @@ let body = "", status = 200;
 const urls: string[] = [];
 const ru = (async (u: string) => (urls.push(u), new Response(body, { status }))) as typeof fetch;
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
-const rows = async () => (await db.sql`select digest, r2_key, obs_ts, processed_at, recorded_at from observations
+const rows = async () => (await db.sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at from observations
   where universe = 'bioc' order by obs_ts`).map((r) => ({ ...r }));
 const tick = () => new Promise((res) => setTimeout(res, 5));
 
@@ -50,7 +50,7 @@ test("poll: an HTTP error writes nothing", async () => {
 
 test("poll: a body that reverts to an older observation is archived again and its row reset", async () => {
   const a = body;
-  await db.sql`update observations set processed_at = now(), recorded_at = now()`;
+  await db.sql`update observations set processed_at = now(), recorded_at = now(), waiting_at = now()`;
   await tick();
   body = "[]";
   const b = await poll(env, db.sql, "bioc", ru);
@@ -61,7 +61,7 @@ test("poll: a body that reverts to an older observation is archived again and it
   assert.equal(again.status, "archived", "differs from the newest, though seen before");
   const [older, newest] = await rows();
   assert.equal(older.digest, b.digest);
-  assert.deepEqual([newest.digest, newest.r2_key, newest.processed_at, newest.recorded_at], [digest(a), again.key, null, null]);
+  assert.deepEqual([newest.digest, newest.r2_key, newest.processed_at, newest.recorded_at, newest.waiting_at], [digest(a), again.key, null, null, null]);
   assert.ok(objects.has(again.key!));
   assert.deepEqual(await poll(env, db.sql, "bioc", ru), { status: "unchanged", digest: digest(a) });
 });

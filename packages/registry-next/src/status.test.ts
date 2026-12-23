@@ -37,6 +37,7 @@ test("the status snapshot of an empty database", async () => {
   assert.deepEqual(await snapshot(), {
     cron: [], capture: { queue: [], gone_total: 0, gone_last_7d: 0, oldest_pending_expires_at: null, margin_days: null },
     observations: [], coverage: [], origin_bioconductor: [], pointers: [], unresolved_failures: [], pushed_builds: { assigned: 0, builds: [] },
+    waiting_copies: [],
   });
 });
 
