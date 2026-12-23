@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSections, depsDiff, note, onGatingR, shortConfig, sortConfigs, standing, statusLine, tags, worst } from "./lib.ts";
+import { checkSections, depsDiff, legacyReport, note, onGatingR, onSite, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, worst } from "./lib.ts";
 import type { Job, Pkg } from "./lib.ts";
 
 const job = (config: string, check: string, o: Partial<Job> = {}): Job =>
@@ -22,8 +22,37 @@ test("platform jobs count only on the gating R; source, BiocCheck and wasm alway
   assert.equal(onGatingR({ config: "linux-release-x86_64", r: "4.6.2" }, "4.7"), false);
   assert.equal(onGatingR({ config: "macos-oldrel-arm64", r: "4.5.3" }, "4.7"), false);
   assert.equal(onGatingR({ config: "linux-release-x86_64", r: null }, "4.7"), false);
+  assert.equal(onGatingR({ config: null, r: null }, "4.7"), true); // a pushed build's setup job
   for (const config of ["source", "bioc-checks", "wasm-release"])
     assert.equal(onGatingR({ config, r: "4.6.2" }, "4.7"), true);
+});
+
+test("siblingGroups splits on the version's R, whichever job is open; source, BiocCheck and wasm stay", () => {
+  const s = [["windows-devel-x86_64", "4.7.0"], ["linux-devel-x86_64", "4.7.0"], ["linux-release-x86_64", "4.6.2"],
+    ["macos-release-arm64", "4.6.2"], ["macos-oldrel-arm64", "4.5.3"], ["source", "4.6.2"], ["bioc-checks", "4.6.2"],
+    ["wasm-release", "4.6.0"]].map(([config, r]) => ({ config, r }));
+  const names = (r: string | null) => Object.values(siblingGroups(s, r)).map((g) => g.map((x) => x.config));
+  assert.deepEqual(names("4.7"), [["bioc-checks", "source", "linux-devel-x86_64", "windows-devel-x86_64", "wasm-release"],
+    ["linux-release-x86_64", "macos-oldrel-arm64", "macos-release-arm64"]]);
+  assert.deepEqual(names("4.6"), [["bioc-checks", "source", "linux-release-x86_64", "macos-release-arm64", "wasm-release"],
+    ["linux-devel-x86_64", "macos-oldrel-arm64", "windows-devel-x86_64"]]);
+  assert.deepEqual(names(null)[1], []); // R line unknown: hide nothing
+});
+
+test("onSite looks in every repository of the version, its own first, and knows when it can't tell", () => {
+  const ix = [{ repo: "bioc", live: new Map([["a", "1"], ["b", "1"]]) }, { repo: "workflows", live: new Map([["b", "2"]]) }];
+  assert.deepEqual(onSite(ix, "a", "workflows"), { repo: "bioc", version: "1" });
+  assert.deepEqual(onSite(ix, "b", "workflows"), { repo: "workflows", version: "2" });
+  assert.equal(onSite(ix, "c", "bioc"), null);
+  assert.equal(onSite([...ix, { repo: "books", live: null }], "c", "bioc"), undefined);
+  assert.deepEqual(onSite([...ix, { repo: "books", live: null }], "a", "books"), { repo: "bioc", version: "1" });
+});
+
+test("sourceVersions reads a PACKAGES index and refuses one with no packages", () => {
+  assert.deepEqual([...sourceVersions("Package: a4\nVersion: 1.63.0\nDepends: R,\n        b\n\nPackage: AMARETTO\nVersion: 1.29.0\n")],
+    [["a4", "1.63.0"], ["AMARETTO", "1.29.0"]]);
+  assert.throws(() => sourceVersions("<html>sorry</html>"));
+  assert.equal(legacyReport("3.24", "data/experiment", "x"), "https://bioconductor.org/checkResults/3.24/data-experiment-LATEST/x/");
 });
 
 test("standing: current, blocked, behind, never; tags and notes follow", () => {
@@ -31,12 +60,12 @@ test("standing: current, blocked, behind, never; tags and notes follow", () => {
     jobs: [job("source", "ERROR", { gating: true })] });
   assert.equal(standing(blocked), "blocked");
   assert.deepEqual(tags(blocked), ["blocked", "gatefail", "srcfail"]);
-  assert.equal(note(blocked), "stuck on 1.0.0; 1.1.0 failed the gate");
+  assert.equal(note(blocked), "new registry keeps 1.0.0; 1.1.0 failed the gate");
   assert.equal(standing(pkg({ published: pub("1.1.0"), jobs: [job("source", "OK")] })), "current");
   assert.equal(standing(pkg({ published: pub("1.0.0"), jobs: [job("source", "OK")] })), "behind");
   const never = pkg({ gate: gate("1.1.0", false), jobs: [job("source", "OK")] });
   assert.equal(standing(never), "never");
-  assert.equal(note(never), "never propagated here");
+  assert.equal(note(never), "1.1.0 failed the gate");
   const newer = pkg({ published: pub("1.1.0"), jobs: [job("source", "OK")],
     failure: { version: "1.3.0", commit: "d", job: 9, config: "source" } });
   assert.deepEqual(tags(newer), ["current", "newer"]);

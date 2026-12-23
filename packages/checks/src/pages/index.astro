@@ -2,12 +2,13 @@
 import Base from "../layouts/Base.astro";
 import { targets } from "../data.ts";
 import Info from "../components/Info.astro";
-import { HELP, REPO_TITLE, slug, standing } from "../lib.ts";
+import { HELP, REPO_TITLE, SITE, slug, standing } from "../lib.ts";
 
 const all = await targets();
 const branches = [...new Set(all.map((t) => t.branch))];
-const count = (t: (typeof all)[number]) => {
-  const ps = Object.values(t.checks.packages);
+const fmt = (n: number) => n.toLocaleString("en-US");
+const count = (checks: NonNullable<(typeof all)[number]["checks"]>) => {
+  const ps = Object.values(checks.packages);
   return { total: ps.length, published: ps.filter((p) => p.published).length,
     blocked: ps.filter((p) => standing(p) === "blocked").length, never: ps.filter((p) => !p.published).length };
 };
@@ -15,27 +16,31 @@ const base = import.meta.env.BASE_URL;
 ---
 <Base title="Build and check results">
   <h1>Bioconductor build and check results</h1>
-  <p class="muted">What r-universe built for each Bioconductor branch, what the propagation gate decided, and what users can install. One page per repository, package and build job.</p>
+  <p class="muted">What r-universe built for each Bioconductor branch, what the propagation gate decided, and what the new registry published. One page per repository, package and build job.</p>
+  <p class="muted">The new registry is a pilot. <code>BiocManager::install()</code> still uses bioconductor.org, whose packages come from the legacy build system. Builds arrive as they finish, not once a day.</p>
   {branches.map((b) => {
     const ts = all.filter((t) => t.branch === b);
     return (
       <section>
-        <h2>{b} <span class="muted">· Bioconductor {ts[0].version} · gating R {ts[0].checks.gating_r}</span><Info text={HELP.gatingR} /></h2>
-        <table class="idx">
-          <thead><tr><th>Repository</th><th>Packages</th><th>Published<Info text={HELP.published} /></th><th>Stuck on an older version<Info text={HELP.blocked} /></th><th>Never published<Info text={HELP.never} right /></th></tr></thead>
+        <h2>{b} <span class="muted">· Bioconductor {ts[0].version} · gating R {ts.find((t) => t.checks)?.checks?.gating_r ?? "unknown"}</span><Info text={HELP.gatingR} /></h2>
+        <div class="scroll" tabindex="0" role="region" aria-label={`Repositories of ${b}`}><table class="idx">
+          <thead><tr><th>Repository</th><th>On bioconductor.org<Info text={HELP.live} /></th><th>Seen by the new registry<Info text="Packages the new registry has published, checked or seen a build of. Fewer than bioconductor.org has means its coverage is incomplete." /></th><th>In the new registry<Info text={HELP.published} /></th><th>of these, stuck on an older version<Info text={HELP.blocked} /></th><th>Not in the new registry<Info text={HELP.never} right /></th></tr></thead>
           <tbody>
-            {ts.map((t) => { const c = count(t); return (
+            {ts.map((t) => { const c = t.checks && count(t.checks); return (
               <tr><th><a href={`${base}${b}/${slug(t.repo)}/`}>{REPO_TITLE[t.repo]}</a></th>
-                <td>{c.total.toLocaleString("en-US")}</td><td>{c.published.toLocaleString("en-US")}</td>
-                <td>{c.blocked.toLocaleString("en-US")}</td><td>{c.never.toLocaleString("en-US")}</td></tr>); })}
+                <td>{t.live ? fmt(t.live.size) : "unknown"}</td>
+                {c?.total ? <><td>{fmt(c.total)}</td><td>{fmt(c.published)}</td><td>{fmt(c.blocked)}</td><td>{fmt(c.never)}</td></>
+                  : <td colspan="4" class="muted">no records in the new registry</td>}</tr>); })}
           </tbody>
-        </table>
+        </table></div>
       </section>
     );
   })}
+  <h2>Historical and other reports</h2>
+  <p>The <a href={`${SITE}/checkResults/`}>legacy build reports</a> on bioconductor.org cover what these pages do not: older releases, GPU builds, long tests and the downloadable report files.</p>
 </Base>
 <style>
-  .idx { width: 100%; max-width: 760px; background: var(--card); border: 1px solid var(--line); }
+  .idx { width: 100%; max-width: 960px; background: var(--card); border: 1px solid var(--line); }
   .idx th, .idx td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
   .idx th:first-child { text-align: left; }
   .idx thead th { font-size: 12px; color: var(--muted); font-weight: 500; }

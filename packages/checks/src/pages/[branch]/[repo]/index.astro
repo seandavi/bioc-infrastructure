@@ -4,13 +4,14 @@ import { targets } from "../../../data.ts";
 import type { Target } from "../../../data.ts";
 import Info from "../../../components/Info.astro";
 import Key from "../../../components/Key.astro";
-import { HELP, REPO_TITLE, cls, mark, note, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
+import { HELP, REPO_TITLE, cls, legacyReport, mark, note, onSite, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
 
 export async function getStaticPaths() {
-  return (await targets()).map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t } }));
+  const all = await targets();
+  return all.map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t, indexes: all.filter((x) => x.version === t.version) } }));
 }
-const { t } = Astro.props as { t: Target };
-const pkgs = Object.values(t.checks.packages).sort((a, b) => a.package.localeCompare(b.package));
+const { t, indexes } = Astro.props as { t: Target; indexes: Target[] };
+const pkgs = Object.values(t.checks?.packages ?? {}).sort((a, b) => a.package.localeCompare(b.package));
 const configs = sortConfigs(pkgs.flatMap((p) => p.jobs.map((j) => j.config)));
 
 // Per config: how many packages ended in each verdict, and whether any of its jobs gate.
@@ -29,22 +30,23 @@ const platforms = configs.map((config) => {
 const all = pkgs.map((p) => ({ p, s: standing(p), t: tags(p) }));
 const tally = (tag: string) => all.filter((x) => x.t.includes(tag)).length;
 const kpis = [
-  ["Packages", pkgs.length, "all", "Every package r-universe built for this repository, published or not. Click a total to filter the table below."],
-  ["Published", pkgs.filter((p) => p.published).length, null, HELP.published],
+  ["Packages", pkgs.length, "all", "Every package the new registry has published, checked or seen a build of in this repository. Click a total to filter the table below."],
+  ["In the new registry", pkgs.filter((p) => p.published).length, null, HELP.published],
   ["Stuck on an older version", tally("blocked"), "blocked", HELP.blocked],
-  ["Never published here", tally("never"), "never", HELP.never],
+  ["Not in the new registry", tally("never"), "never", HELP.never],
   ["Source build fails", tally("srcfail"), "srcfail", HELP.srcfail],
   ["Newer commit failed", tally("newer"), "newer", HELP.newer],
 ] as const;
 const chips = [["all", "All"], ["blocked", "Stuck on an older version"], ["gatefail", "Gating job fails"],
-  ["never", "Never published"], ["srcfail", "Source build fails"], ["newer", "Newer commit failed"]];
+  ["never", "Not in the new registry"], ["srcfail", "Source build fails"], ["newer", "Newer commit failed"]];
 const fmt = (n: number) => n.toLocaleString("en-US");
 const base = import.meta.env.BASE_URL;
 ---
 <Base title={`${t.branch} ${REPO_TITLE[t.repo]}`} branch={t.branch}>
   <div class="crumb"><a href={base}>checks</a> / {t.branch}</div>
   <h1>{REPO_TITLE[t.repo]} · {t.branch}</h1>
-  <p class="muted">Bioconductor {t.version} · gating R {t.checks.gating_r}<Info text={HELP.gatingR} /> · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a></p>
+  <p class="muted">Bioconductor {t.version} · gating R {t.checks?.gating_r ?? "unknown"}<Info text={HELP.gatingR} /> · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a> · <a href={legacyReport(t.version, t.repo)}>legacy build report</a></p>
+  {!pkgs.length && <p class="card">The new registry has no records for this repository. That says nothing about its packages: see the <a href={legacyReport(t.version, t.repo)}>legacy build report</a>.</p>}
 
   <div class="kpis">
     {kpis.map(([label, n, f, help], i) => (
@@ -68,7 +70,7 @@ const base = import.meta.env.BASE_URL;
         </tr>))}
     </tbody>
   </table></div>
-  <p class="muted small">Gating R here is {t.checks.gating_r}. A config marked gate has jobs on that R line for a platform the gate judges; the others are advisory.</p>
+  <p class="muted small">Gating R here is {t.checks?.gating_r ?? "unknown"}. A config marked gate has jobs on that R line for a platform the gate judges; the others are advisory.</p>
 
   <h2>Packages<Info text={HELP.cells} /></h2>
   <Key letters gate />
@@ -78,14 +80,15 @@ const base = import.meta.env.BASE_URL;
     <span id="shown" class="muted"></span>
   </div>
   <div class="scroll"><table class="grid" id="grid">
-    <thead><tr><th class="name">Package</th><th>Users get → upstream<Info text={`${HELP.usersGet} ${HELP.upstream}`} /></th>{configs.map((c) => <th class="h" title={c}>{shortConfig(c)}</th>)}</tr></thead>
+    <thead><tr><th class="name">Package</th><th>bioconductor.org<Info text={HELP.usersGet} /></th><th>New registry → upstream<Info text={`${HELP.registry} ${HELP.upstream}`} /></th>{configs.map((c) => <th class="h" title={c}>{shortConfig(c)}</th>)}</tr></thead>
     <tbody>
       {all.map(({ p, s, t: tg }) => {
         const byConfig = new Map(p.jobs.map((j) => [j.config, j]));
-        const up = upstream(p);
+        const up = upstream(p), site = onSite(indexes, p.package, t.repo);
         return (
           <tr data-t={tg.join(" ")} data-n={p.package.toLowerCase()}>
             <th class="name"><a href={`${base}${t.branch}/package/${p.package}/`}>{p.package}</a><small>{note(p)}</small></th>
+            <td class="ver">{site === undefined ? "unknown" : site?.version ?? "—"}</td>
             <td class={`ver ${s}`}>{p.published?.version ?? "—"}{up && up !== p.published?.version ? ` → ${up}` : ""}</td>
             {configs.map((c) => { const j = byConfig.get(c); return j
               ? <td><a class={j.gating ? `${cls(j.check)} gate` : cls(j.check)} href={`${base}job/?id=${j.job}`}>{mark(j.check)}</a></td>

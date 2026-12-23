@@ -8,7 +8,7 @@ static Astro site served from its own Worker, apart from the bioconductor.org bu
 |---|---|---|
 | Branches and repositories | `/` | every `checks.json` |
 | Repository report: counts, per-platform verdicts, every package × config, with filters | `/{branch}/{repo}/` (`bioc`, `data-annotation`, `data-experiment`, `workflows`, `books`) | `packages/{version}/{repo}/checks.json` |
-| Package: what users get, the gate's decision, the check matrix | `/{branch}/package/{pkg}/` | the same `checks.json` |
+| Package: what bioconductor.org has, what the registry published, the gate's decision, the check matrix | `/{branch}/package/{pkg}/` | the same `checks.json`, and bioconductor.org's source `PACKAGES` |
 | One build job: check output by section, build environment against the last passing job, log | `/job/?id={job}` | `/api/v1/jobs/{job}`, `/checks/{job}`, `/builds/{job}`, read in the browser |
 
 `{branch}` is `devel` or `RELEASE_x_y`, from `packages/versions.json`. Package names are unique
@@ -19,12 +19,17 @@ without bound.
 Everything is read over HTTP from bioc-registry-next's documented routes, so nothing here
 depends on the registry's source. Set `REGISTRY` to build against another registry.
 
+**What users can install is only ever said from bioconductor.org's own `PACKAGES` files.** The
+registry is not what `BiocManager::install()` uses yet, so a package it has not published may well
+be on bioconductor.org. A 404 for either source shows as "no records" or "unknown"; any other error
+fails the build, and the pages published before it stay up.
+
 ## Layout
 
 | path | what |
 |---|---|
 | `src/lib.ts` | pure helpers: config order and labels, a package's standing, the R CMD check log parser, dependency diff |
-| `src/data.ts` | build-time reads of `versions.json` and every `checks.json` |
+| `src/data.ts` | build-time reads of `versions.json`, every `checks.json` and bioconductor.org's `PACKAGES` |
 | `src/pages/` | the pages above, plus a 404 |
 | `src/lib.test.ts` | `node:test` for `lib.ts` |
 | `publish.sh`, `check-base.sh` | build for `/checks/` and publish to a site bucket ([below](#publishing-to-the-site-bucket)) |
