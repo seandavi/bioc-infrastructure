@@ -79,20 +79,32 @@ Age alone never expires a package file.
 
 | Package file | The 90 days start when |
 |---|---|
-| Passes its own checks, blocked by a dependency | A newer build replaces it, or its Bioconductor version closes |
-| Report-only | A newer build replaces it |
-| Failed its own checks, or incomplete | A newer build replaces it |
-| Published binary | A newer published one replaces it |
+| Never published, whatever the reason: blocked by a gate rule, report-only, failed or incomplete | A newer build replaces it, or its Bioconductor version closes |
+| Published binary | A newer version of its package is published |
 
 - **A build is replaced** by a newer one of the same builder, package and Bioconductor version that
   has files. A failed build without files replaces nothing.
-- **A newer build, not a newer version.** The same version is sometimes built again, for example for
+- **A newer build need not be a newer version.** The same version is sometimes built again, for example for
   a new R.
 - **A Bioconductor version closes** when the next one is released.
 
+These six points follow from the rule that the 90 days start when a file is replaced or can no longer be
+published. They are **proposals: the maintainer has not confirmed them yet**.
+
+1. **Closed version (proposed).** Nothing in a closed version can be published anymore, so the 90 days start
+   for all its package files that were never published, whatever the reason.
+2. **Any gate rule (proposed).** A build that passes its own checks but is blocked by any gate rule, not
+   only `deps`, is kept like one blocked by a dependency.
+3. **Published binary (proposed).** It is replaced when a newer version of its package is published, even if
+   that version has no binary for the platform: the registry stops serving the old one then.
+4. **Renamed builder (proposed).** A builder whose repository was renamed is the same builder.
+5. **`docs/` (proposed).** The `docs/` of a source package are kept as long as the source.
+6. **Files no row refers to (proposed).** The policy does not cover them. The orphan check reports them, and a
+   person decides ([#388](https://github.com/seandavi/bioc-infrastructure/issues/388)).
+
 ### What stays whatever its age
 
-- **A binary that nothing replaced.** The final binaries of every closed release stay installable with
+- **A published binary that nothing replaced.** The final binaries of every closed release stay installable with
   BiocManager.
 - **The newest log** for each builder, package, Bioconductor version and config. Failed r-universe
   builds whose Bioconductor version is unknown are grouped by universe.
@@ -139,23 +151,13 @@ with [#347](https://github.com/seandavi/bioc-infrastructure/issues/347).
 
 ## Open
 
-The issues do not settle these:
-
-- **Report-only and failed builds of a closed version.** Closing starts the clock only for builds
-  blocked by a dependency. Read literally, the last report-only or failed build of a package in each
-  version is kept forever.
-- **Builds blocked by another gate rule.** A build that passes its own checks but is held back by a rule
-  other than `deps` is in none of the rows above.
-- **A new version published without a binary for some platform.** Whether that replaces the older
-  binary, or only a newer binary does.
-- **A builder that is renamed, or a package that moves to another builder.** A build is replaced only by
-  the same builder's. Whether a renamed builder is the same one is not said, nor what starts the clock
-  for the old builder's last build.
-- **Files that nothing refers to.** No rule says when their time starts. The orphan check of #388 only
-  reports objects that have no row in the database.
-- **`docs/` of source packages that were never published.** Only those of published ones have a rule.
-- **`obs/`.** Compressing it may be enough.
+- **A package that moves to another builder.** What starts the clock for its former builder's last build.
+- **`obs/`.** How long it is kept, to be decided with [#347](https://github.com/seandavi/bioc-infrastructure/issues/347).
+- **Check output.** Whether it needs to be kept forever: it grows by about 0.35 GB a day before compression,
+  and is stored gzipped since [#389](https://github.com/seandavi/bioc-infrastructure/pull/389).
 
 ## Revisions
 
 - 2026-12-23: first draft.
+- 2026-12-23: six points moved from Open into the decision, as proposals. Whether check output is kept forever
+  is now open.
