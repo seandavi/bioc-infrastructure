@@ -299,11 +299,11 @@ when the snapshot is refreshed.
 
 The rules split into three kinds, and only two of them are redirects at all:
 
-- **36 exact matches** (`redirects.json.exact`) — one specific old URL, one target.
-- **115 prefix rules** (`redirects.json.prefix`) — an old path prefix, either collapsed
+- **38 exact matches** (`redirects.json.exact`) — one specific old URL, one target.
+- **116 prefix rules** (`redirects.json.prefix`) — an old path prefix, either collapsed
   onto one fixed target (`/docs/papers*` → `/help/publications/`) or rewritten with the
-  remainder kept (`/pub(.*)$` → `/help/publications$1`). 30 of the 115 are the
-  `container-binaries` rule expanded per BioC version (3.10–3.24) rather than parsed as a
+  remainder kept (`/pub(.*)$` → `/help/publications$1`). 32 of the 116 are the
+  `container-binaries` rule expanded per BioC version (3.10–3.25) rather than parsed as a
   backreference — see "Found wrong upstream" below for why 3.0–3.9 are absent.
   `redirectFor()` in `worker/src/keys.ts` checks `exact` first, then the longest matching
   `prefix.from` — the same result Apache's first-matching-`RewriteRule`-wins gave, since
@@ -322,8 +322,15 @@ The rules split into three kinds, and only two of them are redirects at all:
   after every other candidate has already missed costs one extra R2 op on a genuine 404
   and nothing on a hit. Simpler and more complete than replicating each subpath.
 
-All ported redirects answer 301 regardless of the original status (301 or 302) — the
-existing single-hop-301 decision below, applied uniformly, not something new.
+Each redirect keeps upstream's status: 302 where the rule says 302 or names no status (Apache's
+default), 301 where it says 301. Everything answered 301 until
+[#139](https://github.com/seandavi/bioc-infrastructure/issues/139), but a 301 may be cached for
+good, so the target of a temporary redirect could never have moved. The 302s are
+`container-binaries`, `/BioC2016/`, `/BioC2017/` and `/bioc2013`.
+
+`/packages/` and `/packages` are redirects master answers from outside this file, so they are
+written by hand in the generator: 302 to `/packages/release/BiocViews.html#___Software`
+([#140](https://github.com/seandavi/bioc-infrastructure/issues/140)).
 
 **Not ported**, each for a specific reason:
 
