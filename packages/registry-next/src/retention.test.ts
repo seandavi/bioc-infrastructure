@@ -5,6 +5,7 @@ import { fillBuildVersions } from "./builds.ts";
 import { BUILDERS } from "./record.ts";
 import { FILE_DAYS, LOG_MONTHS, dueFiles, dueLogs } from "./retention.ts";
 import { biocVersions, publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
+import { recordWaiting } from "./waiting.ts";
 import { testDb } from "./testdb.ts";
 
 const db = await testDb(), sql = db.sql;
@@ -216,6 +217,32 @@ test("a copied build of r-universe's gets the same answer as a pushed one: held 
   await copied("ru src", 400, { ...theirs, waiting: false, replaced: OLD });
   await putPackageVersion(sql, { src_sha256: sha("ru src"), package: "p", version: "1.0", description: {} });
   assert.deepEqual(await due(), ["ru bin"]);
+});
+
+test("a file that a waiting build wants counts from when that is recorded, not from when its copy step runs", async () => {
+  await versions();
+  await build(1, 400, { files: ["src 1", "shared"] });
+  await build(2, OLD);
+  await object("ru src");
+  const record = (src: string, files: string[]) => {
+    const b = { bioc_version: "3.24", package: "w", src_sha256: sha(src) };
+    return recordWaiting(sql, { universe: "bioc-release", digest: "d", planned_at: NOW }, [b], [{ ...b, version: "1.0", files: files.map(sha) }]);
+  };
+  assert.deepEqual((await due()).sort(), ["shared", "src 1"]);
+  await record("ru src", ["ru src", "shared", "not here"]);
+  assert.equal((await sql`select 1 from waiting_files where sha256 is null`).length, 3, "nothing is copied yet");
+  assert.deepEqual(await due(), ["src 1"]);
+  // No longer listed by its build, a file that is here is held as a copied one is; one that is not here is forgotten.
+  await record("ru src", ["ru src"]);
+  assert.deepEqual((await sql`select wanted from waiting_files order by wanted`).map((x) => x.wanted), [sha("ru src"), sha("shared")].sort());
+  assert.deepEqual(await due(), ["src 1"]);
+  // Replaced before it was copied: 90 days from then.
+  await record("ru src 2", ["ru src 2"]);
+  await sql`update waiting_builds set first_seen_at = ${ago(300)}, replaced_at = ${ago(FILE_DAYS - 1)} where replaced_at is not null`;
+  key("ru src");
+  assert.deepEqual(await due(), ["src 1"]);
+  await sql`update waiting_builds set replaced_at = ${ago(FILE_DAYS)} where replaced_at is not null`;
+  assert.deepEqual((await due()).sort(), ["ru src", "shared", "src 1"]);
 });
 
 test("a renamed builder is one builder: what it makes under its new name replaces what it made under the old", async () => {

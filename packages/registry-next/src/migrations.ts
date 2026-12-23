@@ -564,8 +564,8 @@ create table waiting_builds (
   replaced_at   timestamptz,
   primary key (bioc_version, package, src_sha256)
 );
--- One row per file: wanted is what r-universe calls it, sha256 the same once it is in cas/. That column is
--- the build's reference to the file, which retention.ts reads.
+-- One row per file: wanted is what r-universe calls it, sha256 the same once it was copied. wanted is the
+-- build's reference to the file, which retention.ts reads: the file can be in cas/ before it is copied.
 create table waiting_files (
   bioc_version    text not null,
   package         text not null,
@@ -579,7 +579,8 @@ create table waiting_files (
   foreign key (bioc_version, package, src_sha256) references waiting_builds on delete cascade
 );
 create index waiting_files_sha256 on waiting_files (sha256);
--- When an observation's waiting builds were recorded. Null for the newest one of before this too, which
+-- When the plan that an observation's waiting builds were last recorded from was begun; null while they are
+-- not recorded. Null for the newest one of before this too, which
 -- observe() therefore plans once more: its builds could otherwise be replaced before they were ever listed.
 alter table observations add column waiting_at timestamptz;
 `,

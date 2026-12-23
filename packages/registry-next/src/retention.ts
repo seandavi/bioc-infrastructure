@@ -34,8 +34,8 @@ const oneBuilder = (sql: Db, id: ReturnType<Db>) => sql`coalesce(${sql.json(REPO
 // | a file of a pushed build         | a newer build with files, of the same builder, package and version, |
 // |                                  | replaces it; or, for a build that only waits for a dependency, its  |
 // |                                  | Bioconductor version closes: the next one is released               |
-// | a file copied of a build of      | the same: r-universe shows another build in its place; or, while it |
-// | r-universe's that waited (#387)  | only waits for a dependency, its Bioconductor version closes        |
+// | a file of an r-universe build    | the same: r-universe shows another build in its place; or, while it |
+// | that waited, copied or not       | only waits for a dependency, its Bioconductor version closes        |
 //
 // The same builder: renamed or not (oneBuilder()). Age alone never makes a file due, nor does a build that
 // failed without files replace one. binary_checks also refers to files, but holds none: a check is a record
@@ -70,10 +70,10 @@ export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
       -- An unfinished build's files are here, and only its record names them.
       union all select e.builder, e.replaced, e.closed, x->>'sha256' from ended e, jsonb_array_elements(jsonb_build_array(e.unfinished->'tarball') || (e.unfinished->'binaries')) x
         where e.unfinished is not null and x->>'sha256' is not null
+      -- By wanted: a file can be here for another reason before the build's own copy step has run.
       union all select 'r-universe', b.replaced_at, case when b.waiting and v.next_released is not null
-            then greatest(b.first_seen_at, v.next_released::timestamp at time zone 'utc') end, f.sha256
-        from waiting_files f join waiting_builds b using (bioc_version, package, src_sha256) left join versions v using (bioc_version)
-        where f.sha256 is not null),
+            then greatest(b.first_seen_at, v.next_released::timestamp at time zone 'utc') end, f.wanted
+        from waiting_files f join waiting_builds b using (bioc_version, package, src_sha256) left join versions v using (bioc_version)),
     refs as (
       select src_sha256 as sha256, null as builder, null::timestamptz as since, null as reason from package_versions
       union all select sha256, null, null, null from archive_views where sha256 is not null
