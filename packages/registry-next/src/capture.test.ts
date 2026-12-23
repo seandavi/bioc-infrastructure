@@ -1,8 +1,9 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
+import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
+import { gunzipSync } from "node:zlib";
 
 const db = await testDb();
 after(() => db.close());
@@ -202,12 +203,39 @@ test("metered: every fetch, redirect hop and R2 call is counted, and the cap is 
   assert.deepEqual(calls, [], "not made");
 });
 
-test("captureLog: a log over the text ceiling is streamed to R2, and its manifest read from the head", async () => {
+// A stored capture's text: gzip since #182.
+const stored = (o: { bytes: Uint8Array; httpMetadata: Record<string, string> }) => {
+  assert.equal(o.httpMetadata.contentEncoding, "gzip");
+  return gunzipSync(o.bytes).toString();
+};
+
+test("captureLog: a log is stored gzipped, marked so, under the same key", async () => {
   const { bucket, objects } = testBucket();
-  const big = (async () => new Response(JOB_LOG, { headers: { "content-length": "17000000" } })) as unknown as typeof fetch;
-  assert.equal(await captureLog(bucket, "bioc", "5", "t", big), JOB_LOG, "the head it read");
-  assert.equal(new TextDecoder().decode(objects.get("logs/bioc/5.txt")!.bytes), JOB_LOG);
+  const f = (async () => new Response(JOB_LOG, { headers: { "content-length": String(JOB_LOG.length) } })) as unknown as typeof fetch;
+  assert.equal(await captureLog(bucket, "bioc", "4", "t", f), JOB_LOG);
+  const o = objects.get("logs/bioc/4.txt")!;
+  assert.equal(o.httpMetadata.contentType, "text/plain; charset=utf-8");
+  assert.equal(stored(o), JOB_LOG);
+  assert.ok(o.bytes.length < JOB_LOG.length);
+});
+
+test("captureLog: a log over the text ceiling is streamed to R2 gzipped, and its manifest read from the head", async () => {
+  const { bucket, objects } = testBucket();
+  const whole = JOB_LOG + "\n" + "warning: ignoring attributes\n".repeat(600_000); // ~17 MB
+  const big = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
+  const head = await captureLog(bucket, "bioc", "5", "t", big);
+  assert.equal(head, whole.slice(0, 8_000_000), "the head it kept as it streamed");
+  assert.equal(stored(objects.get("logs/bioc/5.txt")!), whole);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(objects.get("builds/bioc/5.json")!.bytes)), buildManifest(JOB_LOG));
+
+  // A body shorter than its content-length stores nothing, as FixedLengthStream did.
+  const short = (async () => new Response(whole, { headers: { "content-length": String(whole.length + 1) } })) as unknown as typeof fetch;
+  await assert.rejects(captureLog(bucket, "bioc", "7", "t", short), /bytes, content-length/);
+  assert.ok(!objects.has("logs/bioc/7.txt"));
+
+  // Its parts are counted before it streams: not enough left is OutOfSubrequests, and nothing stored.
+  await assert.rejects(captureLog(bucket, "bioc", "8", "t", big, () => 4), OutOfSubrequests);
+  assert.ok(!objects.has("logs/bioc/8.txt"));
 });
 
 // ---------- drain, against the database ----------
@@ -245,9 +273,10 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
     [10, "check", "done", true], [10, "log", "done", true], [11, "check", "gone", true], [11, "log", "gone", true],
     [12, "log", "done", true],
   ]);
-  assert.equal(new TextDecoder().decode(objects.get("logs/bioc/10.txt")!.bytes), JOB_LOG);
+  assert.equal(stored(objects.get("logs/bioc/10.txt")!), JOB_LOG);
   assert.ok(objects.has("builds/bioc/10.json"));
-  assert.deepEqual(Object.keys(JSON.parse(new TextDecoder().decode(objects.get("checks/bioc/10.json")!.bytes))),
+  assert.equal(objects.get("checks/bioc/10.json")!.httpMetadata.contentType, "application/json");
+  assert.deepEqual(Object.keys(JSON.parse(stored(objects.get("checks/bioc/10.json")!))),
     ["00check.log", "pkgdata.txt"]);
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
     { status: "drained", done: 0, gone: 0, present: 0, touched: [] }, "nothing pending");

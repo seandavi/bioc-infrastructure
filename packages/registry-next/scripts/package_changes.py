@@ -21,6 +21,7 @@ nothing. The bucket starts from the current registry's file, copied in on 2026-1
 first run catches up from there.
 """
 import argparse
+import gzip
 import json
 import os
 import re
@@ -35,7 +36,8 @@ OUT_KEY = "history/package_changes.parquet"
 # A snapshot is ~31MB of JSON, and a batch is parsed whole: 35 at once peaked at
 # 7.2GB, 8 fit under a 2GB memory limit.
 BATCH = 8
-TS = re.compile(r"/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)-[0-9a-f]+\.json$")
+# Gzipped (.json.gz) since #182, plain (.json) before; DuckDB decompresses by the name.
+TS = re.compile(r"/(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)-[0-9a-f]+\.json(?:\.gz)?$")
 
 SCHEMA = """
 CREATE TABLE changes (
@@ -52,7 +54,7 @@ CREATE TABLE changes (
 # it; a package is removed at seq+1 when it is missing from the next snapshot.
 DIFF = """
 CREATE OR REPLACE TEMP TABLE snaps AS
-SELECT strptime(regexp_extract(filename, '(\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z)-[0-9a-f]+\\.json$', 1),
+SELECT strptime(regexp_extract(filename, '(\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z)-[0-9a-f]+\\.json(\\.gz)?$', 1),
                 '%Y-%m-%dT%H:%M:%S.%gZ')::TIMESTAMPTZ AS obs_ts,
        json->>'Package' AS package, md5(json::VARCHAR) AS record_md5, json AS record
 FROM read_json_objects($files, format = 'array', filename = true);
@@ -114,7 +116,7 @@ def run(root: str | None, limit: int | None) -> None:
             [u],
         ).fetchone()
         keys = sorted(
-            f for (f,) in db.execute(f"SELECT file FROM glob('{base}/obs/{u}/dt=*/*.json')").fetchall()
+            f for (f,) in db.execute(f"SELECT file FROM glob('{base}/obs/{u}/dt=*/*.json*')").fetchall()
             if (m := TS.search(f)) and (last is None or m.group(1) > last)
         )
         keys = keys[:limit]
@@ -145,17 +147,20 @@ def run(root: str | None, limit: int | None) -> None:
 def selftest() -> None:
     root = Path(tempfile.mkdtemp())
 
-    def snap(ts: str, pkgs: list[dict]) -> None:
+    def snap(ts: str, pkgs: list[dict], gz: bool = True) -> None:
         d = root / "obs" / "bioc" / f"dt={ts[:10]}"
         d.mkdir(parents=True, exist_ok=True)
-        (d / f"{ts}-abcdef012345.json").write_text(json.dumps(pkgs))
+        if gz:
+            (d / f"{ts}-abcdef012345.json.gz").write_bytes(gzip.compress(json.dumps(pkgs).encode()))
+        else:  # as archived before #182
+            (d / f"{ts}-abcdef012345.json").write_text(json.dumps(pkgs))
 
     a1 = {"Package": "A", "Version": "1.0", "_jobs": [{"job": 1, "check": "OK"}]}
     a2 = {"Package": "A", "Version": "1.0", "_jobs": [{"job": 2, "check": "OK"}]}  # a rerun
     b = {"Package": "B", "Version": "2.0"}
     c = {"Package": "C", "_type": "failure", "_failure": {"job": None}}  # never built
-    snap("2026-08-08T00:00:00.000Z", [a1, b])
-    snap("2026-08-08T00:15:00.000Z", [a1, b, c])
+    snap("2026-08-08T00:00:00.000Z", [a1, b], gz=False)
+    snap("2026-08-08T00:15:00.000Z", [a1, b, c])  # one batch, both forms
     snap("2026-08-09T00:00:00.000Z", [a2, c])  # B gone
     run(str(root), limit=2)  # two runs, so state has to carry across them
     run(str(root), limit=None)

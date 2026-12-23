@@ -90,8 +90,8 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
-| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. 404 `{error}` until captured; 400 for a `job` that is not digits. |
-| `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules. |
+| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise. 404 `{error}` until captured; 400 for a `job` that is not digits. |
+| `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules, gzip included. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys cannot be read. See [Pushing a build](#pushing-a-build). |
@@ -428,8 +428,12 @@ Every 15 minutes `poll()` fetches each universe's records from
 `https://{universe}.r-universe.dev/api/packages`, with the build-relevant fields only (`FIELDS` in
 `src/poll.ts`: volatile ones such as `_score` would change the digest on every poll). The body is
 hashed, not parsed. When its sha256 differs from the universe's newest observation it goes to
-`obs/{universe}/dt={YYYY-MM-DD}/{ts}-{digest12}.json`, the current registry's key shape, and a row
-into `observations`. A body that reverts to an older observation's digest is archived again and
+`obs/{universe}/dt={YYYY-MM-DD}/{ts}-{digest12}.json.gz`, gzipped, and a row into `observations`
+(its `r2_key` is that key). The digest is the uncompressed body's. Snapshots archived before
+[#182](https://github.com/seandavi/bioc-infrastructure/issues/182), and those copied in from the
+current registry, keep its key shape, `….json`, uncompressed, and are not rewritten; every reader
+here takes both. The `.gz` objects carry no `Content-Encoding`: S3-API readers such as DuckDB
+decompress by the name, so a glob for `*.json` alone misses the new ones. A body that reverts to an older observation's digest is archived again and
 that row is reset to it, so it is planned and recorded again as the newest.
 
 `observe()` then reads the newest observation back from the bucket. Its records map to
@@ -633,6 +637,14 @@ transaction (`capture_queue`). `drain()` takes due rows, failed builds' logs fir
   environment read from it to `builds/{universe}/{job}.json`;
 - the check artifact's text entries, fetched by range out of the zip, to
   `checks/{universe}/{job}.json`.
+
+Logs and check output are stored gzipped under those same keys, with `Content-Encoding: gzip` in
+the object's HTTP metadata ([#182](https://github.com/seandavi/bioc-infrastructure/issues/182)); the
+routes send them on gzipped or decompress them for the client. A log above 16 MB is compressed as it
+streams, into a multipart upload of 8 MiB parts, whose subrequests are counted against the drain's
+budget once the log's length is known. Captures copied in from the current registry, or saved
+before #182, stay uncompressed and are read as they are. `builds/` manifests are small and stay
+plain JSON.
 
 A row whose object is already in the bucket is done without a GitHub call. A job or artifact
 gone upstream (404/410 from the API) is `gone`, as is an artifact with no length or a zip that
@@ -875,7 +887,8 @@ and the row rule are the current registry's, unchanged (`universe`, `obs_ts`, `p
 JSON text, so its contents change when r-universe's do. Rows are sorted by `universe, package,
 obs_ts` in row groups of 4,096, so a reader after one package reads only its part of the file.
 
-`scripts/package_changes.py` rebuilds it from the `obs/` snapshots in this bucket (the workflow
+`scripts/package_changes.py` rebuilds it from the `obs/` snapshots in this bucket, `.json` and
+`.json.gz` alike (the workflow
 `registry-next / package changes`, daily at 05:41 UTC, needing an R2 token that can write
 `bioc-registry`). Each run takes only snapshots newer than the file's newest row. The file it
 started from is the current registry's, copied in on 2026-11-26; both registries archive the same

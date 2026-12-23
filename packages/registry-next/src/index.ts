@@ -14,6 +14,7 @@ import { linuxDir, normArch } from "./dcf.ts";
 import { build, caller, pushBuild, pushFile } from "./push.ts";
 import { RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
+import { captureResponse } from "./compress.ts";
 import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
   published, repoRows,
@@ -530,9 +531,10 @@ for (const k of CAPTURES)
     const { job } = c.req.valid("param");
     for (const u of UNIVERSES) {
       const obj = await c.env.BUCKET.get(`${k.path}/${u}/${job}.${k.ext}`);
-      if (obj) return c.body(obj.body, 200, {
+      // logs/ and checks/ are gzipped since #182, and sent so to a client that takes gzip.
+      if (obj) return captureResponse(obj, c.req.header("accept-encoding"), {
         "content-type": k.type, etag: obj.httpEtag, "cache-control": "public, max-age=31536000, immutable",
-      });
+      }) as never;
     }
     return c.json({ error: "not found" }, 404);
   });
