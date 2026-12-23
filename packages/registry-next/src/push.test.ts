@@ -514,61 +514,71 @@ test("a build that failed at source is stored at once, and its log and check out
     siblings: [{ config: "source", check: "ERROR", r: "4.7.0", time_s: 150, job: 502, failure: false }], last_pass: null });
 });
 
-test("the first log stays: another is a 200 and changes nothing, also at once, and after a call that wrote no row", async () => {
+test("a recorded output stays, also once expired: another is a 200 and changes nothing", async () => {
   await jobsFresh();
-  const t = sign(claims(51));
-  await post(record(51, { jobs: [ran(511, "source"), ran(512, "bioc-checks"), ran(513, "x")] }), t);
+  const t = sign(claims(51)), rec = record(51, { jobs: [ran(511, "source"), ran(512, "bioc-checks")] });
+  await post(rec, t);
   for (const text of ["first", "second"]) assert.equal((await output("51-1", 511, "log", text, t)).status, 200);
   assert.equal(await (await read("/logs/511")).text(), "first");
-  const r = await Promise.all(["a", "bb", "ccc", "dddd"].map((x) => output("51-1", 512, "check", JSON.stringify({ x }), t)));
-  assert.deepEqual(r.map((x) => x.status), [200, 200, 200, 200]);
-  const [row] = await sql`select bytes::int from capture_queue where job = 512`;
-  assert.equal(row.bytes, store.objects.get(`checks/${toy.id}/512.json`)!.bytes.length);
-  // Stored, and stopped before the row and the environment.
-  await store.bucket.put(`logs/${toy.id}/513.txt`, gzipSync(LOG), { httpMetadata: { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" } });
-  assert.equal((await output("51-1", 513, "log", "later", t)).status, 200);
-  assert.equal(await (await read("/logs/513")).text(), LOG);
-  assert.equal((await read("/builds/513")).status, 200);
   // An expired one arrived: it is not asked for again, nor taken.
   store.objects.delete(`logs/${toy.id}/511.txt`);
   await sql`update capture_queue set expired_at = now() where job = 511`;
-  assert.deepEqual((await post(record(51, { jobs: [ran(511, "source"), ran(512, "bioc-checks"), ran(513, "x")] }), t)).body.outputs_missing, missing(512));
+  assert.deepEqual((await post(rec, t)).body.outputs_missing, missing(512));
   assert.equal((await output("51-1", 511, "log", "again", t)).status, 200);
   assert.ok(!store.objects.has(`logs/${toy.id}/511.txt`));
 });
 
-test("two logs of several parts at once: the first complete one stays; when it fails, the other is stored", async () => {
+test("no transaction is open while R2 is read or written, and the row comes after", async () => {
   await jobsFresh();
-  const t = sign(claims(54)), texts = [1, 2].map((n) => `log ${n}\n${randomBytes(9_000_000).toString("base64")}`);
-  await post(record(54, { jobs: [ran(541, "source"), ran(542, "x")] }), t);
-  // Both are past every check before either is complete.
-  const create = store.bucket.createMultipartUpload.bind(store.bucket);
-  let started = 0, go = () => {}, completed = 0, aborted = 0, fail = false;
-  let both = new Promise<void>((r) => { go = r; });
-  store.bucket.createMultipartUpload = (async (key: string, o: object) => {
-    const up = await create(key, o);
-    if (++started === 2) go();
-    await both;
-    return { uploadPart: up.uploadPart.bind(up), abort: async () => { aborted++; }, complete: async (parts: R2UploadedPart[]) => {
-      if (fail) { fail = false; throw new Error("R2 failed"); }
-      const n = completed++, done = await up.complete(parts);
-      if (n === 0) first = done.etag;
-      return done;
-    } };
-  }) as never;
-  let first = "";
-  const both200 = await Promise.all(texts.map((x) => output("54-1", 541, "log", x, t)));
-  assert.deepEqual([both200.map((r) => r.status), completed, aborted], [[200, 200], 1, 1]);
-  assert.equal((await store.bucket.head(`logs/${toy.id}/541.txt`))!.etag, first);
-  assert.ok(texts.includes(await (await read("/logs/541")).text()));
+  const t = sign(claims(54)), calls: string[] = [];
+  await post(record(54, { jobs: [ran(541, "source")] }), t);
+  const check = async (call: string) => {
+    calls.push(call);
+    const [r] = await sql`select (select count(*)::int from capture_queue where kind = ${call.includes("checks/") ? "check" : "log"}) as rows,
+      (select count(*)::int from pg_stat_activity where datname = current_database() and backend_type = 'client backend'
+        and pid <> pg_backend_pid() and xact_start is not null) as open`;
+    assert.deepEqual({ ...r }, { rows: 0, open: 0 }, call);
+  };
+  const watched = <T extends object>(on: T, of = ""): T => new Proxy(on, {
+    get(o, p) {
+      const v = Reflect.get(o, p);
+      return typeof v !== "function" ? v : async (...a: unknown[]) => {
+        await check(`${String(p)} ${of || a[0]}`);
+        const r = await v.apply(o, a);
+        return p === "createMultipartUpload" ? watched(r, String(a[0])) : r;
+      };
+    },
+  });
+  store.bucket = watched(store.bucket);
+  assert.equal((await output("54-1", 541, "log", LOG + randomBytes(9_000_000).toString("base64"), t)).status, 200);
+  assert.equal((await output("54-1", 541, "check", JSON.stringify({ "00check.log": "x" }), t)).status, 200);
+  const log = `logs/${toy.id}/541.txt`;
+  assert.deepEqual(calls, [`createMultipartUpload ${log}`, `uploadPart ${log}`, `uploadPart ${log}`, `complete ${log}`, `get ${log}`,
+    `put builds/${toy.id}/541.json`, `put checks/${toy.id}/541.json`]);
+});
 
-  started = 0; fail = true;
-  both = new Promise<void>((r) => { go = r; });
-  const one = await Promise.all(texts.map((x) => output("54-1", 542, "log", x, t)));
-  assert.deepEqual([one.map((r) => r.status).sort(), completed, aborted], [[200, 500], 2, 2]);
-  assert.equal(await (await read("/logs/542")).text(), texts[one.findIndex((r) => r.status === 200)]);
-  assert.deepEqual((await sql`select job::int, status, bytes::int from capture_queue order by job`).map((r) => Object.values(r)),
-    [541, 542].map((n) => [n, "done", store.objects.get(`logs/${toy.id}/${n}.txt`)!.bytes.length]));
+test("an upload that fails leaves no row, and the next one is stored over what it left", async () => {
+  await jobsFresh();
+  const t = sign(claims(60)), log = `logs/${toy.id}/601.txt`, manifest = `builds/${toy.id}/601.json`;
+  await post(record(60, { jobs: [ran(601, "source")] }), t);
+  const put = store.bucket.put.bind(store.bucket);
+  let failing = "";
+  store.bucket.put = (async (key: string, ...a: [never, never]) => {
+    if (key === failing) throw new Error("R2 failed");
+    return put(key, ...a);
+  }) as never;
+  // At the log itself, then after it, at its environment.
+  for (failing of [log, manifest]) {
+    assert.equal((await output("60-1", 601, "log", `${LOG}cut`, t)).status, 500);
+    assert.equal(store.objects.has(log), failing === manifest);
+    assert.equal((await sql`select 1 from capture_queue`).length, 0);
+    assert.deepEqual((await call("GET", "/v1/builds/60-1")).body.outputs_missing, missing(601));
+  }
+  failing = "";
+  assert.equal((await output("60-1", 601, "log", LOG, t)).status, 200);
+  assert.equal(await (await read("/logs/601")).text(), LOG);
+  assert.deepEqual((await sql`select status, bytes::int, env_bytes::int from capture_queue`).map((r) => Object.values(r)),
+    [["done", store.objects.get(log)!.bytes.length, store.objects.get(manifest)!.bytes.length]]);
 });
 
 test("check output that is not a flat object of strings is refused before it is parsed, and one that is comes out as it was", async () => {
