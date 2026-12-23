@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { gunzipSync, gzipSync } from "node:zlib";
-import { acceptsGzip, captureResponse, gzip, putGzipStream, readHead, readObservation } from "./compress.ts";
+import { NotGzip, TooLong, acceptsGzip, captureResponse, gunzip, gzip, putGzipStream, readHead, readObservation } from "./compress.ts";
 import { testBucket } from "./testr2.ts";
 
 const stream = (...chunks: string[]) => new Blob(chunks).stream();
@@ -53,6 +53,33 @@ test("putGzipStream: one put up to a part, equal parts and a short last one past
   const broken = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("upstream broke")); } });
   await assert.rejects(putGzipStream(bucket, "broken", broken, {}, 1024), /upstream broke/);
   assert.ok(!objects.has("broken"));
+});
+
+test("gunzip: unpacks only as it is read, and no further than its limit", async () => {
+  // Zeros without end, a thousand times smaller as gzip: what is taken in is what is waited for and a buffer.
+  const zeros = gzipSync(Buffer.alloc(1_000_000));
+  let sent = 0;
+  const body = () => new ReadableStream<Uint8Array>({ pull(c) { sent += zeros.length; c.enqueue(new Uint8Array(zeros)); } }, { highWaterMark: 0 });
+  const r = gunzip(body()).getReader();
+  await r.read();
+  await new Promise((res) => setTimeout(res, 50));
+  assert.ok(sent < 200_000, `${sent} bytes taken for one read`);
+  await r.cancel();
+  sent = 0;
+  let got = 0;
+  await assert.rejects(async () => { for await (const x of gunzip(body(), 1_000_000)) got += x.length; }, TooLong);
+  assert.ok(got <= 1_000_000 && sent < 200_000, `${got} bytes out, ${sent} in`);
+
+  const all = async (b: Uint8Array) => Buffer.from(await new Response(gunzip(new Blob([new Uint8Array(b)]).stream())).arrayBuffer()).toString();
+  const text = Array.from({ length: 50_000 }, (_, i) => `line ${i}`).join("\n");
+  assert.equal(await all(gzipSync(text)), text);
+  assert.equal(await all(gzipSync("")), "");
+  for (const [what, b] of Object.entries({ plain: Buffer.from("not gzip"), empty: Buffer.alloc(0), cut: gzipSync(text).subarray(0, 5000),
+    "with more after it": Buffer.concat([gzipSync(text), Buffer.from("x")]) }))
+    await assert.rejects(async () => { for await (const _ of gunzip(new Blob([b]).stream())); }, NotGzip, what);
+  // A body that breaks is not a bad one.
+  const broken = new ReadableStream<Uint8Array>({ pull(c) { c.error(new Error("connection lost")); } });
+  await assert.rejects(async () => { for await (const _ of gunzip(broken)); }, { name: "Error", message: "connection lost" });
 });
 
 test("acceptsGzip: by name or *, unless q=0", () => {

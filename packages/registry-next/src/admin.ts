@@ -4,7 +4,8 @@ import { Hono } from "hono";
 import type { Sql } from "postgres";
 import { z } from "zod";
 import { ArchiveRefused, importArchive } from "./archive.ts";
-import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
+import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered, recordSizes } from "./capture.ts";
+import type { CaptureKind } from "./capture.ts";
 import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
 import { connect } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
@@ -84,6 +85,15 @@ admin.post("/capture", async (c) => {
   if (logs > 200 || checks > 100 || budget > BUDGET_MAX)
     return c.json({ error: `logs must be 0..200, checks 0..100 and budget 0..${BUDGET_MAX}` }, 400);
   return c.json(await capture(c.env, c.get("sql"), { logs, checks, budget }));
+});
+
+// The operator's one-time backfill of the sizes of captures stored before they were recorded (#386), a few
+// thousand objects a call: `after` is the `next` of the call before (README).
+const SIZE_KINDS = new Map<string | undefined, CaptureKind>([["logs", "log"], ["checks", "check"], ["builds", "env"]]);
+admin.post("/capture-sizes", async (c) => {
+  const kind = SIZE_KINDS.get(c.req.query("prefix")), pages = count(c.req.query("pages"), 20);
+  if (!kind || pages < 1 || pages > 100) return c.json({ error: "prefix must be logs, checks or builds, and pages 1..100" }, 400);
+  return c.json(await recordSizes(c.env.BUCKET, c.get("sql"), kind, { after: c.req.query("after") || undefined, pages }));
 });
 
 // The operator's backfill of job_runs from the current registry's history (scripts/backfill-jobs.py).

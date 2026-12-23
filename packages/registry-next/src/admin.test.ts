@@ -168,6 +168,32 @@ test("POST /admin/import-jobs: job_runs widened, captures queued by what was cop
     [[900, "1.0", "2026-08-01", "2026-09-02"], [901, "1.0", "2026-09-01", "2026-09-02"]]);
 });
 
+test("POST /admin/capture-sizes: sizes from a listing of the bucket, page by page, and nothing else changed", async () => {
+  for (const q of ["", "prefix=cas", "prefix=logs&pages=0", "prefix=logs&pages=101"])
+    assert.equal((await call(`/admin/capture-sizes?${q}`)).status, 400, q);
+  await db.sql`delete from capture_queue`;
+  const at = "2026-10-01T00:00:00.000Z";
+  await db.sql`insert into capture_queue (builder, universe, job, kind, status, done_at) select 'r-universe', 'bioc', n, k, 'done', ${at}
+    from generate_series(1, 1001) n, unnest(array['log', 'check']) k`;
+  await db.sql`insert into capture_queue (builder, universe, job, kind, status, bytes) values
+    ('b', 'b', 1, 'log', 'done', 3), ('b', 'b', 2, 'log', 'done', 9)`;
+  const { bucket } = testBucket(), e = { ...env, BUCKET: bucket };
+  for (let j = 1; j <= 1001; j++) await bucket.put(`logs/bioc/${j}.txt`, "x".repeat(j % 7));
+  for (const [k, v] of [["logs/b/1.txt", "new"], ["logs/b/2.txt", "new"], ["logs/bioc/5000.txt", ""], ["logs/odd", ""],
+    ["checks/bioc/1.json", "ab"], ["builds/bioc/1.json", "abcd"]]) await bucket.put(k, v);
+  const run = async (q: string) => body(await app.request(`/admin/capture-sizes?${q}`, { method: "POST", headers: { "x-maint-key": "k" } }, e));
+  const first = await run("prefix=logs&pages=1");
+  assert.deepEqual([first.listed, first.updated, first.unmatched], [1000, 998, 1], "one was right already, one has no row");
+  assert.deepEqual(await run(`prefix=logs&pages=1&after=${encodeURIComponent(first.next)}`), { listed: 5, updated: 4, unmatched: 1, next: null });
+  assert.deepEqual(await run("prefix=logs"), { listed: 1005, updated: 0, unmatched: 2, next: null }, "again");
+  assert.deepEqual(await run("prefix=checks"), { listed: 1, updated: 1, unmatched: 0, next: null });
+  assert.deepEqual(await run("prefix=builds"), { listed: 1, updated: 1, unmatched: 0, next: null });
+  const rows = await db.sql`select builder, kind, bytes::int, env_bytes::int, status, done_at from capture_queue where job = 1 order by builder, kind`;
+  assert.deepEqual(rows.map((r) => [r.builder, r.kind, r.bytes, r.env_bytes, r.status, r.done_at?.toISOString() ?? null]), [
+    ["b", "log", 3, null, "done", null], ["r-universe", "check", 2, null, "done", at], ["r-universe", "log", 1, 4, "done", at]]);
+  await db.sql`delete from capture_queue`;
+});
+
 test("cron: a failed refresh stops neither versions.json nor observation", async () => {
   await db.sql`update bioc_versions set updated_at = now() - interval '2 days'`;
   const config = pages["https://bioconductor.org/config.yaml"];

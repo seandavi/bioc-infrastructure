@@ -501,11 +501,60 @@ join cas_objects c on c.sha256 = p.src_sha256
 where p.superseded_at is null;
 `,
   },
+  {
+    id: "0021_retention",
+    sql: `
+-- What the retention queries need (retention.ts, #386). Columns and unchecked constraints only: no table is
+-- read or rewritten under its lock (0022 does the reading), and the Worker of before runs on it.
+-- The Bioconductor version of a pushed build's branch, null while no version is known for it. The cron fills
+-- it where it is null (fillBuildVersions(), builds.ts): the rows of before, and those the Worker of before
+-- still writes.
+alter table build_runs add column bioc_version text;
+-- A file that retention deleted: the row stays and says when, its sha256 moves to expired_sha256, and with it
+-- goes the reference that keeps the cas_objects row. (An unfinished build has no build_files rows.)
+alter table build_files alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint build_files_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+alter table published_artifacts alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint published_artifacts_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+-- A capture's size in the bucket, as stored (gzipped); env_bytes, on a log's row, that of the build
+-- environment read from it, null when it named none. Both null for what was stored before this, until
+-- POST /admin/capture-sizes. An expired one stays 'done': it was captured, and 'gone' is lost upstream.
+alter table capture_queue add column bytes bigint, add column env_bytes bigint, add column expired_at timestamptz;
+`,
+  },
+  {
+    id: "0022_retention_online",
+    sql: "",
+    // Who refers to a file, asked for one file at a time. Dropped first, as in 0019.
+    online: [
+      "drop index concurrently if exists build_files_sha256",
+      "create index concurrently build_files_sha256 on build_files (sha256)",
+      "drop index concurrently if exists build_runs_src_sha256",
+      "create index concurrently build_runs_src_sha256 on build_runs (src_sha256)",
+      "alter table build_files validate constraint build_files_expired_check",
+      "alter table published_artifacts validate constraint published_artifacts_expired_check",
+    ],
+  },
+  {
+    id: "0023_job_build",
+    sql: `
+-- A pushed build's jobs are in job_runs too (push.ts, #384), under its builder's id in both builder and
+-- universe, with their outputs in capture_queue as 'done'. This is the build, '<run_id>-<run_attempt>'; null
+-- for r-universe's jobs.
+alter table job_runs add column build_id text;
+`,
+  },
 ];
 
-// Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an
-// advisory lock so two callers cannot interleave. An `online` one is run statement by statement, each on
-// its own, and noted once all are done. Returns the ids it applied.
+// Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so
+// two callers cannot interleave. Never several in one: locks kept from one migration to the next deadlocked
+// with the Worker's own queries, which take the same tables in another order (rehearsed 2026-12-23, #392). An
+// `online` one is run statement by statement, each on its own, and noted once all are done. Returns the ids
+// it applied.
 export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
   const applied: string[] = [];
   const pending = async (db: Sql | TransactionSql) => {
@@ -520,16 +569,16 @@ export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
       await tx`set local lock_timeout = '5s'`;
       await tx`create table if not exists schema_migrations (
         id text primary key, applied_at timestamptz not null default now())`;
-      const ids: string[] = [];
-      for (const m of await pending(tx)) {
-        if (m.online) break;
-        await tx.unsafe(m.sql);
-        await tx`insert into schema_migrations (id) values (${m.id})`;
-        ids.push(m.id);
-      }
-      return ids;
-    }) as string[];
-    applied.push(...ran);
+      const [m] = await pending(tx);
+      if (!m || m.online) return null;
+      await tx.unsafe(m.sql);
+      await tx`insert into schema_migrations (id) values (${m.id})`;
+      return m.id;
+    }) as string | null;
+    if (ran) {
+      applied.push(ran);
+      continue;
+    }
     const [next] = await pending(sql);
     if (!next) return applied;
     if (!next.online) continue;

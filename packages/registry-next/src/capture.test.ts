@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
+import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral, withoutLongLines } from "./capture.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 import { gunzipSync } from "node:zlib";
@@ -61,6 +61,15 @@ const JOB_LOG = [
   "2026-07-31T12:44:01.9Z * DONE (abind)",
 ].join("\n");
 
+test("withoutLongLines drops the long lines and keeps the rest as it was", () => {
+  const cases: [string, string][] = [["", ""], ["ab\n\ncd", "ab\n\ncd"], ["long\nab\n", "ab\n"], ["ab\nlong\ncd", "ab\ncd"],
+    ["ab\nlong", "ab\n"], ["long\nlong\nabc\nlong\n", "abc\n"], ["long", ""]];
+  for (const [text, want] of cases) assert.equal(withoutLongLines(text, 3), want, JSON.stringify(text));
+  const empty = "\n".repeat(16_000_000), before = process.memoryUsage().heapUsed;
+  assert.equal(withoutLongLines(empty).length, empty.length);
+  assert.ok(process.memoryUsage().heapUsed - before < 32_000_000, "millions of lines are not listed");
+});
+
 test("buildManifest recovers the image and resolved dependency versions", () => {
   const m = buildManifest(JOB_LOG);
   assert.equal(m.image, `ghcr.io/r-universe-org/build-source@sha256:${"b9".repeat(32)}`,
@@ -80,6 +89,11 @@ test("buildManifest recovers the image and resolved dependency versions", () => 
   assert.equal(none.image, undefined);
   assert.deepEqual(none.deps, {});
   assert.deepEqual(none.repos, []);
+
+  // A line made to be slow to search is not searched: this one took a second, and grows with its square.
+  const from = Date.now();
+  assert.deepEqual(buildManifest(`https://a${"/src/a".repeat(1_000_000)}\n${JOB_LOG}`), m);
+  assert.ok(Date.now() - from < 2_000);
 
   // An image with no digest line is not a pin, so it is not recorded as one.
   assert.equal(buildManifest("pulled ghcr.io/r-universe-org/build-source:latest").image, undefined);
@@ -212,8 +226,8 @@ const stored = (o: { bytes: Uint8Array; httpMetadata: Record<string, string> }) 
 test("captureLog: a log is stored gzipped, marked so, under the same key", async () => {
   const { bucket, objects } = testBucket();
   const f = (async () => new Response(JOB_LOG, { headers: { "content-length": String(JOB_LOG.length) } })) as unknown as typeof fetch;
-  assert.equal(await captureLog(bucket, "bioc", "4", "t", f), JOB_LOG);
-  const o = objects.get("logs/bioc/4.txt")!;
+  const saved = await captureLog(bucket, "bioc", "4", "t", f), o = objects.get("logs/bioc/4.txt")!;
+  assert.deepEqual(saved, { text: JOB_LOG, bytes: o.bytes.length, env_bytes: objects.get("builds/bioc/4.json")!.bytes.length });
   assert.equal(o.httpMetadata.contentType, "text/plain; charset=utf-8");
   assert.equal(stored(o), JOB_LOG);
   assert.ok(o.bytes.length < JOB_LOG.length);
@@ -224,7 +238,8 @@ test("captureLog: a log over the text ceiling is streamed to R2 gzipped, and its
   const whole = JOB_LOG + "\n" + "warning: ignoring attributes\n".repeat(600_000); // ~17 MB
   const big = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
   const head = await captureLog(bucket, "bioc", "5", "t", big);
-  assert.equal(head, whole.slice(0, 8_000_000), "the head it kept as it streamed");
+  assert.equal(head!.bytes, objects.get("logs/bioc/5.txt")!.bytes.length);
+  assert.equal(head!.text, whole.slice(0, 8_000_000), "the head it kept as it streamed");
   assert.equal(stored(objects.get("logs/bioc/5.txt")!), whole);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(objects.get("builds/bioc/5.json")!.bytes)), buildManifest(JOB_LOG));
 
@@ -265,6 +280,7 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
   await enqueue(11, "check", { artifact: "78" });
   gh[`${API}/bioc/actions/jobs/10/logs`] = JOB_LOG;
   await bucket.put("logs/bioc-release/12.txt", "copied from the current registry");
+  await bucket.put("builds/bioc-release/12.json", "{}");
   calls.length = 0;
   const r = await drain({ BUCKET: bucket, GITHUB_TOKEN: "t\n" }, db.sql, { fetch: github });
   assert.deepEqual(r, { status: "drained", done: 2, gone: 2, present: 1, touched: [] });
@@ -273,6 +289,10 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
     [10, "check", "done", true], [10, "log", "done", true], [11, "check", "gone", true], [11, "log", "gone", true],
     [12, "log", "done", true],
   ]);
+  const size = (key: string) => objects.get(key)!.bytes.length;
+  assert.deepEqual((await db.sql`select job::int, kind, bytes::int, env_bytes::int from capture_queue order by job, kind`).map((q) => Object.values(q)), [
+    [10, "check", size("checks/bioc/10.json"), null], [10, "log", size("logs/bioc/10.txt"), size("builds/bioc/10.json")],
+    [11, "check", null, null], [11, "log", null, null], [12, "log", 32, 2]], "sizes as stored; a copy's too");
   assert.equal(stored(objects.get("logs/bioc/10.txt")!), JOB_LOG);
   assert.ok(objects.has("builds/bioc/10.json"));
   assert.equal(objects.get("checks/bioc/10.json")!.httpMetadata.contentType, "application/json");
@@ -280,6 +300,20 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
     ["00check.log", "pkgdata.txt"]);
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
     { status: "drained", done: 0, gone: 0, present: 0, touched: [] }, "nothing pending");
+  await db.sql`delete from capture_queue`;
+});
+
+test("drain: another builder's rows are never taken, whatever their state", async () => {
+  const { bucket, objects } = testBucket();
+  await db.sql`insert into capture_queue (builder, universe, job, kind, artifact, status, next_attempt_at) values
+    ('bioc-package-builder', 'bioc-package-builder', 13, 'log', null, 'pending', now() - interval '1 day'),
+    ('bioc-package-builder', 'bioc-package-builder', 13, 'check', '77', 'pending', now() - interval '1 day'),
+    ('bioc-package-builder', 'bioc', 14, 'log', null, 'pending', now() - interval '1 day')`;
+  calls.length = 0;
+  assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
+    { status: "drained", done: 0, gone: 0, present: 0, touched: [] });
+  assert.deepEqual([calls, objects.size], [[], 0]);
+  assert.equal((await db.sql`select 1 from capture_queue where lease is null and status = 'pending'`).length, 3);
   await db.sql`delete from capture_queue`;
 });
 

@@ -11,8 +11,8 @@ import admin, { cron } from "./admin.ts";
 import { UNIVERSES, depOrder } from "./observe.ts";
 import { LISTS, REVERSE, SCALARS, packagesJson, treeJson } from "./metadata.ts";
 import { linuxDir, normArch } from "./dcf.ts";
-import { build, caller, pushBuild, pushFile } from "./push.ts";
-import { RecordV2, assignedTo } from "./record.ts";
+import { build, caller, pushBuild, pushFile, pushOutput } from "./push.ts";
+import { BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
 import { captureResponse } from "./compress.ts";
 import {
@@ -150,7 +150,8 @@ app.doc("/openapi.json", {
     "  and `/api/v1/metadata/{version}/tree.json` (the biocViews category hierarchy).",
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
-    "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021).",
+    "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021), and its jobs are at the same",
+    "  routes as r-universe's.",
     "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
@@ -261,6 +262,8 @@ const Receipt = z.object({
   id: z.string().openapi({ description: "<run_id>-<run_attempt>", example: "20412345678-1" }),
   status: z.enum(["incomplete", "stored"]).openapi({ description: "stored: every file the record names is here. This is the receipt; it does not mean published" }),
   missing: z.array(z.string()).openapi({ description: "sha256 of each file still to PUT" }),
+  outputs_missing: z.array(z.object({ job_id: z.number(), kind: z.literal("log") }))
+    .openapi({ description: "each job of the record whose log has not arrived, jobs taken over from an earlier attempt included. A build is stored without them" }),
   trust: z.enum(["report", "publish"]),
   reasons: z.array(z.string()).openapi({ description: "why trust is below the builder's" }),
   package: z.string().nullable(), version: z.string().nullable(),
@@ -321,6 +324,35 @@ app.openapi(createRoute({
   await pushFile(c.env, c.get("sql"), who, id, sha256, c.req.header("content-length"), c.req.raw.body);
   return c.json({ sha256, status: "stored" as const }, 200);
 });
+
+const OUTPUTS = [
+  { kind: "log", what: "its log, plain text", limit: "over 50 MB gzipped, or 1 GB unpacked" },
+  { kind: "check", what: "its check output, a JSON object of file name -> text",
+    limit: "over 16 MB of text, 4 MB in one file, 10,000 files, or 24 MB as JSON" },
+] as const;
+for (const { kind, what, limit } of OUTPUTS)
+  app.openapi(createRoute({
+    method: "put", path: `/v1/builds/{id}/jobs/{job_id}/${kind}`, security: [{ ActionsOidc: [] }],
+    summary: `Push what one job of a build wrote: ${what}, gzipped. Once it is stored, sending it again changes nothing.`,
+    description: "For any job of the build's record, `inherited` or not. Content-Length is required. "
+      + `It is then at /${kind}s/{job}${kind === "log" ? ", and the build environment it names at /builds/{job}" : ""}.`,
+    request: {
+      params: z.object({ id: ID, job_id: z.string().openapi({ description: "The job's id in the record", example: "157316266141" }) }),
+      body: { required: true, content: { "application/gzip": { schema: { type: "string", format: "binary" } } } },
+    },
+    responses: {
+      200: json(z.object({ job_id: z.number(), kind: z.literal(kind), status: z.literal("stored") }), "It is stored"),
+      ...pushErrors,
+      404: json(Err, "The build's record was not pushed yet"),
+      413: json(Err, `Too large: ${limit}`),
+      422: json(Err, "The record names no such job, a header is missing or wrong, or the body is not what it should be"),
+    },
+  }), async (c) => {
+    const who = await caller(c.req.header("authorization"));
+    const { id, job_id } = c.req.valid("param");
+    await pushOutput(c.env, c.get("sql"), who, id, job_id, kind, { type: c.req.header("content-type"), length: c.req.header("content-length") }, c.req.raw.body);
+    return c.json({ job_id: Number(job_id), kind, status: "stored" as const }, 200) as never;
+  });
 
 app.openapi(createRoute({
   method: "get", path: "/v1/builds/{id}",
@@ -510,9 +542,11 @@ app.openapi(createRoute({
 
 // ---------- captured build output ----------
 
-// What capture.ts copied from GitHub, from BUCKET only. A job id is unique across GitHub, so
-// the path names the job alone; the bucket keeps captures under the universe that saw the job,
-// and each is tried. A capture is written once and never changes.
+// What capture.ts copied from GitHub and builders pushed (push.ts), from BUCKET only. A job id is unique
+// across GitHub, so the path names the job alone; the bucket keeps captures under the universe that saw the
+// job, or the builder that pushed it, and each is tried. A capture is written once and never changes. Its
+// text is a package's to choose, so a browser must take it as the type it is sent with.
+const CAPTURED_UNDER = [...UNIVERSES, ...BUILDERS.map((b) => b.id)];
 const CAPTURES = [
   { path: "logs", ext: "txt", type: "text/plain; charset=utf-8", what: "The GitHub Actions log of one build job" },
   { path: "checks", ext: "json", type: "application/json", what: "One job's check output, keyed by file name" },
@@ -529,11 +563,12 @@ for (const k of CAPTURES)
     },
   }), async (c) => {
     const { job } = c.req.valid("param");
-    for (const u of UNIVERSES) {
+    for (const u of CAPTURED_UNDER) {
       const obj = await c.env.BUCKET.get(`${k.path}/${u}/${job}.${k.ext}`);
       // logs/ and checks/ are gzipped since #182, and sent so to a client that takes gzip.
       if (obj) return captureResponse(obj, c.req.header("accept-encoding"), {
         "content-type": k.type, etag: obj.httpEtag, "cache-control": "public, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
       }) as never;
     }
     return c.json({ error: "not found" }, 404);

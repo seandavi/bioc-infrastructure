@@ -17,19 +17,22 @@ export const LOGS_PER_TICK = 50;
 export const CHECKS_PER_TICK = 50;
 // Job logs above this are streamed to R2 instead of read as text (captureLog).
 const LOG_TEXT_MAX = 16_000_000;
-const MANIFEST_SCAN = 8_000_000;
+export const MANIFEST_SCAN = 8_000_000;
 
 const ghHeaders = (token: string) => ({ "user-agent": "bioc-registry-next", authorization: `Bearer ${token}` });
 
-const TEXT = { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" };
+export const TEXT = { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" };
 
-// The log's text when saved (its head, for one streamed to R2), null when the job is gone
-// upstream. Throws when the walk should stop and retry later. Stored gzipped (#182), so `left`,
-// the subrequests the caller can still spend, is asked before a streamed log, whose parts are
-// counted only once its length is known.
+// A saved log: its text (its head, for one streamed to R2), and the stored sizes of it and of the build
+// environment read from it, null when it named none.
+export type SavedLog = { text: string; bytes: number; env_bytes: number | null };
+
+// The log when saved, null when the job is gone upstream. Throws when the walk should stop and
+// retry later. Stored gzipped (#182), so `left`, the subrequests the caller can still spend, is
+// asked before a streamed log, whose parts are counted only once its length is known.
 export async function captureLog(
   bucket: R2Bucket, universe: string, job: string, token: string, f: typeof fetch, left: () => number = () => Infinity,
-): Promise<string | null> {
+): Promise<SavedLog | null> {
   const gh = await f(
     `https://api.github.com/repos/r-universe/${universe}/actions/jobs/${job}/logs`,
     { headers: ghHeaders(token) }
@@ -40,7 +43,7 @@ export async function captureLog(
   // two months of logs, saving none (#69).
   if (gh.status === 404 || gh.status === 410) return null;
   if (!gh.ok) throw new Error(`HTTP ${gh.status}`);
-  const key = `logs/${universe}/${job}.txt`;
+  const key = captureKey("log", universe, job);
   // A missing length is a retry, not "small": read as text, a lengthless 226MB log would take the
   // isolate down exactly as the streaming below exists to prevent (as openArtifact does).
   const raw = gh.headers.get("content-length");
@@ -49,7 +52,7 @@ export async function captureLog(
     await gh.body?.cancel().catch(() => {});
     throw new Error(`job ${job} log: no content-length`);
   }
-  let log: string;
+  let text: string, bytes: number;
   if (gh.body && len > LOG_TEXT_MAX) {
     // Streamed, so the log is kept whole without being held in memory. A flood of
     // compiler warnings reaches 226MB (bioc job 121603050065, RcppEigen templates),
@@ -75,21 +78,25 @@ export async function captureLog(
         if (seen !== len) c.error(new Error(`job ${job} log: ${seen} bytes, content-length ${len}`));
       },
     });
-    await putGzipStream(bucket, key, gh.body.pipeThrough(tap), TEXT);
-    log = new TextDecoder().decode(head.subarray(0, Math.min(seen, head.length)));
+    bytes = await putGzipStream(bucket, key, gh.body.pipeThrough(tap), TEXT);
+    text = new TextDecoder().decode(head.subarray(0, Math.min(seen, head.length)));
   } else {
-    log = await gh.text();
-    await bucket.put(key, await gzip(log), { httpMetadata: TEXT });
+    text = await gh.text();
+    bytes = (await bucket.put(key, await gzip(text), { httpMetadata: TEXT })).size;
   }
+  return { text, bytes, env_bytes: await putManifest(bucket, universe, job, text) };
+}
+
+// The build environment a log names, stored beside it. Its size, null when the log names none.
+export async function putManifest(bucket: R2Bucket, universe: string, job: string, log: string): Promise<number | null> {
   const manifest = buildManifest(log);
   // Skipped when it found nothing: a log with no install section says nothing
   // about the build, and an empty manifest would read as "no dependencies"
   // rather than "not recorded".
-  if (manifest.image || Object.keys(manifest.deps).length)
-    await bucket.put(`builds/${universe}/${job}.json`, JSON.stringify(manifest), {
-      httpMetadata: { contentType: "application/json" },
-    });
-  return log;
+  if (!manifest.image && !Object.keys(manifest.deps).length) return null;
+  return (await bucket.put(captureKey("env", universe, job), JSON.stringify(manifest), {
+    httpMetadata: { contentType: "application/json" },
+  })).size;
 }
 
 // The commit and branch a build job's own log says it built (#316). r-universe's workflow
@@ -188,16 +195,15 @@ export async function fetchCheckLogs(
   return logs;
 }
 
-// Same contract as captureLog.
+// The stored size when saved, null when it is gone upstream. Throws as captureLog does.
 export async function captureCheck(
   bucket: R2Bucket, universe: string, job: string, artifact: string, token: string, f: typeof fetch,
-): Promise<boolean> {
+): Promise<number | null> {
   const logs = await fetchCheckLogs(universe, artifact, token, f);
-  if (!logs || !Object.keys(logs).length) return false;
-  await bucket.put(`checks/${universe}/${job}.json`, await gzip(JSON.stringify(logs)), {
+  if (!logs || !Object.keys(logs).length) return null;
+  return (await bucket.put(captureKey("check", universe, job), await gzip(JSON.stringify(logs)), {
     httpMetadata: { contentType: "application/json", contentEncoding: "gzip" },
-  });
-  return true;
+  })).size;
 }
 
 // ---------- build manifest ----------
@@ -216,7 +222,25 @@ export async function captureCheck(
 // every consumer regexing a log that runs to 9MB.
 export type BuildManifest = { image?: string; repos: string[]; deps: Record<string, string> };
 
+// Holds only the stretches between long lines, never a list of all lines: a package can print millions.
+export function withoutLongLines(text: string, max = 2_000): string {
+  let kept = "", from = 0;
+  for (let at = 0; at < text.length;) {
+    let end = text.indexOf("\n", at);
+    if (end < 0) end = text.length;
+    if (end - at > max) {
+      kept += text.slice(from, at);
+      from = end + 1;
+    }
+    at = end + 1;
+  }
+  return kept + text.slice(from);
+}
+
 export function buildManifest(log: string): BuildManifest {
+  // What is looked for stands on short lines, and the patterns below take time quadratic in a line's length:
+  // hours, for one of 8 MB that a package made for it.
+  log = withoutLongLines(log);
   // Name and digest are captured independently: a job pulls one image, and the
   // "Digest:" line docker prints does not repeat the name next to it.
   const image = /((?:ghcr|docker)\.io\/[a-z0-9._\-/]+):[a-z0-9._-]+/i.exec(log)?.[1];
@@ -319,8 +343,8 @@ export const SUBREQUEST_MARGIN = 500;
 // A drain's budget when none is given: the default 50 logs (6 each) and 50 checks (~15 each) fit.
 export const DRAIN_SUBREQUESTS = 1_500;
 // The most a log held as text can spend (R2 head, the API and its redirect, the put, the
-// manifest's put; one already in the bucket, its head and, a failed build's, a get of its first
-// lines), claimed before starting it so it never stops between writing the log and its manifest.
+// manifest's put; one already in the bucket, its head, the manifest's and, a failed build's, a get of
+// its first lines), claimed before starting it so it never stops between writing the log and its manifest.
 // A streamed log's multipart upload is claimed once its length is known (captureLog's `left`). A
 // check writes only at the end, so one stopped part way leaves nothing behind.
 const LOG_SUBREQUESTS = 6;
@@ -355,8 +379,11 @@ export function metered(bucket: R2Bucket, f: typeof fetch, cap = Infinity) {
 
 // ---------- the queue ----------
 
-export const captureKey = (kind: "log" | "check", universe: string, job: string) =>
-  kind === "log" ? `logs/${universe}/${job}.txt` : `checks/${universe}/${job}.json`;
+// `env` is the build environment read from a log, which has no row of its own.
+const CAPTURE_PATHS = { log: ["logs", "txt"], check: ["checks", "json"], env: ["builds", "json"] } as const;
+export type CaptureKind = keyof typeof CAPTURE_PATHS;
+export const captureKey = (kind: CaptureKind, universe: string, job: string) =>
+  `${CAPTURE_PATHS[kind][0]}/${universe}/${job}.${CAPTURE_PATHS[kind][1]}`;
 
 type Claimed = {
   builder: string; universe: string; job: string; kind: "log" | "check"; artifact: string | null;
@@ -430,10 +457,16 @@ export async function drain(
       return { status: "out_of_subrequests", ...counts(), released: await release() };
     try {
       const key = captureKey(c.kind, c.universe, c.job);
-      let log: string | null = null;
-      const saved = await m.bucket.head(key) ? "present"
-        : c.kind === "log" ? (log = await captureLog(m.bucket, c.universe, c.job, token, m.fetch, m.left)) !== null && "done"
-        : c.artifact !== null && await captureCheck(m.bucket, c.universe, c.job, c.artifact, token, m.fetch) && "done";
+      let log: string | null = null, bytes: number | null = null, env_bytes: number | null = null;
+      const have = await m.bucket.head(key);
+      if (have) {
+        bytes = have.size;
+        if (c.kind === "log") env_bytes = (await m.bucket.head(captureKey("env", c.universe, c.job)))?.size ?? null;
+      } else if (c.kind === "log") {
+        const got = await captureLog(m.bucket, c.universe, c.job, token, m.fetch, m.left);
+        if (got) ({ text: log, bytes, env_bytes } = got);
+      } else if (c.artifact !== null) bytes = await captureCheck(m.bucket, c.universe, c.job, c.artifact, token, m.fetch);
+      const saved = have ? "present" : bytes !== null && "done";
       // A failed build's Bioconductor version, from its own log: the branch the log names, only
       // when the log's commit is the failure's. Otherwise unknown (null).
       if (saved && c.kind === "log" && c.failure) {
@@ -451,7 +484,7 @@ export async function drain(
               touched.set(`${bioc_version}\0${row.repo}`, [bioc_version, row.repo]);
       }
       await sql`update capture_queue set status = ${saved ? "done" : "gone"}, done_at = now(), last_error = null,
-        lease = null where ${mine}`;
+        bytes = ${bytes}, env_bytes = ${env_bytes}, lease = null where ${mine}`;
       n[saved || "gone"]++;
     } catch (e) {
       if (e instanceof OutOfSubrequests) return { status: "out_of_subrequests", ...counts(), released: await release() };
@@ -464,4 +497,37 @@ export async function drain(
     }
   }
   return { status: "drained", ...counts() };
+}
+
+// ---------- sizes of what was stored before they were recorded ----------
+
+// Pages of one kind's objects listed from the bucket, and their sizes written to the capture_queue rows that
+// have another or none (#386). Changes nothing else, and is safe to repeat. `unmatched`: objects of no row.
+// `next` is where to go on, null at the end.
+export async function recordSizes(
+  bucket: R2Bucket, sql: Sql, kind: CaptureKind, opts: { after?: string; pages: number },
+): Promise<{ listed: number; updated: number; unmatched: number; next: string | null }> {
+  const [dir, ext] = CAPTURE_PATHS[kind], out = { listed: 0, updated: 0, unmatched: 0, next: opts.after ?? null };
+  const key = new RegExp(`^${dir}/([^/]+)/(\\d{1,15})\\.${ext}$`), column = kind === "env" ? sql`env_bytes` : sql`bytes`;
+  // A pushed build's captures are kept under its builder's id in the universe's place.
+  const same = sql`q.universe = x.universe and q.job = x.job and q.kind = ${kind === "check" ? "check" : "log"}
+    and q.builder in ('r-universe', x.universe)`;
+  for (let i = 0; i < opts.pages; i++) {
+    const page = await bucket.list({ prefix: `${dir}/`, cursor: out.next ?? undefined });
+    const rows = page.objects.flatMap((o) => {
+      const m = key.exec(o.key);
+      return m ? [{ universe: m[1], job: m[2], size: o.size }] : [];
+    });
+    const [n] = await sql`with x as (select * from jsonb_to_recordset(${sql.json(rows)}) as x(universe text, job bigint, size bigint)),
+      up as (update capture_queue q set ${column} = x.size from x
+        where ${same} and q.${column} is distinct from x.size returning 1)
+      select (select count(*) from up)::int as updated, (select count(*) from x where not exists (select 1 from capture_queue q
+        where ${same}))::int as matchless`;
+    out.listed += page.objects.length;
+    out.updated += n.updated;
+    out.unmatched += n.matchless + page.objects.length - rows.length;
+    out.next = page.truncated ? page.cursor : null;
+    if (!out.next) break;
+  }
+  return out;
 }

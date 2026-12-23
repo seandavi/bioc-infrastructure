@@ -149,6 +149,24 @@ as stored (`etag`, 304, five minutes of cache). Any other file is resolved by it
 
 Production binds nothing of this bucket and keeps proxying Linux binaries to registry-next.
 
+## Captured build output in `bioc-registry` {#captured-output}
+
+What each build job wrote, kept because GitHub deletes it. Written once, never changed, and read over HTTP
+(`https://registry.bioconductor.org/logs/{job}`, `/checks/{job}`, `/builds/{job}`), not from the bucket.
+
+| Key | Holds |
+|---|---|
+| `logs/{source}/{job}.txt` | the GitHub Actions log |
+| `checks/{source}/{job}.json` | the check output, a JSON object of file name to text |
+| `builds/{source}/{job}.json` | the build environment read from the log: image, repositories, dependency versions |
+
+`{job}` is the GitHub Actions job id. `{source}` is the r-universe universe that ran the job (`bioc`,
+`bioc-release`), whose output registry-next copies from GitHub, or the id of the builder that pushed it with its
+build (`bioc-package-builder`,
+[#384](https://github.com/seandavi/bioc-infrastructure/issues/384)). Logs and check output are gzipped,
+with `Content-Encoding: gzip` in the object's metadata; those from before
+[#182](https://github.com/seandavi/bioc-infrastructure/issues/182) are plain.
+
 ## Checked by
 
 - `packages/edge/worker/test.ts`: the key mapping for both configurations, and that the

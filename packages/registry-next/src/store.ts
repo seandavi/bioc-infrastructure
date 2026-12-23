@@ -656,8 +656,8 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
             and j.package = f.package and j.repo is not null order by j.config limit 1),
             (select p.repo from publications p where p.package = f.package
               order by p.published_at desc, p.id desc limit 1), 'bioc'), 4
-          from job_runs f, seen where f.failure and f.bioc_version = ${bioc_version} and f.last_obs_ts = seen.ts
-            and f.package is not null ${one}
+          from job_runs f, seen where f.builder = 'r-universe' and f.failure and f.bioc_version = ${bioc_version}
+            and f.last_obs_ts = seen.ts and f.package is not null ${one}
       ) x order by package, o) y ${repo ? sql`where repo = ${repo}` : sql``})
     select jsonb_build_object('package', k.package, 'repo', k.repo,
       'published', (select jsonb_build_object('version', p.version, 'origin', p.origin, 'published_at', p.published_at)
@@ -674,7 +674,7 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
         where j.bioc_version = ${bioc_version} and j.package = k.package),
       'failure', (select jsonb_build_object('version', f.version, 'commit', f.commit, 'job', f.job, 'config', f.config,
           'check', f."check")
-        from job_runs f, seen where f.failure and f.bioc_version = ${bioc_version} and f.package = k.package
+        from job_runs f, seen where f.builder = 'r-universe' and f.failure and f.bioc_version = ${bioc_version} and f.package = k.package
           and f.last_obs_ts = seen.ts
         order by f.first_obs_ts desc, f.job desc limit 1))
       || coalesce((select jsonb_build_object('pushed', jsonb_build_object('build_id', p.build_id, 'builder', b.builder,
@@ -689,27 +689,35 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
 }
 
 // One build job: its row, the other configs' newest jobs for the same package version, the
-// newest passing job of the same config before it, and what has been captured. Null when unknown.
+// newest passing job of the same config before it, both of the same builder, and what has been captured.
+// Null when unknown. Newest is by when the registry first saw a job, but for a pushed build's by when it
+// finished: a later attempt pushes the job again under another id (push.ts), and that is not a job before it.
+// A job id is one builder's; were another's record to claim it, r-universe's own stands.
 // Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
 export async function jobDoc(sql: Db, job: number) {
   const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
-      time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts
-    from job_runs where job = ${job} order by builder, universe limit 1`;
+      time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts, build_id
+    from job_runs where job = ${job} order by builder <> 'r-universe', builder, universe limit 1`;
   if (!run) return null;
   const same = sql`builder = ${run.builder} and universe = ${run.universe} and package = ${run.package}`;
+  const at = run.build_id ? sql`coalesce(built_at, first_obs_ts)` : sql`first_obs_ts`;
+  const before = run.build_id ? sql`${at} < ${run.built_at ?? run.first_obs_ts}` : sql`${at} <= ${run.first_obs_ts}`;
   const siblings = await sql`select distinct on (config) config, "check", r, time_s, job::float8 as job, failure
     from job_runs where ${same} and version is not distinct from ${run.version}
-      and bioc_version is not distinct from ${run.bioc_version}
-    order by config, first_obs_ts desc, job desc`;
+      and bioc_version is not distinct from ${run.bioc_version} and config is not null
+    order by config, ${at} desc, job desc`;
   const [last_pass] = await sql`select job::float8 as job, version, commit, "check", r, built_at from job_runs
-    where ${same} and config = ${run.config} and job <> ${run.job} and first_obs_ts <= ${run.first_obs_ts}
+    where ${same} and config = ${run.config} and job <> ${run.job} and ${before}
       and "check" in ('OK', 'NOTE', 'WARNING')
-    order by first_obs_ts desc, job desc limit 1`;
+    order by ${at} desc, job desc limit 1`;
   const captured = Object.fromEntries((await sql`select kind, status from capture_queue
     where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`).map((c) => [c.kind, c.status]));
-  const { universe, ...rest } = run;
+  const { universe, build_id, ...rest } = run;
+  // A pushed build's branch is its record's; r-universe's jobs have no build_id.
+  const [pushed] = build_id ? await sql`select coalesce(record->'source'->>'branch', record->>'bioc_branch') as branch from build_runs
+    where builder = ${run.builder} and run_id || '-' || run_attempt = ${build_id} and run_id = split_part(${build_id}, '-', 1)::bigint` : [];
   return {
-    ...rest, branch: branchOf(universe, run.bioc_version),
+    ...rest, ...(build_id ? { build_id } : {}), branch: build_id ? pushed?.branch ?? null : branchOf(universe, run.bioc_version),
     captured: { log: captured.log ?? null, check: captured.check ?? null },
     siblings: [...siblings], last_pass: last_pass ?? null,
   };
@@ -812,6 +820,7 @@ export async function status(sql: Db) {
 
 // GET /status (#265): counts and timestamps only, one query per group. The cron computes this
 // once per tick into status.json, so no request runs these aggregates.
+// The capture queue is what is copied from GitHub: a pushed build's outputs are stored, never queued.
 // ponytail: the capture group is one scan of capture_queue per tick; if that table outgrows it,
 // keep the counts in cron_state from the drain instead.
 export async function statusSnapshot(sql: Db) {
@@ -822,7 +831,7 @@ export async function statusSnapshot(sql: Db) {
       count(*) filter (where done_at > now() - interval '24 hours')::int as last_24h,
       count(*) filter (where done_at > now() - interval '7 days')::int as last_7d,
       min(expires_at) filter (where status = 'pending') as oldest_expires_at
-    from capture_queue group by 1, 2 order by 1, 2`;
+    from capture_queue where builder = 'r-universe' group by 1, 2 order by 1, 2`;
   const observations = await sql`select distinct on (universe) universe, obs_ts, processed_at
     from observations order by universe, obs_ts desc, seen_at desc`;
   // A package is blocked when its latest decision in the version does not propagate; it counts

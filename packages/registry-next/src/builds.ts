@@ -124,6 +124,17 @@ export function claims(b: BuildRow, versions: BiocVersion[], producerOf: Produce
   return { reasons, version };
 }
 
+// The Bioconductor version of each build recorded without one: before the column, by the Worker of before
+// while it still ran on the new schema, or before bioc_versions knew the version. Null stays for a branch
+// that is no Bioconductor version's. `devel` is the version it is now, so this must run within a release.
+export async function fillBuildVersions(sql: Sql, versions: BiocVersion[]): Promise<void> {
+  const branch = sql`coalesce(record->'source'->>'branch', record->>'bioc_branch')`;
+  for (const { ref } of await sql`select distinct ${branch} as ref from build_runs where bioc_version is null and ${branch} is not null`) {
+    const v = branchVersion(ref, versions);
+    if (v) await sql`update build_runs set bioc_version = ${v} where bioc_version is null and ${branch} = ${ref}`;
+  }
+}
+
 // ---------- git.bioconductor.org ----------
 
 // The commit a branch of a package is at now, from git's own ref advertisement. Throws when the
@@ -393,6 +404,7 @@ export async function publishBuilds(
       from jsonb_array_elements(coalesce(b.decision, '[]')) r where r->>'rule' <> 'registry') || ${sql.json([given_up] as never)}
     where ${open} and b.attempts >= ${ATTEMPTS}`;
   const versions = await biocVersions(sql);
+  await fillBuildVersions(sql, versions);
   // Lists change with a deploy, so a build that only they rule out is not looked at, not rejected.
   const wanted = ASSIGNMENTS.flatMap((a) => {
     const b = BUILDERS.find((x) => x.id === a.builder && x.trust === "publish");
