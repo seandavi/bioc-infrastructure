@@ -35,9 +35,10 @@ const oneBuilder = (sql: Db, id: ReturnType<Db>) => sql`coalesce(${sql.json(REPO
 // |                                  | replaces it; or, for a build that only waits for a dependency, its  |
 // |                                  | Bioconductor version closes: the next one is released               |
 //
-// The same builder: renamed or not (oneBuilder()). Age alone never makes a file due, nor does a build that failed without files replace one. binary_checks also
-// refers to files, but holds none: a check is a record about a file. An object that no row refers to is not
-// returned: the policy does not say when its time would start.
+// The same builder: renamed or not (oneBuilder()). Age alone never makes a file due, nor does a build that
+// failed without files replace one. binary_checks also refers to files, but holds none: a check is a record
+// about a file. An object that no row refers to is not returned: the policy does not say when its time would
+// start.
 export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
   const rows = await sql`with builds as (
       select b.gh_repo, b.run_id, b.run_attempt, b.builder, b.package, b.bioc_version, b.src_sha256, b.outcome, b.decision,
