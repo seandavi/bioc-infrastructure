@@ -496,6 +496,8 @@ while it waits. Copying publishes nothing and changes no decision.
   still waits and since when r-universe has shown another in its place, and `waiting_files`, a row per file. The files are the source
   package and the binaries of the families that passed, for the version's own R line. Publishing also takes
   the binaries for other R lines and wasm; those are not copied ahead, and are missing if r-universe has lost them.
+- **The newest observation decides.** Calls can overlap; one that finishes late changes nothing here once a newer
+  observation, or a later plan of the same one, is recorded.
 - **When:** the cron's last step, `copy`, so nothing that is published waits for it: at most 60 files a tick, 3 at a
   time, none started later than 8 minutes into the tick. On 2026-12-23 there were 2,430 files, 16 GB, so about 10 hours.
 - **A failed copy** is tried again after 15 minutes, doubling up to a day, while the build waits. A failure other than
@@ -768,8 +770,10 @@ under two names, so a build from bioc-package-builder replaces one from bioc-bui
   stored with files. One that only waits for a dependency (`outcome` `waiting`, rule `deps`) also lets go when its
   version closes: when the next version is released (`bioc_versions.released`).
 - An unfinished build holds the files that have arrived, which only its record names.
-- **A build of r-universe's that was copied while it waited** (`waiting_files`) holds its files as a pushed build does:
-  until r-universe shows another build in its place, or, while it only waits for a dependency, its version closes.
+- **A build of r-universe's that waited** (`waiting_files`) holds its files as a pushed build does: until r-universe
+  shows another build in its place, or, while it only waits for a dependency, its version closes. It holds them from
+  the moment `observe()` records it, by `wanted`, since a file can be in `cas/` before the build's own copy step runs.
+  The foreign key to `cas_objects` is on `sha256`, set by that step, so it does not guard a file before then.
 
 A build's own age never matters, nor who built it. `binary_checks` rows are records and hold nothing, but their foreign
 key still refers to the file. A file that no row refers to is not returned: the policy has no rule for one.
@@ -872,13 +876,16 @@ what each of its jobs wrote, for every job in the record, `inherited` or not:
 - **They never hold a build up.** `stored` depends on package files alone, and a build that failed at `source`, which
   has none, is stored at once. `outputs_missing` lists every job in the record whose log has not arrived. No check output is ever
   listed, since a job may have none.
-- **The first one stays.** Sending again is a 200 that changes nothing, also after the log has expired.
+- **The first one stays.** Sending again is a 200 that changes nothing, also after the log has expired. Of several
+  sent at once the first complete one is kept: each writes its object inside a transaction that has inserted the
+  row, so the others wait for it. One that fails there leaves its place to the next, and Postgres ends one that
+  hangs after a minute.
 - **Limits**, past which the answer is 413. The builder shortens what is larger, and says in the text how much it cut.
 
   | | Gzipped | Unpacked |
   |---|---|---|
   | `log` | 50 MB | 1 GB |
-  | `check` | 24 MB | 16 MB of text, 4 MB per file; 24 MB as JSON, escapes included |
+  | `check` | 24 MB | 16 MB of text, 4 MB per file, 10,000 files; 24 MB as JSON, escapes included |
 
 - **What is stored** is unpacked within those limits and gzipped again: `logs/{builder}/{job}.txt`,
   `checks/{builder}/{job}.json` and, where the log names its dependencies, `builds/{builder}/{job}.json`. `/logs`,

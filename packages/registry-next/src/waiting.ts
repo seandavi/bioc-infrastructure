@@ -15,12 +15,19 @@ export type Waiting = BuildKey & { version: string; files: string[] };
 // What an observation says of waiting builds: `shown` is the build r-universe has now of every package it
 // showed, `waiting` those that wait. A build is replaced when r-universe shows another in its place, whatever
 // becomes of that one; a package that is not shown changes nothing. Files that a build no longer lists are
-// forgotten, unless they were copied.
+// forgotten, unless they are here, copied or not: retention.ts counts those from the moment they are written here.
+//
+// `planned_at`: when the call that planned this read the observation. Calls can overlap (the cron's, an
+// operator's), and one that finishes late changes nothing once a newer observation, or a later plan of this
+// one, is recorded. One that is only archived does not count: this call's builds could then never be listed.
 export async function recordWaiting(
-  sql: Sql, o: { universe: string; digest: string }, shown: BuildKey[], waiting: Waiting[],
+  sql: Sql, o: { universe: string; digest: string; planned_at: Date }, shown: BuildKey[], waiting: Waiting[],
 ): Promise<void> {
   await sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(7203117)`;
+    if ((await tx`select 1 from observations o join observations n using (universe)
+      where (o.universe, o.digest) = (${o.universe}, ${o.digest}) and n.waiting_at is not null
+        and (n.obs_ts, n.seen_at, n.waiting_at) > (o.obs_ts, o.seen_at, ${o.planned_at}::timestamptz) limit 1`).length) return;
     const w = tx`jsonb_to_recordset(${tx.json(waiting)}) as w(bioc_version text, package text, version text, src_sha256 text, files jsonb)`;
     await tx`with s as (
         select s.*, exists (select 1 from ${w} where (w.bioc_version, w.package, w.src_sha256) = (s.bioc_version, s.package, s.src_sha256)) as waits
@@ -32,10 +39,10 @@ export async function recordWaiting(
     await tx`insert into waiting_builds (bioc_version, package, src_sha256, version)
       select w.bioc_version, w.package, w.src_sha256, w.version from ${w} on conflict do nothing`;
     await tx`delete from waiting_files f using ${w} where (f.bioc_version, f.package, f.src_sha256) = (w.bioc_version, w.package, w.src_sha256)
-      and f.sha256 is null and not w.files ? f.wanted`;
+      and f.sha256 is null and not w.files ? f.wanted and not exists (select 1 from cas_objects c where c.sha256 = f.wanted)`;
     await tx`insert into waiting_files (bioc_version, package, src_sha256, wanted)
       select w.bioc_version, w.package, w.src_sha256, x from ${w}, jsonb_array_elements_text(w.files) x on conflict do nothing`;
-    await tx`update observations set waiting_at = now() where universe = ${o.universe} and digest = ${o.digest}`;
+    await tx`update observations set waiting_at = ${o.planned_at} where universe = ${o.universe} and digest = ${o.digest}`;
   });
 }
 

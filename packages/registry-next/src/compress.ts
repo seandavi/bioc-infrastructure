@@ -85,11 +85,11 @@ export const PART_BYTES = 8 * 1024 * 1024;
 
 // `body` gzipped into `key`, streamed: the compressed length is not known in advance, and R2's
 // put() needs a stream of known length. Up to one part it is a single put; past that a multipart
-// upload, aborted if anything fails. Returns the compressed size. `once`: an object already there stays.
-// ponytail: R2 has no such condition for a multipart upload, so of two at once past one part the last stays.
+// upload, aborted if anything fails. Returns the compressed size. `settle` is given the one call that makes
+// the object appear, and may leave it out, with false.
 export async function putGzipStream(
   bucket: R2Bucket, key: string, body: ReadableStream<Uint8Array>, httpMetadata: R2HTTPMetadata,
-  partBytes = PART_BYTES, once = false,
+  partBytes = PART_BYTES, settle = async (store: () => Promise<unknown>): Promise<boolean> => { await store(); return true; },
 ): Promise<number> {
   const meta = { ...httpMetadata, contentEncoding: "gzip" };
   const r = through(body, createGzip()).getReader();
@@ -121,7 +121,7 @@ export async function putGzipStream(
   };
   let n = await fill();
   if (n < partBytes || await atEnd()) {
-    await bucket.put(key, buf.slice(0, n), { httpMetadata: meta, ...(once ? { onlyIf: new Headers({ "if-none-match": "*" }) } : {}) });
+    await settle(() => bucket.put(key, buf.slice(0, n), { httpMetadata: meta }));
     return n;
   }
   const up = await bucket.createMultipartUpload(key, { httpMetadata: meta });
@@ -133,7 +133,7 @@ export async function putGzipStream(
       size += n;
       n = eof ? 0 : await fill();
     }
-    await up.complete(parts);
+    if (!await settle(() => up.complete(parts))) await up.abort().catch(() => {});
     return size;
   } catch (e) {
     await up.abort().catch(() => {});

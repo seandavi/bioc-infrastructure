@@ -739,12 +739,13 @@ export type JobRun = {
 
 export type Observation = {
   digest: string; r2_key: string; obs_ts: Date; processed_at: Date | null; recorded_at: Date | null;
-  waiting_at: Date | null;   // when its waiting builds were recorded (waiting.ts)
+  waiting_at: Date | null;   // when the plan its waiting builds were recorded from began (waiting.ts)
+  read_at: Date;
 };
 
 // The universe's newest observation, as poll() archived it.
 export async function latestObservation(sql: Db, universe: string): Promise<Observation | undefined> {
-  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at from observations
+  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at from observations
     where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
 }

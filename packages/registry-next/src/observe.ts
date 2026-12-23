@@ -396,7 +396,7 @@ export async function observe(
   // call re-reads it until a newer observation replaces it (a few hours at most).
   if (!remaining) await markProcessed(sql, universe, digest);
   // Last, so that a failure here holds up nothing above; the next call then does it again.
-  await recordWaiting(sql, { universe, digest }, [...buildsShown(records, versions)].flatMap(([bioc_version, recs]) =>
+  await recordWaiting(sql, { universe, digest, planned_at: obs.read_at }, [...buildsShown(records, versions)].flatMap(([bioc_version, recs]) =>
     [...recs.values()].map((r) => ({ bioc_version, package: r.Package!, src_sha256: r._sha256! }))), plans.flatMap((p) => p.waiting));
   return {
     status: remaining ? "partial" : "processed", digest, published, topped_up, failed, remaining,

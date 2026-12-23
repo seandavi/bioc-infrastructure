@@ -912,3 +912,36 @@ test("observe: an observation processed before waiting builds were recorded is p
   }
   assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "processed");
 });
+
+// The first call has planned `records` and is held up there while `meanwhile` runs, then finishes.
+const heldUp = async (records: ObsRecord[], meanwhile: () => Promise<unknown>) => {
+  await observed("bioc-release", records);
+  return observe(env, sql, "bioc-release", { fetch: ru, write: async () => { await meanwhile(); return []; } });
+};
+const states = async (pkg: string) => (await db.sql`select version, waiting, replaced_at is not null as replaced from waiting_builds
+  where package = ${pkg} order by version`).map((x) => [x.version, x.waiting, x.replaced]);
+
+test("an older observation that finishes late leaves the waiting builds as the newer one recorded them", async () => {
+  await db.sql`delete from waiting_builds`;
+  const [one, two, three] = [await source("bioc-release", "Late", "1.0", { imports: ["ghost"] }),
+    await source("bioc-release", "Late", "1.1", { imports: ["ghost"] }), await source("bioc-release", "Late", "1.2", { imports: ["ghost"] })];
+  await observe324([one]);
+  await heldUp([one, await source("bioc-release", "Other", "1.0")], () => observe324([two]));
+  assert.deepEqual(await states("Late"), [["1.0", false, true], ["1.1", true, false]]);
+  assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "unchanged");
+  // A newer one that is only archived has recorded nothing yet, so this one still counts: its build could be lost before it is listed.
+  await heldUp([three], () => observed("bioc-release", [two]));
+  assert.deepEqual(await states("Late"), [["1.0", false, true], ["1.1", false, true], ["1.2", true, false]]);
+  await observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual(await states("Late"), [["1.0", false, true], ["1.1", true, false], ["1.2", false, true]], "r-universe went back to 1.1");
+});
+
+test("of two calls on one observation, the one that planned last says what waits, whichever finishes last", async () => {
+  await db.sql`delete from waiting_builds`;
+  const twice = await source("bioc-release", "Twice", "1.0", { imports: ["latecomer"] });
+  await heldUp([twice], async () => {
+    await db.sql`insert into known_external_deps values ('3.24', 'latecomer')`;
+    assert.deepEqual((await observe(env, sql, "bioc-release", { fetch: ru })).published!.map((p) => p.package), ["Twice"]);
+  });
+  assert.deepEqual(await states("Twice"), []);
+});
