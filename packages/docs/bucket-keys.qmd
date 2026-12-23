@@ -149,6 +149,36 @@ as stored (`etag`, 304, five minutes of cache). Any other file is resolved by it
 
 Production binds nothing of this bucket and keeps proxying Linux binaries to registry-next.
 
+## Package documents in `bioc-registry` {#package-documents}
+
+registry-next copies the documents of every source tarball it publishes out of the tarball, unchanged:
+
+| Key | Holds |
+|---|---|
+| `docs/{sha256}/{path}` | one file of the source tarball `cas/{sha256}`, at its path inside the package: everything under `inst/doc/`; `NEWS*`, `README*`, `INSTALL*`, `LICENSE*`, `LICENCE*` and `CITATION` at the top; `inst/NEWS*`, `inst/CITATION`, `build/vignette.rds`. `Content-Type` is set. A file over 20 MB is left out. |
+
+They are found by the tarball's `sha256`, which a [source pointer](#package-file-pointers) has. They
+are kept as long as the tarball.
+
+The dev Worker serves them where bioconductor.org has them, for the same versions as the repositories
+(`worker/src/docs.ts`). It finds the tarball by listing `pkg/{v}/{repo}/src/contrib/{package}_`.
+
+| Path under `/packages/{v}/{repo}/` | From, the first that exists |
+|---|---|
+| `vignettes/{package}/inst/doc/{file}` | `inst/doc/{file}` |
+| `news/{package}/NEWS` | `NEWS.md`, `inst/NEWS.md`, `NEWS`, `inst/NEWS` |
+| `readmes/{package}/README` | `README`, `README.md`, `README.org` |
+| `install/{package}/INSTALL` | `INSTALL`, `INSTALL.md` |
+| `licenses/{package}/LICENSE` | `LICENSE`, `LICENSE.md`, `LICENCE` |
+
+All but vignettes are sent as plain text. From a vignette's HTML the Worker removes scripts loaded from
+`r-universe.dev` (which start r-universe's analytics,
+[#355](https://github.com/seandavi/bioc-infrastructure/issues/355)), `plausible.io` and `polyfill.io`.
+
+Reference manuals, citation pages and the NEWS of packages that only have a `NEWS.Rd` are not files of the
+tarball. They have to be rendered ([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)) and are a
+404 on dev until then.
+
 ## Captured build output in `bioc-registry` {#captured-output}
 
 What each build job wrote, kept because GitHub deletes it. Written once, never changed, and read over HTTP
