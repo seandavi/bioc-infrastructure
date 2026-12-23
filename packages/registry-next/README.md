@@ -471,7 +471,7 @@ by writing `status.json`, which [`GET /status`](#get-status) serves; failing to 
 not stop the cron.
 
 Seeding from bioconductor.org was removed (#233). The publications it made (`origin:
-"bioconductor"`) stay, and an r-universe build of that version or a newer one still replaces one.
+"bioconductor"`) stay, and an r-universe build of that version or a higher z of it still replaces one.
 The one exception since is the temporary [annotation import](#temporary-annotation-import-from-masterbioconductororg).
 
 ## TEMPORARY: annotation import from master.bioconductor.org
@@ -497,7 +497,7 @@ it goes through `publish()` with `origin: "bioconductor"`, no `archs`, no
 files are rewritten. A tarball over 5 GB, R2's limit for one put, goes up as a multipart upload
 in 512 MiB parts, hashed on the way and aborted unless the sha256 matches the first pass.
 A current publication from a real build is never replaced, at any version; an older import is.
-A real build of that version or newer replaces an import (`publish()`'s seed rule). The
+A real build of that version or a higher z of it replaces an import (`publish()`'s seed rule and version rule). The
 candidates are recomputed from the database on every call, so the import resumes where it
 stopped and is a no-op once done.
 
@@ -768,7 +768,7 @@ request like `BUILDERS`. A build is published only when its builder is trusted t
   the builder's has passed yet, or its builder is not trusted to publish. The package keeps the
   publication it has until a newer version of the builder's passes.
 - **Taking a package over, or giving it back, takes a version bump.** The version rule has no exception:
-  the producer that takes over publishes nothing until it has a version newer than the published one. Not
+  the producer that takes over publishes nothing until it has a higher z than the published x.y.z. Not
   even a copy from bioconductor.org is replaced at its own version, as r-universe's builds may.
 - Taking the line out gives the package back to r-universe. The first tick after the deploy plans the
   newest observation of each universe again, so a newer version r-universe already has is published

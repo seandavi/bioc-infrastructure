@@ -102,12 +102,12 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
     }),
     r("steady", "1.0"),
     r("broken", "1.0", { _jobs: [{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" }] }),
-    r("failing", "1.1", { _jobs: [{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" }] }),
+    r("failing", "1.0.1", { _jobs: [{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" }] }),
     // Published at this version with linux only; windows passes now and has a binary.
     r("late", "1.0", { _jobs: winOk, _binaries: [bin("linux", "1.0", "3", "x86_64"), bin("linux", "1.0", "9", "x86_64"), bin("win", "1.0", "4")] }),
     r("full", "1.0", { _binaries: [bin("linux", "1.0", "5", "x86_64")] }),
   ], VERSIONS, { "3.24": [
-    pub("bioc", "steady", "1.0"), pub("bioc", "broken", "1.0"), pub("bioc", "failing", "1.0"),
+    pub("bioc", "steady", "1.0"), pub("bioc", "broken", "1.0"), pub("bioc", "failing", "1.0.0"),
     pub("bioc", "late", "1.0", { publication_id: 7, slots: ["linux|4.6|x86_64|"] }),
     pub("bioc", "full", "1.0", { slots: ["linux|4.6|x86_64|"] }),
   ] }, {});
@@ -170,10 +170,10 @@ test("planWave: a Linux binary's slot includes its distro, and carries r-univers
 
 test("planWave: one current row per package, whatever its repository, for the version rule and deps", () => {
   const [plan] = planWave([
-    r("moved", "1.1", { repository: "books" }),      // was in bioc: supersedes that row
+    r("moved", "1.0.1", { repository: "books" }),      // was in bioc: supersedes that row
     r("stale", "0.9", { repository: "books" }),      // bioc has 1.0: not newer, wherever it goes
     r("needs", "1.0", { imports: ["moved"] }),
-  ], VERSIONS, { "3.24": [pub("bioc", "moved", "1.0"), pub("bioc", "stale", "1.0")] }, {});
+  ], VERSIONS, { "3.24": [pub("bioc", "moved", "1.0.0"), pub("bioc", "stale", "1.0")] }, {});
   assert.deepEqual(plan.approved.map((c) => [c.repo, c.package]), [["books", "moved"], ["bioc", "needs"]]);
 });
 
@@ -263,8 +263,8 @@ const current = async (version: string) => (await db.sql`select package, version
 test("observe: five candidates in a dependency chain, two per call, published in order", async () => {
   const winSha = await blob("a win zip");
   const chain = [
-    await source("bioc-release", "Ax", "1.0", { _binaries: [
-      { os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winSha}`, arch: "x86_64" },
+    await source("bioc-release", "Ax", "1.0.0", { _binaries: [
+      { os: "win", r: "4.6.2", version: "1.0.0", status: "success", fileid: `x/${winSha}`, arch: "x86_64" },
     ], _jobs: [...OK, { config: "windows-release-x86_64", r: "4.6.2", check: "OK" }] }),
     await source("bioc-release", "Bx", "1.0", { imports: ["Ax"] }),
     await source("bioc-release", "Cx", "1.0", { imports: ["Bx"] }),
@@ -284,7 +284,7 @@ test("observe: five candidates in a dependency chain, two per call, published in
   }
   assert.deepEqual(pubs, [["Ax", "Bx"], ["Cx", "Dx"], ["Ex"]]);
   assert.deepEqual(await observe(env, sql, "bioc-release", { limit: 2, fetch: noNetwork }), { status: "unchanged", digest });
-  assert.deepEqual(await current("3.24"), ["bioc/Ax@1.0", "bioc/Bx@1.0", "bioc/Cx@1.0", "bioc/Dx@1.0", "workflows/Ex@1.0"]);
+  assert.deepEqual(await current("3.24"), ["bioc/Ax@1.0.0", "bioc/Bx@1.0", "bioc/Cx@1.0", "bioc/Dx@1.0", "workflows/Ex@1.0"]);
   const bins = await db.sql`select a.os, a.arch, a.sha256 from published_artifacts a join publications p on p.id = a.publication_id
     where p.package = 'Ax'`;
   assert.deepEqual(bins.map((b) => [b.os, b.arch, b.sha256]), [["win", "x86_64", winSha]]);
@@ -359,8 +359,8 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
   const winJob = { config: "windows-release-x86_64", r: "4.6.2", check: "OK", job: 138738173549, time: 184.4, artifact: "149" };
   await observed("bioc-release", [
     // A's win slot is filled: the newer build must not replace it.
-    { ...r("Ax", "1.0"), _sha256: src.Ax, _jobs: [...OK, winJob],
-      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winA}`, arch: "x86_64" }] },
+    { ...r("Ax", "1.0.0"), _sha256: src.Ax, _jobs: [...OK, winJob],
+      _binaries: [{ os: "win", r: "4.6.2", version: "1.0.0", status: "success", fileid: `x/${winA}`, arch: "x86_64" }] },
     { ...r("Bx", "1.0", { imports: ["Ax"] }), _sha256: src.Bx, _jobs: [...OK, winJob],
       _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winB}`, arch: "amd64" }] },
   ]);
@@ -376,7 +376,7 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
   const bins = await db.sql`select p.package, p.archs::text, a.arch, a.sha256 from published_artifacts a
     join publications p on p.id = a.publication_id where p.package in ('Ax', 'Bx') order by 1`;
   assert.deepEqual(bins.map((b) => [b.package, b.archs, b.arch, b.sha256]),
-    [["Ax", "{linux,win}", "x86_64", (await db.sql`select sha256 from published_artifacts where filename = 'Ax_1.0.zip'`)[0].sha256],
+    [["Ax", "{linux,win}", "x86_64", (await db.sql`select sha256 from published_artifacts where filename = 'Ax_1.0.0.zip'`)[0].sha256],
      ["Bx", "{linux,win}", "x86_64", winB]]);
   assert.notEqual(bins[0][3], winA);
 });
@@ -385,14 +385,14 @@ test("observe: a new version in another repository supersedes, a reclassified ve
   const [{ src_sha256: bx }] = await db.sql`select src_sha256 from publications
     where bioc_version = '3.24' and package = 'Bx' and superseded_at is null`;
   await observed("bioc-release", [
-    await source("bioc-release", "Ax", "1.1", { repository: "data/experiment" }),
+    await source("bioc-release", "Ax", "1.0.1", { repository: "data/experiment" }),
     { ...r("Bx", "1.0", { imports: ["Ax"], biocViews: "Workflow, GeneExpression" }), _sha256: bx },
   ]);
   const res = await observe(env, sql, "bioc-release", { limit: 10, fetch: noNetwork });
   assert.deepEqual(res.published?.map((p) => [p.package, p.repo, p.repo_by]), [["Ax", "data/experiment", "r-universe"]]);
   assert.equal(res.topped_up, 1);
   assert.deepEqual(res.touched?.map((t) => t.join("/")).sort(), ["3.24/bioc", "3.24/data/experiment", "3.24/workflows"]);
-  assert.deepEqual((await current("3.24")).filter((x) => /\/(Ax|Bx)@/.test(x)), ["data/experiment/Ax@1.1", "workflows/Bx@1.0"]);
+  assert.deepEqual((await current("3.24")).filter((x) => /\/(Ax|Bx)@/.test(x)), ["data/experiment/Ax@1.0.1", "workflows/Bx@1.0"]);
   const [{ repo }] = await db.sql`select repo from jobs where universe = 'bioc-release' and package = 'Bx' limit 1`;
   assert.equal(repo, "workflows", "jobs carry the same classification");
 });

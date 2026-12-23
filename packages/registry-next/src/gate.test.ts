@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   approveByDeps, binaryArtifacts, depConstraints, describe, gate, gateFamily, gateInputFromStaged,
-  packageNames, passingFamilies, rejectedRule, verGt, waveGateConfig,
+  packageNames, passingFamilies, rejectedRule, verGt, versionGate, waveGateConfig, zBump,
 } from "./gate.ts";
 import type { Origin, Published } from "./gate.ts";
 
@@ -256,14 +256,46 @@ test("gate: manifest rules apply only when a manifest block is present", () => {
   assert.ok(!("manifest-state" in rules(gate([cand()], GATE_CFG, {}).decisions.msdata)));
 });
 
+test("version-gate: only z of x.y.z may increase, by any amount; x and y are fixed", () => {
+  const cases: [string, string, boolean][] = [
+    ["1.2.4", "1.2.3", true], ["1.2.9", "1.2.3", true], ["1.2.10", "1.2.9", true],
+    ["1.3.0", "1.2.3", false], ["1.49.0", "1.47.0", false], ["2.0.0", "1.2.3", false],
+    ["2.2.4", "1.2.3", false], ["1.1.0", "0.99.21", false], ["1.2.3", "1.2.3", false],
+    ["1.2.2", "1.2.3", false], ["1.2.3.1", "1.2.3", false], ["1.2-4", "1.2.3", false],
+    ["1.2", "1.1.9", false], ["1.2.4", "1.2", false],
+  ];
+  for (const [v, prev, ok] of cases) assert.equal(zBump(v, prev).ok, ok, `${prev} -> ${v}`);
+  assert.match(zBump("1.3.0", "1.2.3").detail, /changes x\.y of 1\.2\.3: only z may increase/);
+  assert.match(zBump("1.2.3.1", "1.2.3").detail, /must be x\.y\.z/);
+  assert.match(zBump("1.2.3", "1.2.3").detail, /1\.2\.3 is not > 1\.2\.3/);
+  assert.match(zBump("1.0.0", "2.0.0").detail, /1\.0\.0 is not > 2\.0\.0/, "a downgrade reads as one, not as an x.y change");
+});
+
+test("version-gate: a first publication takes any version; a seed is replaced at its own version", () => {
+  assert.equal(versionGate("5.3.1", undefined, false).ok, true);
+  assert.equal(versionGate("1.47.0", { version: "1.47.0", origin: "bioconductor" }, true).ok, true);
+  assert.equal(versionGate("1.47.0", { version: "1.47.0", origin: "bioconductor" }, false).ok, false);
+  assert.equal(versionGate("1.47.0", { version: "1.47.0", origin: "r-universe" }, true).ok, false);
+  const y = versionGate("1.49.0", { version: "1.47.0", origin: "bioconductor" }, true);
+  assert.deepEqual(y, { ok: false, detail: "1.49.0 changes x.y of 1.47.0: only z may increase (bioconductor)" });
+});
+
+test("gate: a y bump is refused by version-gate even when every other rule passes", () => {
+  const published: Published = { msdata: pub("0.52.3") };
+  const d = gate([cand({ version: "0.53.0" })], GATE_CFG, published).decisions.msdata;
+  assert.equal(d.propagate, false);
+  assert.equal(rejectedRule(d), "version-gate");
+  assert.equal(gate([cand({ version: "0.52.7" })], GATE_CFG, published).decisions.msdata.propagate, true);
+});
+
 test("gate: deps rule is the wave fixpoint, ordered dependency-first, and blocks with the unmet requirement", () => {
-  const published = { S4Vectors: pub("0.50.1") };
-  const iranges = cand({ package: "IRanges", version: "2.60.0", desc: { Imports: "S4Vectors (>= 0.51.0)" } });
-  const s4 = cand({ package: "S4Vectors", version: "0.51.0", desc: {} });
+  const published = { S4Vectors: pub("0.51.0") };
+  const iranges = cand({ package: "IRanges", version: "2.60.0", desc: { Imports: "S4Vectors (>= 0.51.2)" } });
+  const s4 = cand({ package: "S4Vectors", version: "0.51.2", desc: {} });
   const alone = gate([iranges], GATE_CFG, published).decisions.IRanges;
   assert.equal(alone.propagate, false);
   assert.equal(rejectedRule(alone), "deps");
-  assert.match(alone.reasons.at(-1)!.detail!, /S4Vectors \(>= 0.51.0\), published 0.50.1/);
+  assert.match(alone.reasons.at(-1)!.detail!, /S4Vectors \(>= 0.51.2\), published 0.51.0/);
   const both = gate([iranges, s4], GATE_CFG, published);
   assert.deepEqual(both.approved, ["S4Vectors", "IRanges"]);
   assert.equal(both.decisions.IRanges.propagate, true);

@@ -66,7 +66,7 @@ test("materialize writes every index, only what changed, and empties a binary di
   assert.deepEqual(await materialize(bucket, sql, "3.24", "bioc"), [], "nothing changed, nothing written");
 
   // A new limma changes the source index and the binary-less directories' content, nothing for edgeR alone.
-  await pub(await source("limma", "3.61.0"));
+  await pub(await source("limma", "3.60.1"));
   const after = await materialize(bucket, sql, "3.24", "bioc");
   assert.ok(after.includes(`${P}src/contrib/PACKAGES`) && after.includes(`${P}index.json`));
   assert.ok(after.includes(`${P}bin/windows/contrib/4.6/PACKAGES`), "the binary is gone, so the directory is emptied");
@@ -108,7 +108,7 @@ test("available.packages reads the materialized src/contrib", { skip: haveR ? fa
     for (const f of ["PACKAGES", "PACKAGES.gz", "PACKAGES.rds"])
       writeFileSync(join(dir, "contrib", f), Buffer.from(await (await bucket.get(`${P}src/contrib/${f}`))!.arrayBuffer()));
     execFileSync("Rscript", ["-e", `ap <- available.packages(contriburl = "file://${dir}/contrib", type = "source", filters = list())
-      stopifnot(ap["limma","Version"] == "3.61.0", ap["edgeR","Version"] == "4.0.0", ap["Rsamtools","Version"] == "2.0.0")`],
+      stopifnot(ap["limma","Version"] == "3.60.1", ap["edgeR","Version"] == "4.0.0", ap["Rsamtools","Version"] == "2.0.0")`],
       { encoding: "utf8" });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -186,25 +186,25 @@ test("Linux binaries: a repository per distro, R arch and R minor; pure R in bot
 test("pointers: every served file, Archive under the package's home repository, following a move", async () => {
   const { bucket } = testBucket();
   const at = (repo: string) => ({ bioc_version: "3.27", repo, origin: "r-universe" as const, archs: ["linux"] });
-  await publish(sql, { ...at("bioc"), src_sha256: await source("mv", "1.0") });
-  await publish(sql, { ...at("bioc"), src_sha256: await source("mv", "1.1"),
-    binaries: [{ os: "win", r_minor: "4.7", filename: "mv_1.1.zip", sha256: await blob("mv-win") }] });
+  await publish(sql, { ...at("bioc"), src_sha256: await source("mv", "1.0.0") });
+  await publish(sql, { ...at("bioc"), src_sha256: await source("mv", "1.0.1"),
+    binaries: [{ os: "win", r_minor: "4.7", filename: "mv_1.0.1.zip", sha256: await blob("mv-win") }] });
   await materialize(bucket, sql, "3.27", "bioc");
   const has = async (path: string) => (await resolveFile(bucket, `3.27/${path}`))?.sha256 ?? null;
-  assert.equal(await has("bioc/src/contrib/mv_1.1.tar.gz"), hex("mv_1.1"));
-  assert.equal(await has("bioc/bin/windows/contrib/4.7/mv_1.1.zip"), hex("mv-win"));
-  assert.equal(await has("bioc/src/contrib/Archive/mv/mv_1.0.tar.gz"), hex("mv_1.0"));
-  assert.equal((await resolveFile(bucket, "3.27/bioc/src/contrib/mv_1.1.tar.gz"))!.size, 1000);
+  assert.equal(await has("bioc/src/contrib/mv_1.0.1.tar.gz"), hex("mv_1.0.1"));
+  assert.equal(await has("bioc/bin/windows/contrib/4.7/mv_1.0.1.zip"), hex("mv-win"));
+  assert.equal(await has("bioc/src/contrib/Archive/mv/mv_1.0.0.tar.gz"), hex("mv_1.0.0"));
+  assert.equal((await resolveFile(bucket, "3.27/bioc/src/contrib/mv_1.0.1.tar.gz"))!.size, 1000);
 
   // A new version in workflows: its archive moves with it, and bioc's pointers go.
-  await publish(sql, { ...at("workflows"), src_sha256: await source("mv", "1.2") });
+  await publish(sql, { ...at("workflows"), src_sha256: await source("mv", "1.0.2") });
   await materialize(bucket, sql, "3.27", "bioc");
   await materialize(bucket, sql, "3.27", "workflows");
-  for (const p of ["bioc/src/contrib/mv_1.1.tar.gz", "bioc/bin/windows/contrib/4.7/mv_1.1.zip", "bioc/src/contrib/Archive/mv/mv_1.0.tar.gz"])
+  for (const p of ["bioc/src/contrib/mv_1.0.1.tar.gz", "bioc/bin/windows/contrib/4.7/mv_1.0.1.zip", "bioc/src/contrib/Archive/mv/mv_1.0.0.tar.gz"])
     assert.equal(await has(p), null, p);
-  assert.equal(await has("workflows/src/contrib/mv_1.2.tar.gz"), hex("mv_1.2"));
-  assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.0.tar.gz"), hex("mv_1.0"));
-  assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.1.tar.gz"), hex("mv_1.1"));
+  assert.equal(await has("workflows/src/contrib/mv_1.0.2.tar.gz"), hex("mv_1.0.2"));
+  assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.0.0.tar.gz"), hex("mv_1.0.0"));
+  assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.0.1.tar.gz"), hex("mv_1.0.1"));
   const [s] = await sql`select pending from pointer_sync where bioc_version = '3.27' and repo = 'workflows'`;
   assert.equal(s.pending, 0);
 });

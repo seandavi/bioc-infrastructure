@@ -61,7 +61,7 @@ test("the status snapshot: cron steps, the capture queue, observations and cover
   // Two current publications in 3.24 (bioc, data/experiment), one superseded, one in 3.23 (no role);
   // and copies from bioconductor.org: one current in 3.23, one replaced by a build in 3.24.
   const rows: [number, string, string, string, string, "r-universe" | "bioconductor"][] = [
-    [1, "a", "1.0", "bioc", "3.24", "r-universe"], [2, "a", "1.1", "bioc", "3.24", "r-universe"],
+    [1, "a", "1.0.0", "bioc", "3.24", "r-universe"], [2, "a", "1.0.1", "bioc", "3.24", "r-universe"],
     [3, "b", "1.0", "data/experiment", "3.24", "bioconductor"], [5, "b", "1.0", "data/experiment", "3.24", "r-universe"],
     [4, "c", "1.0", "bioc", "3.23", "r-universe"], [6, "d", "1.0", "data/annotation", "3.23", "bioconductor"]];
   for (const [i, pkg, version, repo, v, origin] of rows) {

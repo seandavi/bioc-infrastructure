@@ -543,7 +543,7 @@ test("the version rule is every producer's: a version r-universe published is no
 
 test("families: one that failed keeps its binary out, and all of them the build; BiocCheck is advisory", async () => {
   assign("gesel");
-  await published("gesel", "1.0.0");
+  await published("gesel", "1.1.0");
   const set = (config: string, o: Rec) => (r: Rec) => Object.assign(r.jobs.find((j: Rec) => j.config === config), o);
   await build(1, { edit: (r) => { set("windows-devel-x86_64", { verdict: "ERROR" })(r); set("bioc-checks", { verdict: "ERROR" })(r); } });
   await step();
@@ -570,13 +570,13 @@ test("families: one that failed keeps its binary out, and all of them the build;
 test("a build waits for a dependency, and is published once it is there", async () => {
   assign("gesel");
   await setKnownExternal(sql, "3.25", ["Rcpp"]);
-  await published("assorthead", "1.0.0");
-  await build(1, { desc: "Imports: Rcpp, assorthead (>= 1.2)\n" });
+  await published("assorthead", "1.1.0");
+  await build(1, { desc: "Imports: Rcpp, assorthead (>= 1.1.3)\n" });
   for (let i = 0; i < 3; i++) assert.equal((await step()).waiting, 1);
   assert.deepEqual(await fate(1), ["waiting", ["deps"]]);
   assert.equal((await sql`select count(*)::int as n from gate_decisions`)[0].n, 1, "recorded once");
   assert.equal((await sql`select count(*)::int as n from package_versions where package = 'gesel'`)[0].n, 0);
-  await published("assorthead", "1.2.0");
+  await published("assorthead", "1.1.3");
   assert.equal((await step()).published.length, 1);
 });
 
@@ -706,10 +706,10 @@ test("each build has a budget of its own: five of near the most documents leave 
 // ---------- one producer ----------
 
 test("r-universe on an assigned package: recorded, not published; given back, its newest observation is planned again", async () => {
-  const src = tgz({ "gesel/DESCRIPTION": "Package: gesel\nVersion: 1.2.0\nLicense: MIT\n" });
+  const src = tgz({ "gesel/DESCRIPTION": "Package: gesel\nVersion: 1.1.2\nLicense: MIT\n" });
   const ru = (async (u: string) => (u.endsWith(sha(src)) ? new Response(src, { headers: { "content-length": String(src.length) } })
     : new Response("", { status: 404 }))) as unknown as typeof fetch;
-  await store.bucket.put("obs/one", JSON.stringify([{ Package: "gesel", Version: "1.2.0", _sha256: sha(src), _status: "success",
+  await store.bucket.put("obs/one", JSON.stringify([{ Package: "gesel", Version: "1.1.2", _sha256: sha(src), _status: "success",
     RemoteRef: "HEAD", _jobs: [{ config: "linux-devel-x86_64", r: "4.7.0", check: "OK", job: 7 }], _binaries: [] }]));
   await sql`insert into observations (universe, digest, obs_ts, r2_key) values ('bioc', 'zero', now() - interval '1 day', 'gone'), ('bioc', 'one', now(), 'obs/one')`;
   await sql`update observations set processed_at = now() where digest = 'zero'`;
@@ -721,7 +721,7 @@ test("r-universe on an assigned package: recorded, not published; given back, it
   assert.deepEqual([a.status, a.published, a.topped_up], ["processed", [], 0]);
   assert.deepEqual((await current()).map((p) => [p.version, p.origin]), [["1.1.1", toy.id]]);
   const { checks, decisions } = (await get("/api/v1/packages/devel/gesel")).body;
-  assert.deepEqual([checks.jobs.map((j: any) => [j.version, j.check]), decisions.map((d: any) => d.origin)], [[["1.2.0", "OK"]], [toy.id]]);
+  assert.deepEqual([checks.jobs.map((j: any) => [j.version, j.check]), decisions.map((d: any) => d.origin)], [[["1.1.2", "OK"]], [toy.id]]);
 
   assert.equal(await syncAssignments(sql), false, "the same list");
   assert.equal((await look()).status, "unchanged");
@@ -730,13 +730,13 @@ test("r-universe on an assigned package: recorded, not published; given back, it
   assert.equal(await syncAssignments(sql), true);
   assert.ok((await sql`select processed_at from observations where digest = 'zero'`)[0].processed_at, "only the newest");
   assert.equal((await look()).published?.length, 1);
-  assert.deepEqual((await current()).map((p) => [p.version, p.origin]), [["1.2.0", "r-universe"]]);
+  assert.deepEqual((await current()).map((p) => [p.version, p.origin]), [["1.1.2", "r-universe"]]);
 });
 
 test("one producer, at the write: whatever a Worker still believes, publish() and addBinaries() go by the table", async () => {
-  await published("gesel", "1.0.0");
+  await published("gesel", "1.1.0");
   const [{ id }] = await sql`select id::float8 as id from publications`;
-  const bin = { os: "win", r_minor: "4.7", arch: "arm64", filename: "x", sha256: sha(Buffer.from("gesel 1.0.0")) };
+  const bin = { os: "win", r_minor: "4.7", arch: "arm64", filename: "x", sha256: sha(Buffer.from("gesel 1.1.0")) };
   assign("gesel");
   // A transaction of before the change ends before the change does.
   let through = false;
@@ -748,7 +748,7 @@ test("one producer, at the write: whatever a Worker still believes, publish() an
     return [sync];
   });
   while (!through) await new Promise((ok) => setTimeout(ok, 10));
-  await assert.rejects(published("gesel", "1.0.1"), /assignment: gesel is assigned to bioc-builder-toy/);
+  await assert.rejects(published("gesel", "1.1.2"), /assignment: gesel is assigned to bioc-builder-toy/);
   assert.equal(await addBinaries(sql, id, [bin], ["win"]), null);
   assert.equal((await sql`select count(*)::int as n from published_artifacts`)[0].n, 2);
   // Another version's and another package's are nobody's.

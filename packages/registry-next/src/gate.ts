@@ -247,15 +247,34 @@ export const R_VER = /^\d+([.-]\d+)*$/;
 // What R accepts as a package name: letters, digits and dots, from a letter, not ending in a dot.
 export const R_PKG = /^[A-Za-z][A-Za-z0-9.]*[A-Za-z0-9]$/;
 
+// Bioconductor's x.y.z, as git.bioconductor.org's push hook requires it.
+export const XYZ = /^(\d+)\.(\d+)\.(\d+)$/;
+
+// A version may only follow `prev` by raising z, by any amount: x and y are fixed for the life of
+// a Bioconductor version, as the push hook keeps them on every branch. The y bumps of a release
+// (odd devel to even release, 0.99.z to 1.0.0) land in a new Bioconductor version, whose
+// publications start empty, so they arrive as first publications and never reach this rule.
+// Not verGt(): that also orders R versions and dependency constraints, which this must not change.
+export function zBump(version: string, prev: string): { ok: boolean; detail: string } {
+  const a = XYZ.exec(version), b = XYZ.exec(prev);
+  if (!a || !b) return { ok: false, detail: `${version} after ${prev}: both must be x.y.z` };
+  const [x, y, z] = a.slice(1).map(Number), [px, py, pz] = b.slice(1).map(Number);
+  // Not higher at all reads as before; "changes x.y" is kept for a higher x or y.
+  if (x < px || (x === px && (y < py || (y === py && z <= pz))))
+    return { ok: false, detail: `${version} is not > ${prev}` };
+  if (x !== px || y !== py) return { ok: false, detail: `${version} changes x.y of ${prev}: only z may increase` };
+  return { ok: true, detail: `${version} > ${prev}` };
+}
+
 // The version-gate rule on its own, because publish() re-checks it under a lock.
 export function versionGate(
   version: string, prev: { version: string; origin: Origin } | undefined, replaceSeed: boolean
 ): { ok: boolean; detail: string } {
   if (!prev) return { ok: true, detail: `${version}, first publication` };
-  if (verGt(version, prev.version)) return { ok: true, detail: `${version} > ${prev.version}` };
   if (replaceSeed && version === prev.version && prev.origin === "bioconductor")
     return { ok: true, detail: `${version} replaces the bioconductor seed` };
-  return { ok: false, detail: `${version} is not > ${prev.version} (${prev.origin})` };
+  const z = zBump(version, prev.version);
+  return z.ok ? z : { ok: false, detail: `${z.detail} (${prev.origin})` };
 }
 
 // `known`: package names published outside this repository, for the deps rule.

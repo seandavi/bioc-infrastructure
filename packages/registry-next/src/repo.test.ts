@@ -41,7 +41,7 @@ const tgz = hex("limma-tgz"), zip = hex("limma-zip"), old = hex("limma_3.60.0");
 
 test("setup", async () => {
   await setBiocVersions(sql, `release_version: "3.24"\ndevel_version: "3.25"\nr_ver_for_bioc_ver:\n  "3.24": "4.6"\n  "3.25": "4.6"\n`);
-  for (const [v, sha] of [["3.60.0", old], ["3.61.0", tgz]]) {
+  for (const [v, sha] of [["3.60.0", old], ["3.60.1", tgz]]) {
     await putCasObject(sql, { sha256: sha, md5: sha.slice(0, 32), size_bytes: BYTES.length });
     await putPackageVersion(sql, { src_sha256: sha, package: "limma", version: v, description: { Package: "limma", Version: v, License: "GPL (>= 2)" } });
     await t.bucket.put(`cas/${sha}`, BYTES);
@@ -51,7 +51,7 @@ test("setup", async () => {
   const base = { bioc_version: "3.24", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
   await publish(sql, { ...base, src_sha256: old });
   await publish(sql, { ...base, src_sha256: tgz,
-    binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: "limma_3.61.0.zip", sha256: zip }] });
+    binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: "limma_3.60.1.zip", sha256: zip }] });
   await materialize(bucket, sql, "3.24", "bioc");
   await materializeVersions(bucket, sql);
 });
@@ -59,7 +59,7 @@ test("setup", async () => {
 test("PACKAGES by version and by alias, with caching headers and CORS", async () => {
   const a = await get("/packages/3.24/bioc/src/contrib/PACKAGES");
   assert.equal(a.status, 200);
-  assert.match(await a.text(), /Package: limma\nVersion: 3.61.0/);
+  assert.match(await a.text(), /Package: limma\nVersion: 3.60.1/);
   assert.equal(a.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(a.headers.get("cache-control"), "public, max-age=300");
   assert.equal(a.headers.get("access-control-allow-origin"), "*");
@@ -84,7 +84,7 @@ test("if-none-match answers 304", async () => {
 });
 
 test("artifacts: source, binary, HEAD and Range", async () => {
-  const r = await get("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz");
+  const r = await get("/packages/3.24/bioc/src/contrib/limma_3.60.1.tar.gz");
   assert.equal(r.status, 200);
   assert.deepEqual(new Uint8Array(await r.arrayBuffer()), BYTES);
   assert.equal(r.headers.get("content-length"), "16");
@@ -92,20 +92,20 @@ test("artifacts: source, binary, HEAD and Range", async () => {
   assert.equal(r.headers.get("cache-control"), "public, max-age=31536000, immutable");
   assert.equal(r.headers.get("accept-ranges"), "bytes");
 
-  const w = await get("/packages/release/bioc/bin/windows/contrib/4.6/limma_3.61.0.zip");
+  const w = await get("/packages/release/bioc/bin/windows/contrib/4.6/limma_3.60.1.zip");
   assert.equal(w.status, 200);
-  assert.equal((await get("/packages/3.24/bioc/bin/windows/contrib/4.6/limma_3.61.0.zip", {}, "HEAD")).status, 200);
+  assert.equal((await get("/packages/3.24/bioc/bin/windows/contrib/4.6/limma_3.60.1.zip", {}, "HEAD")).status, 200);
 
-  const p = await get("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", { range: "bytes=2-5" });
+  const p = await get("/packages/3.24/bioc/src/contrib/limma_3.60.1.tar.gz", { range: "bytes=2-5" });
   assert.equal(p.status, 206);
   assert.equal(await p.text(), "2345");
   assert.equal(p.headers.get("content-range"), "bytes 2-5/16");
   assert.equal(p.headers.get("content-length"), "4");
-  assert.equal((await get("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", {}, "HEAD")).headers.get("content-length"), "16");
+  assert.equal((await get("/packages/3.24/bioc/src/contrib/limma_3.60.1.tar.gz", {}, "HEAD")).headers.get("content-length"), "16");
 });
 
 test("Range: one well-formed byte range is a 206, an unsatisfiable one a 416, anything else the whole file", async () => {
-  const path = "/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz";
+  const path = "/packages/3.24/bioc/src/contrib/limma_3.60.1.tar.gz";
   const part = async (range: string) => {
     const r = await get(path, { range });
     return [r.status, r.headers.get("content-range"), await r.text()];
@@ -124,8 +124,8 @@ test("Range: one well-formed byte range is a 206, an unsatisfiable one a 416, an
 
 test("cache headers: immutable only for a numbered version's file that is not a seed", async () => {
   const cc = async (path: string) => (await get(path)).headers.get("cache-control");
-  assert.equal(await cc("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz"), "public, max-age=31536000, immutable");
-  assert.equal(await cc("/packages/release/bioc/src/contrib/limma_3.61.0.tar.gz"), "public, max-age=300");
+  assert.equal(await cc("/packages/3.24/bioc/src/contrib/limma_3.60.1.tar.gz"), "public, max-age=31536000, immutable");
+  assert.equal(await cc("/packages/release/bioc/src/contrib/limma_3.60.1.tar.gz"), "public, max-age=300");
   assert.equal(await cc("/packages/3.24/bioc/src/contrib/Archive/limma/limma_3.60.0.tar.gz"), "public, max-age=31536000, immutable");
   const seed = hex("seeded_1.0");
   await putCasObject(sql, { sha256: seed, md5: seed.slice(0, 32), size_bytes: BYTES.length });
@@ -150,7 +150,7 @@ test("Archive serves a superseded source, from the database", async () => {
   const r = await get("/packages/3.24/bioc/src/contrib/Archive/limma/limma_3.60.0.tar.gz");
   assert.equal(r.status, 200);
   assert.deepEqual(new Uint8Array(await r.arrayBuffer()), BYTES);
-  assert.equal((await get("/packages/3.24/bioc/src/contrib/Archive/limma/limma_3.61.0.tar.gz")).status, 404, "current is not archived");
+  assert.equal((await get("/packages/3.24/bioc/src/contrib/Archive/limma/limma_3.60.1.tar.gz")).status, 404, "current is not archived");
   assert.equal((await get("/packages/3.24/bioc/src/contrib/Archive/limma/limma_9.tar.gz")).status, 404);
 });
 
@@ -159,11 +159,11 @@ test("404s: unknown repo, file not in the index, wrong directory, traversal", as
     "/packages/3.24/nope/src/contrib/PACKAGES",
     "/packages/3.24/bioc/src/contrib/limma_3.60.0.tar.gz", // superseded, only in Archive/
     "/packages/3.24/bioc/src/contrib/nothere_1.0.tar.gz",
-    "/packages/3.24/bioc/bin/windows/contrib/4.5/limma_3.61.0.zip",
+    "/packages/3.24/bioc/bin/windows/contrib/4.5/limma_3.60.1.zip",
     // Only the directories R asks for: no extra depth, no made-up macOS directory.
-    "/packages/3.24/bioc/bin/windows/contrib/4.6/foo/limma_3.61.0.zip",
+    "/packages/3.24/bioc/bin/windows/contrib/4.6/foo/limma_3.60.1.zip",
     "/packages/3.24/bioc/bin/windows/contrib/4.6/foo/PACKAGES",
-    "/packages/3.24/bioc/bin/macosx/anything/contrib/4.6/limma_3.61.0.tgz",
+    "/packages/3.24/bioc/bin/macosx/anything/contrib/4.6/limma_3.60.1.tgz",
     "/packages/3.24/bioc/src/contrib/",
     "/packages/3.24/bioc/src/contrib/..%2f..%2findex.json",
     "/packages/3.24/bioc/src/contrib/../../../../cas/" + tgz,
@@ -183,10 +183,10 @@ test("a package file is resolved by its pointer; without one, from index.json, o
   const counted = { ...bucket, head: bucket.head, get: (k: string, o?: unknown) => (k.endsWith("index.json") && gets++, bucket.get(k, o as never)) } as unknown as R2Bucket;
   const env = { BUCKET: counted, HYPERDRIVE: { connectionString: db.url } };
   const five = async () => (await Promise.all([0, 1, 2, 3, 4].map(() =>
-    app.request("/packages/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", {}, env)))).map((r) => r.status);
+    app.request("/packages/3.24/bioc/src/contrib/limma_3.60.1.tar.gz", {}, env)))).map((r) => r.status);
   assert.deepEqual(await five(), [200, 200, 200, 200, 200]);
   assert.equal(gets, 0, "by pointer");
-  await unpublishFile(bucket, "3.24/bioc/src/contrib/limma_3.61.0.tar.gz");
+  await unpublishFile(bucket, "3.24/bioc/src/contrib/limma_3.60.1.tar.gz");
   assert.deepEqual(await five(), [200, 200, 200, 200, 200]);
   assert.equal(gets, 1, "the fallback");
   await materialize(bucket, sql, "3.24", "bioc");
