@@ -29,7 +29,7 @@ export type SavedLog = { text: string; bytes: number; env_bytes: number | null }
 
 // The log when saved, null when the job is gone upstream. Throws when the walk should stop and
 // retry later. Stored gzipped (#182), so `left`, the subrequests the caller can still spend, is
-// asked before a streamed log, whose parts are counted only once its length is known.
+// asked before a streamed log, whose parts can be claimed only once its length is known.
 export async function captureLog(
   bucket: R2Bucket, universe: string, job: string, token: string, f: typeof fetch, left: () => number = () => Infinity,
 ): Promise<SavedLog | null> {
@@ -351,8 +351,9 @@ const LOG_SUBREQUESTS = 6;
 
 export class OutOfSubrequests extends Error {}
 
-// `bucket` and `f`, counted against `cap`: a call that would pass it throws OutOfSubrequests
-// instead of being made.
+// `bucket` (and the multipart uploads it creates) and `f`, counted against `cap`: a call that would
+// pass it throws OutOfSubrequests instead of being made. An upload's abort is counted but always
+// sent, so that running out part way leaves no upload behind; SUBREQUEST_MARGIN covers it.
 // ponytail: a followed redirect is charged as two subrequests; GitHub's and r2.ropensci.org's
 // are one hop. Charge more if a longer chain ever shows up.
 export function metered(bucket: R2Bucket, f: typeof fetch, cap = Infinity) {
@@ -361,13 +362,19 @@ export function metered(bucket: R2Bucket, f: typeof fetch, cap = Infinity) {
     if (used + n > cap) throw new OutOfSubrequests(`subrequest budget of ${cap} spent`);
     used += n;
   };
+  const counted = <T extends object>(on: T): T => new Proxy(on, {
+    get(t, p) {
+      const v = Reflect.get(t, p);
+      return typeof v !== "function" ? v : async (...a: unknown[]) => {
+        if (p === "abort") used++;
+        else take(1);
+        const r = await v.apply(t, a);
+        return p === "createMultipartUpload" ? counted(r) : r;
+      };
+    },
+  });
   return {
-    bucket: new Proxy(bucket, {
-      get(t, p) {
-        const v = Reflect.get(t, p);
-        return typeof v === "function" ? async (...a: unknown[]) => { take(1); return v.apply(t, a); } : v;
-      },
-    }),
+    bucket: counted(bucket),
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       take(init?.redirect === "manual" ? 1 : 2);
       return f(input, init);
