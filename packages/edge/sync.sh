@@ -4,19 +4,18 @@
 #
 #   RSYNC_SRC=$RSYNC_SRC ./sync.sh
 #                                      pull from the upstream docroot host, push only what moved
-#   CRAWL=1 ./sync.sh                  crawl mirror -> R2 (phase 1)
+#   RECONCILE=1 ./sync.sh              report where R2 differs from the mirror
 #   DRY_RUN=1 ./sync.sh                report what would change, change nothing
 #
-# Two ways to learn what changed, because the two sources differ in scale:
+# rsync computes the delta while pulling, and we feed only those keys to
+# rclone. A full `rclone sync` of 3.7M objects would be pathological: R2's
+# ListObjectsV2 returns size/ETag/LastModified but not user metadata, and
+# rclone keeps mtime in user metadata -- so a modtime comparison forces a HEAD
+# per object. 3.7M Class B ops per run, hours before a byte moves.
 #
-#   crawl  (~500 objects)  rclone sync compares both sides itself.
-#   rsync  (3.7M objects)  rsync computes the delta while pulling, and we feed
-#                          only those keys to rclone. A full `rclone sync` here
-#                          would be pathological: R2's ListObjectsV2 returns
-#                          size/ETag/LastModified but not user metadata, and
-#                          rclone keeps mtime in user metadata -- so a modtime
-#                          comparison forces a HEAD per object. 3.7M Class B
-#                          ops per run, hours before a byte moves.
+# It would also delete every key the docroot lacks: packages/stats/, api/,
+# archive.bioconductor.org/, the site builds. So nothing here syncs the bucket
+# as a whole; deletions are only ever the keys rsync itself deleted.
 #
 # Worker cache entries are keyed by resolved R2 object key (cacheUrl() in
 # worker/src/keys.ts), so the keys reported as changed map 1:1 onto the
@@ -50,7 +49,7 @@ PURGE_MAX=${PURGE_MAX:-10000}
 . "$(dirname "$0")/cf-purge.sh"
 
 [[ -n ${RSYNC_SRC:-} || -d $DEST ]] ||
-  { echo "no mirror at $DEST -- run ./crawl.sh site first" >&2; exit 1; }
+  { echo "no mirror at $DEST" >&2; exit 1; }
 : "${CLOUDFLARE_API_TOKEN:?run: ./make-env.sh && set -a && . ./.env && set +a}"
 
 log=sync-$(date +%Y%m%dT%H%M%S).log
@@ -77,194 +76,151 @@ if [[ -n ${RECONCILE:-} ]]; then
   exit
 fi
 
-# Crawl mode is `rclone sync` against the bucket root. Pointed at the rsync
-# mirror because RSYNC_SRC went missing from .env, it would delete every prefix
-# the docroot lacks -- archive.bioconductor.org/ (the 4.66 TB OSN copy) and
-# api/ among them (issue #18). So crawl mode has to be asked for by name.
-[[ -n ${RSYNC_SRC:-} || -n ${CRAWL:-} ]] ||
-  { echo "RSYNC_SRC is unset; refusing to run. Set it (see make-env.sh), or CRAWL=1 for crawl mode." >&2; exit 1; }
+: "${RSYNC_SRC:?is unset; refusing to run. Set it (see make-env.sh)}"
 
-# rclone derives Content-Type from the file extension, so extensionless keys
-# would upload as application/octet-stream and download rather than render.
-# They exist because wget saves a redirect's body under the requested path,
-# so they are HTML. This runs *before* the sync below: rclone then sees them
-# as already current and will not re-upload them with a guessed type.
+# rsync is the only way in: the upstream docroot host is rrsync-locked, so nothing else can
+# even enumerate it. Since it has to run anyway, let it compute the delta.
 #
-# Crawl mirrors only. The docroot has real extensionless files that are *not*
-# HTML -- VIEWS, DESCRIPTION, PACKAGES -- and typing those as text/html would
-# corrupt them.
-if [[ -z ${DRY_RUN:-} && -z ${RSYNC_SRC:-} ]]; then
-  extless=$(mktemp)
-  (cd "$DEST" && find . -type f ! -name '*.*' -printf '%P\n') > "$extless"
-  if [[ -s $extless ]]; then
-    rclone copy "$DEST" "r2:$BUCKET" --files-from "$extless" \
-      --header-upload "Content-Type: text/html; charset=utf-8" \
-      --log-level INFO --log-file "$log"
-    echo "$(wc -l < "$extless") extensionless objects typed as text/html"
-  fi
-  rm -f "$extless"
+# %i is an 11-char itemize code, %n the path relative to $DEST -- which is
+# exactly what `rclone --files-from` wants. Splitting on `|` is safe: no path
+# in the docroot contains one (inventory/README.md, "Access notes").
+mkdir -p "$DEST"
+[[ -f $RSYNC_FILTER ]] || { echo "no filter file at $RSYNC_FILTER" >&2; exit 1; }
+# rsync's exit code needs interpreting, not trusting. 23 means "some files
+# could not be transferred" and 24 means "some vanished before transfer" --
+# both are *normal* against a live docroot that is being rebuilt underneath
+# us, and 23 is permanent here: a dozen upstream files have been unreadable
+# since before this project started (they 403 from production too).
+#
+# Under set -e an unhandled 23 aborts the script the instant rsync returns,
+# so nothing after this point runs: no upload, no deletion, no symlink map,
+# no purge. The delta sync would fail on every run while looking like it
+# merely had a warning. Measured: a real run exited 23 after 21 minutes
+# having done nothing but the pull.
+set +e
+rsync -a --delete --out-format='%i|%n' \
+  --filter="merge $RSYNC_FILTER" \
+  ${DRY_RUN:+--dry-run} \
+  "$RSYNC_SRC" "$DEST/" > "$log" 2> "$log.err"
+rc=$?
+set -e
+case $rc in
+  0) ;;
+  23|24) echo "rsync exit $rc: $(grep -c 'Permission denied\|vanished' "$log.err" || true) files skipped (unreadable or vanished) -- see $log.err" ;;
+  *) echo "rsync failed, exit $rc -- aborting before touching R2" >&2
+     tail -3 "$log.err" >&2; exit $rc ;;
+esac
+
+# `>f` = file content received. This is a *superset* of what R2 needs, and
+# the difference is not academic: rsync's quick check is size+mtime, so a
+# file the builder rewrote with identical bytes still itemizes `>f..t......`
+# and lands here. checkResults/ regenerates nightly across 2.6M files -- taken
+# at face value that is 2.6M pointless uploads and a nightly full-zone purge.
+# (`.f` is attribute-only, e.g. `.f...p.....` for chmod. Not a transfer.)
+#
+# Deletions of directories carry a trailing slash; object storage has no
+# directories, so drop them.
+cand=$(mktemp) gone=$(mktemp) links=$(mktemp) extless=$(mktemp)
+trap 'rm -f "$cand" "$gone" "$links" "$extless"' EXIT
+awk -F'|' '$1 ~ /^>f/         {print $2}' "$log" > "$cand"
+awk -F'|' '$1 ~ /^\*deleting/ && $2 !~ /\/$/ {print $2}' "$log" > "$gone"
+
+# A run that ends after pulling but before its uploads finish -- killed by
+# the unit's TimeoutStartSec during a long pull, an rsync error, a failed
+# rclone -- leaves files in the mirror that R2 lacks, and no later rsync
+# offers them again: to rsync they are current. Two such runs in a row left
+# 3.25 data/annotation without its PACKAGES for a day (#303).
+#
+# So sync.uploaded names the last log whose delta reached R2, and every log
+# after it is replayed with this run's. A replayed log is history, not state,
+# hence the checks against the mirror: a file it pulled may be gone since,
+# and one it deleted may be back.
+#
+# No sync.uploaded (the first run with this code) replays nothing. To replay
+# by hand, write the name of the last good run's log into it.
+last=$(cat sync.uploaded 2>/dev/null || true)
+for f in sync-*.log; do
+  [[ -n $last && $f > $last && $f < $log ]] || continue
+  echo "replaying $f: its delta never reached R2"
+  awk -F'|' '$1 ~ /^>f/         {print $2}' "$f" |
+    while IFS= read -r k; do [[ ! -f $DEST/$k ]] || printf '%s\n' "$k"; done >> "$cand"
+  awk -F'|' '$1 ~ /^\*deleting/ && $2 !~ /\/$/ {print $2}' "$f" |
+    while IFS= read -r k; do [[ -e $DEST/$k || -L $DEST/$k ]] || printf '%s\n' "$k"; done >> "$gone"
+done
+sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
+
+# So rclone is the second, precise filter. --checksum compares local MD5
+# against R2's ETag and skips the byte-identical ones. Affordable only
+# because it runs over the candidate list rather than the bucket: rsync cuts
+# 3.7M objects to thousands, then this cuts thousands to what actually moved.
+#
+# --files-from makes rclone stat only the named keys instead of listing the
+# bucket. Correct *because* the list is short; the same flag on a full sync
+# is the disaster it exists to avoid.
+#
+# Symlinks are not passed (`>f` excludes rsync's `cL`), and rclone would skip
+# them anyway without --links. That is intended: R2 has no symlinks and the
+# Worker resolves them. Regenerate the map with `find $DEST -type l`.
+# rclone types by extension, so these would upload as octet-stream and
+# download rather than render -- and the Worker's contentType() fallback
+# cannot save them, because it only fires when the type is *missing*, not
+# when it is wrong.
+#
+# They are real files and none of them are HTML: 35,743 in the filtered tree,
+# overwhelmingly NEWS (27,065), LICENSE (7,122), README, plus the repository
+# indexes R itself reads -- VIEWS, PACKAGES, DESCRIPTION. text/plain is the
+# honest answer for all of them.
+#
+# Uploaded first: the --checksum copy below then sees them as current and
+# will not overwrite the type.
+awk -F/ '$NF !~ /\./' "$cand" > "$extless"
+
+rlog=$log.rclone
+: > "$rlog"
+if [[ -z ${DRY_RUN:-} ]]; then
+  [[ -s $extless ]] && rclone copy "$DEST" "r2:$BUCKET" --files-from "$extless" \
+    --no-traverse --checksum --transfers 16 \
+    --header-upload "Content-Type: text/plain; charset=utf-8" \
+    --log-level INFO --log-file "$rlog"
+  [[ -s $cand ]] && rclone copy "$DEST" "r2:$BUCKET" --files-from "$cand" \
+    --no-traverse --checksum --transfers 16 --log-level INFO --log-file "$rlog"
+  [[ -s $gone ]] && rclone delete "r2:$BUCKET" --files-from "$gone"
+  echo "$log" > sync.uploaded
 fi
 
-if [[ -n ${RSYNC_SRC:-} ]]; then
-  # rsync is the only way in: the upstream docroot host is rrsync-locked, so nothing else can
-  # even enumerate it. Since it has to run anyway, let it compute the delta.
-  #
-  # %i is an 11-char itemize code, %n the path relative to $DEST -- which is
-  # exactly what `rclone --files-from` wants. Splitting on `|` is safe: no path
-  # in the docroot contains one (inventory/README.md, "Access notes").
-  mkdir -p "$DEST"
-  [[ -f $RSYNC_FILTER ]] || { echo "no filter file at $RSYNC_FILTER" >&2; exit 1; }
-  # rsync's exit code needs interpreting, not trusting. 23 means "some files
-  # could not be transferred" and 24 means "some vanished before transfer" --
-  # both are *normal* against a live docroot that is being rebuilt underneath
-  # us, and 23 is permanent here: a dozen upstream files have been unreadable
-  # since before this project started (they 403 from production too).
-  #
-  # Under set -e an unhandled 23 aborts the script the instant rsync returns,
-  # so nothing after this point runs: no upload, no deletion, no symlink map,
-  # no purge. The delta sync would fail on every run while looking like it
-  # merely had a warning. Measured: a real run exited 23 after 21 minutes
-  # having done nothing but the pull.
-  set +e
-  rsync -a --delete --out-format='%i|%n' \
-    --filter="merge $RSYNC_FILTER" \
-    ${DRY_RUN:+--dry-run} \
-    "$RSYNC_SRC" "$DEST/" > "$log" 2> "$log.err"
-  rc=$?
-  set -e
-  case $rc in
-    0) ;;
-    23|24) echo "rsync exit $rc: $(grep -c 'Permission denied\|vanished' "$log.err" || true) files skipped (unreadable or vanished) -- see $log.err" ;;
-    *) echo "rsync failed, exit $rc -- aborting before touching R2" >&2
-       tail -3 "$log.err" >&2; exit $rc ;;
-  esac
-
-  # `>f` = file content received. This is a *superset* of what R2 needs, and
-  # the difference is not academic: rsync's quick check is size+mtime, so a
-  # file the builder rewrote with identical bytes still itemizes `>f..t......`
-  # and lands here. checkResults/ regenerates nightly across 2.6M files -- taken
-  # at face value that is 2.6M pointless uploads and a nightly full-zone purge.
-  # (`.f` is attribute-only, e.g. `.f...p.....` for chmod. Not a transfer.)
-  #
-  # Deletions of directories carry a trailing slash; object storage has no
-  # directories, so drop them.
-  cand=$(mktemp) gone=$(mktemp) links=$(mktemp) extless=$(mktemp)
-  trap 'rm -f "$cand" "$gone" "$links" "$extless"' EXIT
-  awk -F'|' '$1 ~ /^>f/         {print $2}' "$log" > "$cand"
-  awk -F'|' '$1 ~ /^\*deleting/ && $2 !~ /\/$/ {print $2}' "$log" > "$gone"
-
-  # A run that ends after pulling but before its uploads finish -- killed by
-  # the unit's TimeoutStartSec during a long pull, an rsync error, a failed
-  # rclone -- leaves files in the mirror that R2 lacks, and no later rsync
-  # offers them again: to rsync they are current. Two such runs in a row left
-  # 3.25 data/annotation without its PACKAGES for a day (#303).
-  #
-  # So sync.uploaded names the last log whose delta reached R2, and every log
-  # after it is replayed with this run's. A replayed log is history, not state,
-  # hence the checks against the mirror: a file it pulled may be gone since,
-  # and one it deleted may be back.
-  #
-  # No sync.uploaded (the first run with this code) replays nothing. To replay
-  # by hand, write the name of the last good run's log into it.
-  last=$(cat sync.uploaded 2>/dev/null || true)
-  for f in sync-*.log; do
-    [[ -n $last && $f > $last && $f < $log ]] || continue
-    echo "replaying $f: its delta never reached R2"
-    awk -F'|' '$1 ~ /^>f/         {print $2}' "$f" |
-      while IFS= read -r k; do [[ ! -f $DEST/$k ]] || printf '%s\n' "$k"; done >> "$cand"
-    awk -F'|' '$1 ~ /^\*deleting/ && $2 !~ /\/$/ {print $2}' "$f" |
-      while IFS= read -r k; do [[ -e $DEST/$k || -L $DEST/$k ]] || printf '%s\n' "$k"; done >> "$gone"
-  done
-  sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
-
-  # So rclone is the second, precise filter. --checksum compares local MD5
-  # against R2's ETag and skips the byte-identical ones. Affordable only
-  # because it runs over the candidate list rather than the bucket: rsync cuts
-  # 3.7M objects to thousands, then this cuts thousands to what actually moved.
-  #
-  # --files-from makes rclone stat only the named keys instead of listing the
-  # bucket. Correct *because* the list is short; the same flag on a full sync
-  # is the disaster it exists to avoid.
-  #
-  # Symlinks are not passed (`>f` excludes rsync's `cL`), and rclone would skip
-  # them anyway without --links. That is intended: R2 has no symlinks and the
-  # Worker resolves them. Regenerate the map with `find $DEST -type l`.
-  # Extensionless keys again, but the opposite answer from the crawl path.
-  # rclone types by extension, so these would upload as octet-stream and
-  # download rather than render -- and the Worker's contentType() fallback
-  # cannot save them, because it only fires when the type is *missing*, not
-  # when it is wrong.
-  #
-  # The crawl path types them text/html because there they are flattened
-  # redirects. Here they are real files and none of them are HTML: 35,743 in
-  # the filtered tree, overwhelmingly NEWS (27,065), LICENSE (7,122), README,
-  # plus the repository indexes R itself reads -- VIEWS, PACKAGES, DESCRIPTION.
-  # text/plain is the honest answer for all of them.
-  #
-  # Uploaded first for the same reason as the crawl path: the --checksum copy
-  # below then sees them as current and will not overwrite the type.
-  awk -F/ '$NF !~ /\./' "$cand" > "$extless"
-
-  rlog=$log.rclone
-  : > "$rlog"
-  if [[ -z ${DRY_RUN:-} ]]; then
-    [[ -s $extless ]] && rclone copy "$DEST" "r2:$BUCKET" --files-from "$extless" \
-      --no-traverse --checksum --transfers 16 \
-      --header-upload "Content-Type: text/plain; charset=utf-8" \
-      --log-level INFO --log-file "$rlog"
-    [[ -s $cand ]] && rclone copy "$DEST" "r2:$BUCKET" --files-from "$cand" \
-      --no-traverse --checksum --transfers 16 --log-level INFO --log-file "$rlog"
-    [[ -s $gone ]] && rclone delete "r2:$BUCKET" --files-from "$gone"
-    echo "$log" > sync.uploaded
-  fi
-
-  # Symlinks are upstream state, not configuration: bioc-LATEST links move
-  # nightly and contrib/ aliases appear whenever an R version rolls. Checking a
-  # map into the repo would mean a commit and a deploy per upstream change, so
-  # the run that observes a link is the run that publishes it. rsync recreated
-  # them locally, so the mirror already has the answer.
-  #
-  # Published last, deliberately. A map uploaded before the objects points at
-  # keys that do not exist yet.
-  find "$DEST" -type l -printf '%P\t%l\n' | LC_ALL=C sort |
-    jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}' \
-    > "$links"
-  if [[ -z ${DRY_RUN:-} ]]; then
-    rclone rcat "r2:$BUCKET/_symlinks.json" < "$links" \
-      --header-upload "Content-Type: application/json"
-  fi
-  echo "$(jq 'length' < "$links") symlinks mapped"
-
-  # Regenerate the mirror manifest. Without this the published file list keeps
-  # describing whatever the last full load saw, so operators sync a stale set:
-  # missing new packages, fetching deleted ones, failing hashes on updated
-  # ones. ~72 LIST ops per run, about $0.23/month -- not worth making
-  # conditional on whether packages/ happened to change.
-  if [[ -z ${DRY_RUN:-} ]]; then
-    "$(dirname "$0")/gen-manifest.sh" || echo "WARNING: manifest regeneration failed; the published one is now stale" >&2
-  fi
-
-  # Purge what rclone actually wrote, not what rsync offered. Using the
-  # candidate list here would purge thousands of URLs for a handful of real
-  # changes -- and blow past PURGE_MAX into a full zone purge most nights.
-  mapfile -t changed < <(
-    { sed -n 's/.*INFO  : \(.*\): \(Copied\|Updated\).*/\1/p' "$rlog"; cat "$gone"; } | sort -u
-  )
-  echo "${#changed[@]} objects changed ($(wc -l < "$cand") rsync candidates, $(wc -l < "$gone") deleted)"
-else
-  # Deliberately `sync`, not `copy`: the mirror is authoritative and deletions
-  # have to propagate. Run DRY_RUN=1 first on any layout change.
-  rclone sync "$DEST" "r2:$BUCKET" \
-    --log-level INFO --log-file "$log" \
-    --transfers 16 --checkers 32 \
-    ${DRY_RUN:+--dry-run}
-
-  # rclone logs `INFO  : <key>: Copied (new)` / `Updated` / `Deleted`.
-  mapfile -t changed < <(
-    sed -n 's/.*INFO  : \(.*\): \(Copied\|Updated\|Deleted\|Moved\).*/\1/p' "$log" | sort -u
-  )
-  echo "${#changed[@]} objects changed (log: $log)"
+# Symlinks are upstream state, not configuration: bioc-LATEST links move
+# nightly and contrib/ aliases appear whenever an R version rolls. Checking a
+# map into the repo would mean a commit and a deploy per upstream change, so
+# the run that observes a link is the run that publishes it. rsync recreated
+# them locally, so the mirror already has the answer.
+#
+# Published last, deliberately. A map uploaded before the objects points at
+# keys that do not exist yet.
+find "$DEST" -type l -printf '%P\t%l\n' | LC_ALL=C sort |
+  jq -R -s 'split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}' \
+  > "$links"
+if [[ -z ${DRY_RUN:-} ]]; then
+  rclone rcat "r2:$BUCKET/_symlinks.json" < "$links" \
+    --header-upload "Content-Type: application/json"
 fi
+echo "$(jq 'length' < "$links") symlinks mapped"
+
+# Regenerate the mirror manifest. Without this the published file list keeps
+# describing whatever the last full load saw, so operators sync a stale set:
+# missing new packages, fetching deleted ones, failing hashes on updated
+# ones. ~72 LIST ops per run, about $0.23/month -- not worth making
+# conditional on whether packages/ happened to change.
+if [[ -z ${DRY_RUN:-} ]]; then
+  "$(dirname "$0")/gen-manifest.sh" || echo "WARNING: manifest regeneration failed; the published one is now stale" >&2
+fi
+
+# Purge what rclone actually wrote, not what rsync offered. Using the
+# candidate list here would purge thousands of URLs for a handful of real
+# changes -- and blow past PURGE_MAX into a full zone purge most nights.
+mapfile -t changed < <(
+  { sed -n 's/.*INFO  : \(.*\): \(Copied\|Updated\).*/\1/p' "$rlog"; cat "$gone"; } | sort -u
+)
+echo "${#changed[@]} objects changed ($(wc -l < "$cand") rsync candidates, $(wc -l < "$gone") deleted)"
 
 if [[ ${DRY_RUN:-} == 1 ]]; then
   printf '%s\n' "${changed[@]:0:20}"

@@ -20,7 +20,11 @@ node --test worker/test.ts # the Worker (Node 22+, native TS)
 cd worker && npm install && npm run typecheck
 ```
 
-CI runs all five. No Cloudflare credentials are needed to contribute — deploys
+CI runs all five, on Linux. `test-sync.sh` and `test-cf-purge.sh` run the operations scripts
+as they are, which need bash 4 or later and GNU `find`; macOS has neither, so run those two on
+Linux or leave them to CI.
+
+No Cloudflare credentials are needed to contribute — deploys
 are manual and maintainer-only, and `./make-env.sh` exists so that credentials
 never live in the repo.
 

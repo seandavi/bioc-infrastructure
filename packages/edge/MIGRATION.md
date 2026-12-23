@@ -410,9 +410,12 @@ the byte-identity diff gate.
 
 ## Sync
 
-`rclone sync ./mirror r2:bioc-site` on the same cadence the site rebuilds (hourly).
-That is the phase-1 path and it is fine at ~500 objects. It does not survive contact with
-3.7M — see §Incremental sync below.
+**Phase 1 only, and finished.** It was `rclone sync ./mirror r2:bioc-site` on the same
+cadence the site rebuilds (hourly), which is fine at ~500 objects and does not survive
+contact with 3.7M — see §Incremental sync below. Never run it now: it would delete every key
+the mirror lacks, such as `packages/stats/`, `api/` and `archive.bioconductor.org/`. The
+`CRAWL=1` mode of `sync.sh` that ran it is gone
+([#146](https://github.com/seandavi/bioc-infrastructure/issues/146)). What phase 1 taught:
 
 - rclone compares size + modtime, falling back to MD5; R2 ETags are MD5 for single-part
   uploads, so unchanged objects are skipped. Do not use `--size-only` — HTML edits often
@@ -423,8 +426,8 @@ That is the phase-1 path and it is fine at ~500 objects. It does not survive con
 - rclone sets `Content-Type` from the file extension, so the 362 extensionless keys
   (flattened redirects — package landing pages, mostly) upload as
   `application/octet-stream` and download instead of rendering. Confirmed live on
-  `/packages/plyranges`. `sync.sh` uploads those with an explicit `text/html` **before**
-  the main sync, so rclone then treats them as current and never overwrites the type.
+  `/packages/plyranges`. Crawl mode uploaded those with an explicit `text/html` **before**
+  the main sync, so rclone then treated them as current and never overwrote the type.
   Note the Worker's `contentType()` fallback does not save you here — it only fires when
   the type is *missing*, not when it is wrong.
 - **Cache purge permission is required, not optional.** Now granted and verified: a
