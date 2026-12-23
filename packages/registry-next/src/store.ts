@@ -880,6 +880,11 @@ export async function statusSnapshot(sql: Db) {
       from waiting_files x left join cas_objects c using (sha256)
       where (x.bioc_version, x.package, x.src_sha256) = (b.bioc_version, b.package, b.src_sha256)) f
     where b.waiting and v.universe is not null group by 1 order by min(string_to_array(bioc_version, '.')::int[])`;
+  // The cleanup's dry run (cleanup.ts): the newest whole report of each kind, without its examples.
+  const reports = await sql`select distinct on (kind) kind, started_at, finished_at, report from retention_reports
+    where finished_at is not null order by kind, id desc`;
+  const due = reports.find((r) => r.kind === "due"), compared = reports.find((r) => r.kind === "store");
+  const counts = ({ objects, bytes }: { objects: number; bytes: number }) => ({ objects, bytes });
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
   const gone = queue.filter((q) => q.status === "gone");
@@ -900,5 +905,10 @@ export async function statusSnapshot(sql: Db) {
     unresolved_failures: [...unresolved_failures],
     pushed_builds: { assigned: ASSIGNMENTS.length, builds: [...pushed] },
     waiting_copies: [...waiting_copies],
+    retention: {
+      due: due ? { at: due.finished_at, due: due.report.due } : null,
+      store: compared ? { started_at: compared.started_at, finished_at: compared.finished_at, note: compared.report.note, listed: compared.report.listed,
+        orphans: counts(compared.report.orphans), missing: counts(compared.report.missing) } : null,
+    },
   };
 }

@@ -11,6 +11,7 @@ import { connect } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
+import { PAGES_PER_TICK, checkStore, reportDue } from "./cleanup.ts";
 import { COPY_UNTIL_MS, FILES_PER_TICK, FILE_SUBREQUESTS, copyWaiting } from "./waiting.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
 import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions } from "./materialize.ts";
@@ -95,6 +96,15 @@ admin.post("/capture-sizes", async (c) => {
   const kind = SIZE_KINDS.get(c.req.query("prefix")), pages = count(c.req.query("pages"), 20);
   if (!kind || pages < 1 || pages > 100) return c.json({ error: "prefix must be logs, checks or builds, and pages 1..100" }, 400);
   return c.json(await recordSizes(c.env.BUCKET, c.get("sql"), kind, { after: c.req.query("after") || undefined, pages }));
+});
+
+// What a cleanup would delete, reported and kept for /status; and cas/ compared with cas_objects, a few pages a
+// call, until `status` is finished (cleanup.ts). Neither deletes anything.
+admin.post("/retention-report", async (c) => c.json({ due: await reportDue(c.get("sql")) }));
+admin.post("/store-check", async (c) => {
+  const pages = count(c.req.query("pages"), 20);
+  if (pages < 1 || pages > 100) return c.json({ error: "pages must be 1..100" }, 400);
+  return c.json(await checkStore(c.env.BUCKET, c.get("sql"), { pages }));
 });
 
 // The operator's backfill of job_runs from the current registry's history (scripts/backfill-jobs.py).
@@ -323,7 +333,7 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
     await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
     await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
-    const left = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    const left = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - PAGES_PER_TICK - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
     const files = Math.min(FILES_PER_TICK, Math.floor(left / FILE_SUBREQUESTS)), budget = left - files * FILE_SUBREQUESTS;
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
     await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {
@@ -331,7 +341,7 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       const counts = { done: r.done, gone: r.gone, present: r.present };
       return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
     });
-    // After every step but the copying: it reads what builders sent, and a file that takes the invocation
+    // After every step that others wait for: it reads what builders sent, and a file that takes the invocation
     // down takes no other step with it. One that waits is fine; one that failed is not.
     const pointers = { pointers: POINTERS_PER_CALL };
     await step(sql, "builds", () => publishBuilds(base, sql, { write: (t) => write(base, sql, t, pointers) }), (r) => {
@@ -339,6 +349,11 @@ export async function cron(base: Env, limit = 25): Promise<void> {
         superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
       return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
     });
+    // Reports only, one a day and one a month.
+    await step(sql, "retention", () => reportDue(sql, { daily: true }), (r) =>
+      ok(r ? { reported: 1, due: r.reduce((n, x) => n + x.objects, 0) } : { reported: 0 }));
+    await step(sql, "store-check", () => checkStore(base.BUCKET, sql, { pages: PAGES_PER_TICK, monthly: true }), (r) =>
+      ok(r.status === "not_due" ? { listed: 0 } : { listed: r.listed, orphans: r.orphans.objects, missing: r.missing.objects }));
     // Last, once all that is to be published is. A file r-universe no longer has is no failure of this step.
     await step(sql, "copy", () => copyWaiting(base, sql, { files, until: started + COPY_UNTIL_MS }), (r) => {
       const counts = { copied: r.copied, gone: r.gone, failed: r.failed.length };

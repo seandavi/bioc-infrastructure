@@ -61,7 +61,7 @@ const d1 = createHash("sha256").update(pages[RU]).digest("hex");
 
 test("the admin routes need the maintenance key", async () => {
   for (const [path, method] of [["/admin/status", "GET"], ["/admin/refresh", "POST"], ["/admin/poll?universe=bioc", "POST"],
-    ["/admin/capture", "POST"], ["/admin/import-jobs", "POST"],
+    ["/admin/capture", "POST"], ["/admin/retention-report", "POST"], ["/admin/store-check", "POST"], ["/admin/import-jobs", "POST"],
     ["/admin/observe?universe=bioc", "POST"]])
     assert.equal((await call(path, method, "wrong")).status, 403, path);
 });
@@ -214,7 +214,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
     ["assignments", "builds", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
-      "poll/bioc-release", "refresh", "versions"]);
+      "poll/bioc-release", "refresh", "retention", "store-check", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
   assert.deepEqual([by["poll/bioc-release"].ok, by["poll/bioc-release"].code, by["poll/bioc-release"].counts], [true, null, { archived: 1 }]);
@@ -223,6 +223,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
     [true, { considered: 0, published: 0, waiting: 0, superseded: 0, rejected: 0, failed: 0 }]);
   assert.deepEqual([by.capture.ok, by.capture.code, by.capture.counts], [false, "no_token", {}]);
   assert.deepEqual([by.copy.ok, by.copy.counts], [true, { copied: 0, gone: 0, failed: 0 }]);
+  assert.deepEqual([by.retention.counts, by["store-check"].counts], [{ reported: 1, due: 0 }, { listed: 1, orphans: 0, missing: 0 }]);
   assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
   for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
@@ -318,6 +319,19 @@ test("cron: copies the files of a build that waits for a dependency, once what c
   assert.deepEqual(s.waiting_copies, [{ bioc_version: "3.24", builds: 1, builds_copied: 1, files: 1, files_copied: 1, files_failing: 0,
     bytes_copied: bytes.length }]);
   assert.equal((await db.sql`select 1 from publications where package = 'waits'`).length, 0);
+});
+
+test("POST /admin/retention-report and /admin/store-check: kept for /status, which the cron does not repeat the same day", async () => {
+  for (const q of ["pages=0", "pages=101", "pages=x"]) assert.equal((await call(`/admin/store-check?${q}`)).status, 400, q);
+  await db.sql`truncate retention_reports`;
+  assert.deepEqual(await body(await call("/admin/retention-report")), { due: [] });
+  const r = await body(await call("/admin/store-check"));
+  assert.deepEqual([r.status, r.missing.objects], ["finished", 0]);
+  await quietCron();
+  const s = await status();
+  assert.deepEqual([stepOf(s, "retention").counts, stepOf(s, "store-check").counts], [{ reported: 0 }, { listed: 0 }]);
+  assert.deepEqual([s.retention.due.due, s.retention.store.listed], [[], r.listed]);
+  assert.equal((await db.sql`select 1 from retention_reports`).length, 2);
 });
 
 test("cron: takes ASSIGNMENTS over first, and plans the newest observations again when it changed", async () => {

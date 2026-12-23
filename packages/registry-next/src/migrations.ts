@@ -585,6 +585,24 @@ create index waiting_files_sha256 on waiting_files (sha256);
 alter table observations add column waiting_at timestamptz;
 `,
   },
+  {
+    id: "0025_retention_reports",
+    sql: `
+-- What the cleanup's dry run found (cleanup.ts, #388), a row per run. 'due': what retention.ts says is due, by
+-- class and builder. 'store': cas/ listed and compared with cas_objects over several calls, 'after' being the
+-- last name compared, and 'report' all it found so far. finished_at is null while a run is under way, one at a
+-- time of each kind, and stays null when a 'due' run failed.
+create table retention_reports (
+  id          bigint generated always as identity primary key,
+  kind        text not null check (kind in ('due', 'store')),
+  started_at  timestamptz not null default now(),
+  finished_at timestamptz,
+  after       text,
+  report      jsonb not null
+);
+create unique index retention_reports_open on retention_reports (kind) where finished_at is null;
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so
