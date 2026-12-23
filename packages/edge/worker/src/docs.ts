@@ -59,8 +59,9 @@ export async function docsKeys(bucket: R2Bucket, t: DocsTarget): Promise<string[
 
 /**
  * Scripts not to pass on in a vignette's HTML. r-universe adds article.js to
- * the vignettes it builds, which starts its analytics (#355). polyfill.io
- * was sold and served malware in 2024; browsers no longer need it.
+ * the vignettes it builds, which starts its analytics (#355). polyfill.io,
+ * which older Quarto output loads, was sold and served malware in 2024;
+ * browsers no longer need it.
  */
 export function unwantedScript(src: string): boolean {
   let host: string;
