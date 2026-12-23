@@ -3,25 +3,25 @@ import Base from "../../../layouts/Base.astro";
 import { targets } from "../../../data.ts";
 import Info from "../../../components/Info.astro";
 import Key from "../../../components/Key.astro";
-import { HELP, RULE_HELP, REPO_TITLE, ago, cls, legacyReport, note, parseConfig, sev, slug, standing, upstream } from "../../../lib.ts";
+import { HELP, RULE_HELP, REPO_TITLE, ago, cls, legacyReport, note, onSite, parseConfig, sev, slug, standing, upstream } from "../../../lib.ts";
 import type { Job, Pkg } from "../../../lib.ts";
 
 // Package names are unique across a version's repositories, so the path needs no repository.
 export async function getStaticPaths() {
   const paths = new Map<string, object>();
-  for (const t of await targets())
+  const all = await targets();
+  for (const t of all)
     for (const p of Object.values(t.checks?.packages ?? {})) {
       const key = `${t.branch}/${p.package}`;
       if (!paths.has(key)) paths.set(key, {
         params: { branch: t.branch, pkg: p.package },
         props: { p, branch: t.branch, version: t.version, repo: t.repo, gating_r: t.checks!.gating_r,
-          live: t.live && (t.live.get(p.package) ?? "") },
+          site: onSite(all.filter((x) => x.version === t.version), p.package, t.repo) },
       });
     }
   return [...paths.values()];
 }
-// live: bioconductor.org's version, "" when it lists none, null when its index is not there.
-const { p, branch, version, repo, gating_r, live } = Astro.props as { p: Pkg; branch: string; version: string; repo: string; gating_r: string | null; live: string | null };
+const { p, branch, version, repo, gating_r, site } = Astro.props as { p: Pkg; branch: string; version: string; repo: string; gating_r: string | null; site: ReturnType<typeof onSite> };
 
 const s = standing(p), up = upstream(p);
 const platform = p.jobs.map((j) => ({ j, c: parseConfig(j.config) }));
@@ -44,8 +44,8 @@ const headline = {
   behind: `${up} is waiting for the gate: the new registry has ${p.published?.version}`,
   never: p.gate?.propagate === false ? `${p.gate.version} is blocked: the new registry has not published this package` : "The new registry has not published this package",
 }[s];
-const usersGet = live === null ? `What bioconductor.org lists for Bioconductor ${version} is not known.`
-  : live ? `Users get ${live} from bioconductor.org today.` : `bioconductor.org does not list this package in Bioconductor ${version}.`;
+const usersGet = site === undefined ? `What bioconductor.org lists for Bioconductor ${version} is not known.`
+  : site ? `Users get ${site.version} from bioconductor.org today.` : `bioconductor.org does not list this package in Bioconductor ${version}.`;
 // The gate keeps the BiocCheck verdict it saw; the job may have run again since.
 const biocNow = p.jobs.find((j) => parseConfig(j.config).kind === "bioccheck" && j.version === p.gate?.version)?.check;
 const runiverse = `https://${branch === "devel" ? "bioc" : "bioc-release"}.r-universe.dev/${p.package}`;
@@ -54,7 +54,7 @@ const base = import.meta.env.BASE_URL;
 <Base title={`${p.package} · ${branch}`} branch={branch}>
   <div class="crumb"><a href={base}>checks</a> / <a href={`${base}${branch}/${slug(repo)}/`}>{branch} {REPO_TITLE[repo]}</a> / package</div>
   <h1>{p.package}</h1>
-  <p class="muted">Bioconductor {version} · gating R {gating_r}<Info text={HELP.gatingR} /> · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${p.package}`}>registry record</a> · <a href={legacyReport(version, repo, live ? p.package : undefined)}>legacy build report</a></p>
+  <p class="muted">Bioconductor {version} · gating R {gating_r}<Info text={HELP.gatingR} /> · <a href={runiverse}>r-universe</a> · <a href={`https://bioc-registry-next.seandavi.workers.dev/api/v1/packages/${version}/${p.package}`}>registry record</a> · <a href={legacyReport(version, site?.repo ?? repo, site ? p.package : undefined)}>legacy build report</a></p>
 
   <section class={`status ${s}`}>
     <h2>{headline}</h2>
@@ -66,7 +66,7 @@ const base = import.meta.env.BASE_URL;
   </section>
 
   <section class="versions">
-    <div class="card"><span class="muted">Users get<Info text={HELP.usersGet} /></span><b class="mono">{live || "—"}</b><small>{live === null ? "not known" : live ? "on bioconductor.org" : "not on bioconductor.org"}</small></div>
+    <div class="card"><span class="muted">Users get<Info text={HELP.usersGet} /></span><b class="mono">{site?.version ?? "—"}</b><small>{site === undefined ? "not known" : site ? "on bioconductor.org" : "not on bioconductor.org"}</small></div>
     <div class="card"><span class="muted">New registry<Info text={HELP.registry} /></span><b class="mono">{p.published?.version ?? "—"}</b><small>{p.published ? `published ${p.published.published_at.slice(0, 10)}` : "not published"}</small></div>
     <div class="card"><span class="muted">Upstream (r-universe)<Info text={HELP.upstream} /></span><b class="mono">{up ?? "—"}</b><small class="mono">{p.jobs.find((j) => j.commit)?.commit?.slice(0, 7) ?? ""}</small></div>
     <div class="card"><span class="muted">Gate<Info text="The propagation gate's latest decision on this package in this Bioconductor version: whether the new registry may publish the upstream version." right /></span><b>{p.gate ? (p.gate.propagate ? "pass" : "fail") : "—"}</b><small>{p.gate ? `${p.gate.version}, ${p.gate.decided_at.slice(0, 10)}${p.gate.archs.length ? `, ${p.gate.archs.join(", ")}` : ""}` : "no decision recorded"}</small></div>

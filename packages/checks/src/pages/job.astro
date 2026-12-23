@@ -53,15 +53,15 @@ const base = import.meta.env.BASE_URL;
     const [job, versions] = await Promise.all([json(`/api/v1/jobs/${id}`), json("/packages/versions.json").catch(() => null)]);
     if (!job) { $("sub").textContent = `Job ${id} is not in the registry.`; return; }
 
-    document.title = `${job.package} · ${job.config} · Bioconductor checks`;
+    document.title = `${job.package} · ${job.config ?? "setup"} · Bioconductor checks`;
     const pkgUrl = `${import.meta.env.BASE_URL}${job.branch}/package/${job.package}/`;
     $("crumb").replaceChildren(el("a", { href: pkgUrl }, `${job.branch} / ${job.package} / ${job.version}`));
-    $("title").replaceChildren(`${job.package} — ${job.config} `, el("span", { class: `badge ${cls(job.check)}` }, job.check ?? "no verdict"));
+    $("title").replaceChildren(`${job.package} — ${job.config ?? "setup"} `, el("span", { class: `badge ${cls(job.check)}` }, job.check ?? "no verdict"));
     const gatingR: string | null = versions?.versions?.[job.bioc_version]?.r_minor ?? null;
     const utc = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
     $("sub").replaceChildren(
       `R ${job.r ?? "?"}${onGatingR(job, gatingR) ? "" : ` (Bioconductor ${job.bioc_version} is checked on R ${gatingR})`} · ${job.time_s ?? "?"} s · commit `, el("span", { class: "mono" }, (job.commit ?? "").slice(0, 7)),
-      job.built_at ? ` · r-universe build of ${utc(job.built_at)}` : "",
+      job.built_at ? job.build_id ? ` · built by ${job.builder}, finished ${utc(job.built_at)}` : ` · r-universe build of ${utc(job.built_at)}` : "",
       job.last_obs_ts ? ` · last seen by the registry ${utc(job.last_obs_ts)}` : "",
       job.failure ? " · a newer commit's failed build" : "",
       ` · GitHub Actions job ${job.job}`);

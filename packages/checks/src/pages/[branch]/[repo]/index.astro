@@ -4,12 +4,13 @@ import { targets } from "../../../data.ts";
 import type { Target } from "../../../data.ts";
 import Info from "../../../components/Info.astro";
 import Key from "../../../components/Key.astro";
-import { HELP, REPO_TITLE, cls, legacyReport, mark, note, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
+import { HELP, REPO_TITLE, cls, legacyReport, mark, note, onSite, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
 
 export async function getStaticPaths() {
-  return (await targets()).map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t } }));
+  const all = await targets();
+  return all.map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t, indexes: all.filter((x) => x.version === t.version) } }));
 }
-const { t } = Astro.props as { t: Target };
+const { t, indexes } = Astro.props as { t: Target; indexes: Target[] };
 const pkgs = Object.values(t.checks?.packages ?? {}).sort((a, b) => a.package.localeCompare(b.package));
 const configs = sortConfigs(pkgs.flatMap((p) => p.jobs.map((j) => j.config)));
 
@@ -83,11 +84,11 @@ const base = import.meta.env.BASE_URL;
     <tbody>
       {all.map(({ p, s, t: tg }) => {
         const byConfig = new Map(p.jobs.map((j) => [j.config, j]));
-        const up = upstream(p);
+        const up = upstream(p), site = onSite(indexes, p.package, t.repo);
         return (
           <tr data-t={tg.join(" ")} data-n={p.package.toLowerCase()}>
             <th class="name"><a href={`${base}${t.branch}/package/${p.package}/`}>{p.package}</a><small>{note(p)}</small></th>
-            <td class="ver">{t.live ? t.live.get(p.package) ?? "—" : "unknown"}</td>
+            <td class="ver">{site === undefined ? "unknown" : site?.version ?? "—"}</td>
             <td class={`ver ${s}`}>{p.published?.version ?? "—"}{up && up !== p.published?.version ? ` → ${up}` : ""}</td>
             {configs.map((c) => { const j = byConfig.get(c); return j
               ? <td><a class={j.gating ? `${cls(j.check)} gate` : cls(j.check)} href={`${base}job/?id=${j.job}`}>{mark(j.check)}</a></td>

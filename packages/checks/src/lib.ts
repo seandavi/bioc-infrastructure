@@ -59,6 +59,15 @@ export function sourceVersions(text: string): Map<string, string> {
   return out;
 }
 
+// Where bioconductor.org lists a package among one version's repositories: null when it lists it
+// nowhere, undefined when that is not known because an index is missing. The registry can file a
+// package under another repository than bioconductor.org does, so its own is only looked at first.
+export function onSite(indexes: { repo: string; live: Map<string, string> | null }[], pkg: string, repo: string) {
+  const at = [...indexes].sort((a, b) => Number(b.repo === repo) - Number(a.repo === repo)).find((t) => t.live?.has(pkg));
+  if (at) return { repo: at.repo, version: at.live!.get(pkg)! };
+  return indexes.some((t) => !t.live) ? undefined : null;
+}
+
 // The legacy report of a repository's newest build, or of one package in it.
 export const legacyReport = (version: string, repo: string, pkg?: string) =>
   `${SITE}/checkResults/${version}/${slug(repo)}-LATEST/${pkg ? `${pkg}/` : ""}`;
@@ -67,7 +76,9 @@ export type Config =
   | { kind: "platform"; os: "linux" | "macos" | "windows"; line: "oldrel" | "release" | "devel"; arch: "x86_64" | "arm64" }
   | { kind: "source" | "bioccheck" | "wasm" | "other" };
 
-export function parseConfig(config: string): Config {
+// A pushed build's setup job has no config.
+export function parseConfig(config: string | null): Config {
+  if (!config) return { kind: "other" };
   const m = /^(linux|macos|windows)-(oldrel|release|devel)-(x86_64|arm64)$/.exec(config);
   if (m) return { kind: "platform", os: m[1] as never, line: m[2] as never, arch: m[3] as never };
   if (config === "source") return { kind: "source" };
@@ -97,7 +108,7 @@ export function shortConfig(config: string): string {
 // The pages show a version's own R line only: a platform job counts when its R minor version is
 // the gating R (3.25: 4.7). Source, BiocCheck and wasm stay whatever R they ran on, since
 // r-universe runs them on one R line for every branch.
-export const onGatingR = (j: Pick<Job, "config" | "r">, gatingR: string | null) =>
+export const onGatingR = (j: { config: string | null; r: string | null }, gatingR: string | null) =>
   parseConfig(j.config).kind !== "platform" || !gatingR || j.r?.split(".").slice(0, 2).join(".") === gatingR;
 
 // A job page's other configs: those that count for this Bioconductor version, and platform jobs
