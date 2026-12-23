@@ -907,7 +907,7 @@ export async function statusSnapshot(sql: Db) {
     waiting_copies: [...waiting_copies],
     retention: {
       due: due ? { at: due.finished_at, due: due.report.due } : null,
-      store: compared ? { started_at: compared.started_at, finished_at: compared.finished_at, listed: compared.report.listed,
+      store: compared ? { started_at: compared.started_at, finished_at: compared.finished_at, note: compared.report.note, listed: compared.report.listed,
         orphans: counts(compared.report.orphans), missing: counts(compared.report.missing) } : null,
     },
   };

@@ -110,7 +110,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
 | `POST /admin/capture-sizes?prefix=logs&pages=20&after=` | One-time: the sizes of captures stored before they were recorded, from listing `logs/`, `checks/` or `builds/`, `pages` (1..100) of 1,000 objects a call. Returns `{listed, updated, unmatched, next}` (`unmatched`: objects no row is about); pass `next` back as `after` until it is null. See [Retention](#retention). |
 | `POST /admin/retention-report` | [The dry run](#the-dry-run)'s report of what a cleanup would delete now: `{due: [{class, builder, objects, bytes, unsized}]}`. Kept for `/status`. Deletes nothing. |
-| `POST /admin/store-check?pages=20` | Compares `cas/` with `cas_objects`, `pages` (1..100) of 1,000 objects a call, going on where the last call stopped. Returns `{status: "partial"\|"finished", listed, orphans, missing}`, the last two `{objects, bytes, examples}` with the first 100 names; a call after `finished` begins anew. Deletes nothing. |
+| `POST /admin/store-check?pages=20` | Compares `cas/` with `cas_objects`, `pages` (1..100) of 1,000 objects a call, going on where the last call stopped. Returns `{status: "partial"\|"finished", note, listed, orphans, missing}`, the last two `{objects, bytes, examples}` with the first 100 names, all of them candidates to verify again and never a list to delete; a call after `finished` begins anew. Deletes nothing. |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
@@ -151,7 +151,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
                       "files_failing": 1, "bytes_copied": 4100000000}],
   "retention": {
     "due": {"at": "…", "due": [{"class": "files", "builder": "r-universe", "objects": 120, "bytes": 410000000, "unsized": 0}]},
-    "store": {"started_at": "…", "finished_at": "…", "listed": 61944, "orphans": {"objects": 2, "bytes": 81000},
+    "store": {"started_at": "…", "finished_at": "…", "note": "Candidates, …", "listed": 61944, "orphans": {"objects": 2, "bytes": 81000},
               "missing": {"objects": 0, "bytes": 0}}
   }
 }
@@ -177,7 +177,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
-  skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped, `builds` when any build or
+  skipped, `retention` when the last report failed (the step stays so until the next is made, a day later), `dispatch/*` when GitHub refused the dispatch or it was skipped, `builds` when any build or
   repository failed (one that waits is fine), `copy` when a file could not be copied (one r-universe no longer has is
   counted `gone`, and is fine). The code is the first failure's. `counts` per step (empty when the step threw):
   `assignments` `{assigned, changed}` (`changed` 1 when the list was not what the last tick had), `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
@@ -220,7 +220,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 - `retention`: the newest reports of [the dry run](#the-dry-run), null before the first. `due` is what the policy would delete,
   by class (`files`, `logs`) and builder, those with nothing left out; `unsized` objects have no recorded size and are not in `bytes`.
   `store` is the last whole comparison of `cas/` with the database: `orphans` are objects without a row, `missing` rows
-  without their object, which is a file lost.
+  without their object, which is a file lost. Both are candidates to verify again, as its `note` says.
 
 ### Repository files
 
@@ -805,14 +805,20 @@ What the queries need, besides what was there:
 [`/status`](#get-status). It writes nothing else, in the database or the bucket.
 
 - **What is due**, by class and builder, in objects and bytes: once a day by the cron, or by `POST /admin/retention-report`.
+  The policy's own queries are summed in PostgreSQL (`countDue()`). A report that fails is not repeated on the next tick but a day
+  later, and the step is not ok until then. Measured on PostgreSQL 18 with 4 MB `work_mem` and one process: 1.8 s for the logs of
+  430,000 jobs, none due; 7 s with 1,000,000 due logs besides; 6 s for the 300,000 files of 100,000 builds. Hyperdrive ends a query at 60 s.
 - **Whether `cas/` and `cas_objects` agree.** The cron begins a comparison 30 days after the last one began and does 10 pages a
   tick, so about 62,000 objects take seven ticks; `POST /admin/store-check` does it by hand. It goes by name, page by page, and notes the
   last name compared, so it can stop anywhere. It reports objects without a row and rows without an object. Whatever is
-  younger than a day is ignored, because a file is uploaded before its row is written. The first 100 names of each kind
+  younger than a day is ignored, because a file is uploaded before its row is written. When the last page is compared, the
+  orphans of every page are looked up again: one that has a row by now, or that a build still waiting wants, is dropped.
+  **What is left are candidates**, as the report's `note` says: an old object can be adopted at any moment, by a push or by a
+  waiting build's copy, so each must be verified again before anything is done about it. The first 100 names of each kind
   are in the route's answer and in the table:
 
   ```sql
-  select finished_at, report->'missing' as missing, report->'orphans' as orphans
+  select finished_at, report->>'note' as note, report->'missing' as missing, report->'orphans' as orphans
   from retention_reports where kind = 'store' order by id desc limit 1;
   ```
 

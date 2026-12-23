@@ -665,8 +665,10 @@ const Status = z.object({
       unsized: z.number().openapi({ description: "objects whose size is not recorded, which bytes leaves out" }),
     })) }).nullable().openapi({ description: "what the retention policy would delete, by class and builder. A report: nothing is deleted" }),
     store: z.object({
-      started_at: TS, finished_at: TS, listed: z.number(),
-      orphans: z.object({ objects: z.number(), bytes: z.number() }).openapi({ description: "stored objects that the database does not know" }),
+      started_at: TS, finished_at: TS,
+      note: z.string().openapi({ description: "what these numbers are: candidates to verify again, never a list to delete" }),
+      listed: z.number(),
+      orphans: z.object({ objects: z.number(), bytes: z.number() }).openapi({ description: "stored objects that the database did not know when the comparison ended: candidates, not a list to delete" }),
       missing: z.object({ objects: z.number(), bytes: z.number() }).openapi({ description: "objects that the database has and the bucket does not" }),
     }).nullable().openapi({ description: "the last whole comparison of the stored package files with the database" }),
   }).openapi({ description: "the newest report of each kind; null before the first" }),

@@ -1,5 +1,6 @@
 // How long what the registry stores is kept (#385): the one definition of the policy, as a query per class
-// of object that returns what is due. It deletes nothing; cleanup.ts reports what it returns (#388).
+// of object that returns what is due, each object (dueFiles(), dueLogs()) or their number (countDue()). It
+// deletes nothing; cleanup.ts reports the number (#388).
 //
 // What a thing is, and whether it was published, decides; which builder made it never does. Only bytes
 // expire. There is no query, because they are kept forever, for: records; source packages that were ever
@@ -41,8 +42,7 @@ const oneBuilder = (sql: Db, id: ReturnType<Db>) => sql`coalesce(${sql.json(REPO
 // failed without files replace one. binary_checks also refers to files, but holds none: a check is a record
 // about a file. An object that no row refers to is not returned: the policy does not say when its time would
 // start.
-export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
-  const rows = await sql`with builds as (
+const filesDue = (sql: Db, at: Date) => sql`with builds as (
       select b.gh_repo, b.run_id, b.run_attempt, b.builder, b.package, b.bioc_version, b.src_sha256, b.outcome, b.decision,
         coalesce(b.stored_at, b.received_at, b.first_seen_at) as arrived,
         case when b.status = 'incomplete' then b.record end as unfinished,
@@ -88,17 +88,16 @@ export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
       from refs group by sha256 having bool_and(since is not null))
     select 'cas/' || f.sha256 as key, c.size_bytes::float8 as bytes, f.builder, f.reason, f.since
     from free f join cas_objects c using (sha256)
-    where f.since <= ${at}::timestamptz - make_interval(days => ${FILE_DAYS})
-    order by f.since, f.sha256`;
-  return rows as unknown as Due[];
+    where f.since <= ${at}::timestamptz - make_interval(days => ${FILE_DAYS})`;
+export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
+  return await sql`${filesDue(sql, at)} order by since, key` as unknown as Due[];
 }
 
 // Job logs: LOG_MONTHS after the job finished, but for each builder, package, Bioconductor version and
 // config the newest log there is stays, whatever its age. A job of no known version (an r-universe build that
 // failed) counts with those of its universe. A job pushed again by a later attempt has a log under each id, with
 // one finishing time: the highest id is the newest, and the other goes as an older log does.
-export async function dueLogs(sql: Db, at = new Date()): Promise<Due[]> {
-  const rows = await sql`with logs as (
+const logsDue = (sql: Db, at: Date) => sql`with logs as (
       select q.builder, q.universe, q.job, q.bytes, coalesce(r.built_at, r.first_obs_ts) as finished,
         row_number() over (partition by ${oneBuilder(sql, sql`r.builder`)}, r.package,
             coalesce(r.bioc_version, ${oneBuilder(sql, sql`r.universe`)}), r.config
@@ -106,8 +105,19 @@ export async function dueLogs(sql: Db, at = new Date()): Promise<Due[]> {
       from capture_queue q join job_runs r using (builder, universe, job)
       where q.kind = 'log' and q.status = 'done' and q.expired_at is null)
     select universe, job::text as job, bytes::float8 as bytes, builder, finished as since from logs
-    where nth > 1 and finished <= ${at}::timestamptz - make_interval(months => ${LOG_MONTHS})
-    order by finished, job`;
+    where nth > 1 and finished <= ${at}::timestamptz - make_interval(months => ${LOG_MONTHS})`;
+export async function dueLogs(sql: Db, at = new Date()): Promise<Due[]> {
+  const rows = await sql`${logsDue(sql, at)} order by since, job`;
   return rows.map((r) => ({ key: captureKey("log", r.universe, r.job), bytes: r.bytes, builder: r.builder,
     reason: `the job finished over ${LOG_MONTHS} months ago, and a newer log of its config is kept`, since: r.since }));
+}
+
+// How much of a class is due, by builder, added up in the database: the objects themselves can be a million.
+// `unsized`: objects of no recorded size yet, which `bytes` therefore leaves out (POST /admin/capture-sizes).
+export type DueCount = { class: "files" | "logs"; builder: string; objects: number; bytes: number; unsized: number };
+export async function countDue(sql: Db, name: DueCount["class"], at = new Date()): Promise<DueCount[]> {
+  const rows = await sql`select ${name}::text as class, builder, count(*)::int as objects, coalesce(sum(bytes), 0)::float8 as bytes,
+      count(*) filter (where bytes is null)::int as unsized
+    from (${name === "files" ? filesDue(sql, at) : logsDue(sql, at)}) d group by builder order by builder collate "C"`;
+  return [...rows] as unknown as DueCount[];
 }

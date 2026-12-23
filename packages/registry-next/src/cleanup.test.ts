@@ -2,6 +2,8 @@ import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { checkStore, reportDue } from "./cleanup.ts";
+import { storeObject } from "./ingest.ts";
+import { dueFiles, dueLogs } from "./retention.ts";
 import { publish, putCasObject, putPackageVersion, setBiocVersions, statusSnapshot } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -76,6 +78,48 @@ test("the dry run reports what is due by class and builder, keeps the report, an
   assert.equal((await sql`select 1 from retention_reports`).length, 3);
 });
 
+test("the counts are the policy queries' own, summed in the database: no row per due object comes back", async () => {
+  await build(1, 400, "p", ["src 1", "bin 1", "bin 2"]);
+  await build(2, 100, "p", ["src 2"]);
+  for (let i = 1; i <= 40; i++) await log(i % 2 ? "r-universe" : "bioc-package-builder", i, 700 + i, i % 3 ? i : null);
+  const rows: number[] = [];
+  const counting = new Proxy(sql, { apply(target, _, args) {
+    const q: any = Reflect.apply(target as never, undefined, args), then = q?.then;
+    if (then && Array.isArray(args[0]?.raw))
+      q.then = (f: (r: unknown[]) => unknown, no: unknown) => then.call(q, (r: unknown[]) => { rows.push(r.length); return f(r); }, no);
+    return q;
+  } });
+  const report = (await reportDue(counting))!;
+  assert.ok(rows.length > 0 && Math.max(...rows) <= 2, `rows per query: ${rows}`);
+  const sums = new Map<string, number[]>();
+  for (const [name, due] of [["files", await dueFiles(sql)], ["logs", await dueLogs(sql)]] as const)
+    for (const d of due) {
+      const n = sums.get(`${name} ${d.builder}`) ?? [0, 0, 0];
+      sums.set(`${name} ${d.builder}`, [n[0] + 1, n[1] + (d.bytes ?? 0), n[2] + Number(d.bytes === null)]);
+    }
+  assert.equal(sums.size, 3);
+  assert.deepEqual(new Map(report.map((r) => [`${r.class} ${r.builder}`, [r.objects, r.bytes, r.unsized]])), sums);
+});
+
+test("a report that fails is not made again until a day later, and says so meanwhile", async () => {
+  await sql`alter table capture_queue rename to capture_queue_away`;
+  try {
+    await assert.rejects(reportDue(sql, { daily: true }), /capture_queue/);
+  } finally {
+    await sql`alter table capture_queue_away rename to capture_queue`;
+  }
+  await assert.rejects(reportDue(sql, { daily: true }), /has not finished/);
+  assert.equal((await retention()).due, null);
+  await sql`update retention_reports set started_at = now() - interval '25 hours'`;
+  assert.deepEqual(await reportDue(sql, { daily: true }), []);
+  assert.equal(await reportDue(sql, { daily: true }), null);
+  assert.deepEqual((await sql`select kind from retention_reports`).length, 1);
+  // By hand at once, whatever became of the last one.
+  await sql`update retention_reports set finished_at = null`;
+  assert.deepEqual(await reportDue(sql), []);
+  assert.equal(await reportDue(sql, { daily: true }), null);
+});
+
 // `n` objects in the bucket with their rows, all two days old.
 async function stored(n: number) {
   const store = testBucket(), names = Array.from({ length: n }, (_, i) => sha(`object ${i}`)).sort();
@@ -105,7 +149,7 @@ test("the store check finds objects without a row and rows without an object, ov
   assert.equal((await retention()).store, null, "not while it is under way");
   const second = await checkStore(bucket, sql, { pages: 1, monthly: true });
   assert.deepEqual([second.status, second.listed, second.orphans.objects, second.missing.objects], ["partial", 2000, 2, 2]);
-  const { status, ...last } = await checkStore(bucket, sql, { pages: 5, monthly: true });
+  const { status, note, ...last } = await checkStore(bucket, sql, { pages: 5, monthly: true });
   assert.equal(status, "finished");
   assert.deepEqual(last, { listed: 2499,
     orphans: { objects: 4, bytes: 14, examples: [...orphans, "zz-not-a-sha"].map((s) => `cas/${s}`) },
@@ -121,6 +165,32 @@ test("the store check finds objects without a row and rows without an object, ov
   await sql`delete from retention_reports where finished_at is null`;
   await sql`update retention_reports set started_at = now() - interval '31 days'`;
   assert.equal((await checkStore(bucket, sql, { pages: 1, monthly: true })).status, "partial");
+});
+
+test("the store check: an orphan that was adopted, or is wanted by a waiting build, before the check ends is none", async () => {
+  const { bucket, names, age } = await stored(2500);
+  const [waited, given_up, orphan] = [names[3], names[4], names[5]];
+  await sql`delete from cas_objects where sha256 in ${sql([waited, given_up, orphan])}`;
+  // One that is on the first page, and that R2 has verified.
+  let i = 0;
+  while (sha(`pushed ${i}`) > names[900]) i++;
+  const adopted = sha(`pushed ${i}`);
+  await bucket.put(`cas/${adopted}`, `pushed ${i}`, { sha256: adopted });
+  age();
+  assert.equal((await checkStore(bucket, sql, { pages: 1 })).orphans.objects, 4);
+  // A builder pushes the first; storeObject() finds the bytes there and only writes the row.
+  assert.equal(await storeObject(bucket, sql, adopted, async () => null, null), true);
+  // Two builds of r-universe's want the others. One still waits, so its copy step will adopt the bytes, maybe the last there are.
+  for (const [s, waiting] of [[waited, true], [given_up, false]] as const) {
+    await sql`insert into waiting_builds (bioc_version, package, src_sha256, version, waiting) values ('3.24', 'w', ${s}, '1.0', ${waiting})`;
+    await sql`insert into waiting_files (bioc_version, package, src_sha256, wanted) values ('3.24', 'w', ${s}, ${s})`;
+  }
+  const done = await checkStore(bucket, sql, { pages: 5 });
+  assert.equal(done.status, "finished");
+  assert.deepEqual(done.orphans, { objects: 2, bytes: 6, examples: [`cas/${given_up}`, `cas/${orphan}`] });
+  const [{ report }] = await sql`select report from retention_reports`;
+  assert.deepEqual(report.orphans, done.orphans);
+  for (const said of [report.note, done.note, (await retention()).store.note]) assert.match(said, /candidates.*again.*not a list to delete/i);
 });
 
 test("the store check: two calls at once count no page twice, and an empty bucket is every row missing", async () => {
