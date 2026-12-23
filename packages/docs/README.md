@@ -28,6 +28,7 @@ GH_TOKEN=$(gh auth token) python3 ci-inventory.py
 | `adr/` | Architecture decision records: why things are the way they are |
 | `adr/0014/` | The scripts and records from merging the platform repos (not rendered) |
 | `_quarto.yml` | Site structure; the sidebar is the table of contents |
+| `build-system/` | A standalone page on our own package builds, written by its `make.py`: edit that, not the HTML |
 | `mirror-sync.sh` | The script mirror operators download from `mirror-how-to.qmd`; `test-mirror-sync.sh` tests it |
 | `ci-inventory.py` | Builds the CI page's workflow table from the GitHub API |
 | `docs-check.sh` | Weekly stale-content check (`docs-check` workflow) |

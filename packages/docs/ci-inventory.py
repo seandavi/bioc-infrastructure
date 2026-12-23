@@ -60,8 +60,12 @@ for name, meta in sorted(repos.items(), key=lambda kv: kv[0].lower()):
     wfs = [w for w in wfs if w["state"] == "active" and w["path"].startswith(".github/")]
     if not wfs:
         continue
+    files = {f["path"] for f in gh(f"repos/{OWNER}/{name}/contents/.github/workflows")}
     out = []
     for w in sorted(wfs, key=lambda w: w["path"]):
+        # GitHub also lists a workflow that only ever ran from a branch: there is no file to describe.
+        if w["path"] not in files:
+            continue
         yml = base64.b64decode(gh(f"repos/{OWNER}/{name}/contents/{w['path']}")["content"]).decode()
         desc = head_comment(yml) or w["name"]
         if len(desc) > 240:
