@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
+import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral, withoutLongLines } from "./capture.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 import { gunzipSync } from "node:zlib";
@@ -60,6 +60,15 @@ const JOB_LOG = [
   "2026-07-31T12:43:54.5Z trying URL 'https://cloud.r-project.org/bin/macosx/big-sur-arm64/contrib/4.6/pillar_1.11.1.tgz'",
   "2026-07-31T12:44:01.9Z * DONE (abind)",
 ].join("\n");
+
+test("withoutLongLines drops the long lines and keeps the rest as it was", () => {
+  const cases: [string, string][] = [["", ""], ["ab\n\ncd", "ab\n\ncd"], ["long\nab\n", "ab\n"], ["ab\nlong\ncd", "ab\ncd"],
+    ["ab\nlong", "ab\n"], ["long\nlong\nabc\nlong\n", "abc\n"], ["long", ""]];
+  for (const [text, want] of cases) assert.equal(withoutLongLines(text, 3), want, JSON.stringify(text));
+  const empty = "\n".repeat(16_000_000), before = process.memoryUsage().heapUsed;
+  assert.equal(withoutLongLines(empty).length, empty.length);
+  assert.ok(process.memoryUsage().heapUsed - before < 32_000_000, "millions of lines are not listed");
+});
 
 test("buildManifest recovers the image and resolved dependency versions", () => {
   const m = buildManifest(JOB_LOG);
