@@ -14,6 +14,10 @@ project:
     - mirror-sync.sh
     # Unlinked architecture diagram (archify 3.0.1); regenerate from diagrams/architecture.json.
     - diagrams/architecture.html
+    # Written by build-system/make.py; the bioc-package-builder README shows the figure from here.
+    - build-system/index.html
+    - build-system/architecture-light.svg
+    - build-system/architecture-dark.svg
 
 website:
   site-url: "https://seandavi.github.io/bioc-infrastructure/"
@@ -68,6 +72,8 @@ website:
             text: Bucket Key Contract
           - href: propagation-gate.qmd
             text: Propagation Gate
+          - href: build-system/index.html
+            text: How Packages Are Built and Delivered
       - section: Operating
         contents:
           - href: operations.qmd

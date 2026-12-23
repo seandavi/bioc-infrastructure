@@ -14,6 +14,8 @@
   [ADR 0020](https://seandavi.github.io/bioc-infrastructure/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.html)
   (producers push; pulling moves into adapters)
 
+How it all works, with diagrams: [How packages are built and delivered](https://seandavi.github.io/bioc-infrastructure/build-system/index.html).
+
 ## Context
 
 The registry finds builds itself. It polls r-universe, reads GitHub Actions runs, and copies logs
@@ -146,3 +148,4 @@ code until the results match.
   whose Linux binaries an assigned package has: none, until the load check runs packages apart.
 - 2026-12-21: check verdicts are the package job's own claim; the registry's pull of builders' GitHub
   Actions runs is removed.
+- 2026-12-22: link to the page that explains the system.
