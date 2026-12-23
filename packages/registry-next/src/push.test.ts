@@ -1,7 +1,7 @@
-import { test, after } from "node:test";
+import { test, after, mock } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, createHmac, createSign, generateKeyPairSync } from "node:crypto";
+import { createHash, createHmac, createSign, generateKeyPairSync, randomBytes } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -537,6 +537,67 @@ test("the first log stays: another is a 200 and changes nothing, also at once, a
   assert.ok(!store.objects.has(`logs/${toy.id}/511.txt`));
 });
 
+test("two logs of several parts at once: the first complete one stays; when it fails, the other is stored", async () => {
+  await jobsFresh();
+  const t = sign(claims(54)), texts = [1, 2].map((n) => `log ${n}\n${randomBytes(9_000_000).toString("base64")}`);
+  await post(record(54, { jobs: [ran(541, "source"), ran(542, "x")] }), t);
+  // Both are past every check before either is complete.
+  const create = store.bucket.createMultipartUpload.bind(store.bucket);
+  let started = 0, go = () => {}, completed = 0, aborted = 0, fail = false;
+  let both = new Promise<void>((r) => { go = r; });
+  store.bucket.createMultipartUpload = (async (key: string, o: object) => {
+    const up = await create(key, o);
+    if (++started === 2) go();
+    await both;
+    return { uploadPart: up.uploadPart.bind(up), abort: async () => { aborted++; }, complete: async (parts: R2UploadedPart[]) => {
+      if (fail) { fail = false; throw new Error("R2 failed"); }
+      const n = completed++, done = await up.complete(parts);
+      if (n === 0) first = done.etag;
+      return done;
+    } };
+  }) as never;
+  let first = "";
+  const both200 = await Promise.all(texts.map((x) => output("54-1", 541, "log", x, t)));
+  assert.deepEqual([both200.map((r) => r.status), completed, aborted], [[200, 200], 1, 1]);
+  assert.equal((await store.bucket.head(`logs/${toy.id}/541.txt`))!.etag, first);
+  assert.ok(texts.includes(await (await read("/logs/541")).text()));
+
+  started = 0; fail = true;
+  both = new Promise<void>((r) => { go = r; });
+  const one = await Promise.all(texts.map((x) => output("54-1", 542, "log", x, t)));
+  assert.deepEqual([one.map((r) => r.status).sort(), completed, aborted], [[200, 500], 2, 2]);
+  assert.equal(await (await read("/logs/542")).text(), texts[one.findIndex((r) => r.status === 200)]);
+  assert.deepEqual((await sql`select job::int, status, bytes::int from capture_queue order by job`).map((r) => Object.values(r)),
+    [541, 542].map((n) => [n, "done", store.objects.get(`logs/${toy.id}/${n}.txt`)!.bytes.length]));
+});
+
+test("check output that is not a flat object of strings is refused before it is parsed, and one that is comes out as it was", async () => {
+  await jobsFresh();
+  const t = sign(claims(59));
+  await post(record(59, { jobs: [ran(591, "source")] }), t);
+  const parse = JSON.parse;
+  let parsed = 0;   // the most characters given to one JSON.parse
+  const spy = mock.method(JSON, "parse", (text: string, f?: never) => { parsed = Math.max(parsed, text.length); return parse(text, f); });
+  try {
+    for (const [body, status, why] of [
+      [`{"x":[${"[],".repeat(7_900_000)}[]]}`, 422, /not a JSON object/],
+      [`${'{"x":'.repeat(3_000_000)}""${"}".repeat(3_000_000)}`, 422, /not a JSON object/],
+      [`{"x":${"1".repeat(1_000_000)}}`, 422, /not a JSON object/],
+      [`{${'"":"",'.repeat(3_900_000)}"":""}`, 413, /over 10000 files/],
+    ] as [string, number, RegExp][]) {
+      const r = await output("59-1", 591, "check", body, t);
+      assert.equal(r.status, status, body.slice(0, 20));
+      assert.match(r.body.error, why);
+    }
+    assert.ok(parsed < 100_000, `${parsed} characters parsed`);
+  } finally {
+    spy.mock.restore();
+  }
+  const files = { "a{[1,\"\\": "}],:\"\\\\\u2603\n", "\\": "", split: "\u2603\"\\\n\u0001\ud83d\ude00".repeat(20_000) };
+  assert.equal((await output("59-1", 591, "check", ` \r\n\t${JSON.stringify(files, null, "\t")}\n`, t)).status, 200);
+  assert.deepEqual(await (await read("/checks/591")).json(), files);
+});
+
 test("outputs refused: who, which job, what; nothing stored", async () => {
   await jobsFresh();
   const t = sign(claims(52)), z = gzipSync("x"), big = (n: number) => "x".repeat(n);
@@ -564,7 +625,7 @@ test("outputs refused: who, which job, what; nothing stored", async () => {
     ["check: a file over 4 MB", check({ ok: "x", big: big(4_000_001) }), 413, /big is over 4000000/],
     ["check: 4 MB in bytes, not characters", check({ big: "\u00e9".repeat(2_000_001) }), 413, /big is over/],
     ["check: over 16 MB", check(Object.fromEntries([1, 2, 3, 4, 5].map((i) => [i, big(3_500_000)]))), 413, /over 16000000/],
-    ["check: a small body that is not small", check(`{"a":"${big(30_000_000)}"}`), 413, /unpacks to over 24000000/],
+    ["check: a small body that is not small", check(`{"a":"x"${" ".repeat(30_000_000)}}`), 413, /unpacks to over 24000000/],
   ];
   for (const [what, r, status, why] of cases) {
     const { status: got, body } = await r;

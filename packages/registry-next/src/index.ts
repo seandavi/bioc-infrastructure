@@ -328,7 +328,7 @@ app.openapi(createRoute({
 const OUTPUTS = [
   { kind: "log", what: "its log, plain text", limit: "over 50 MB gzipped, or 1 GB unpacked" },
   { kind: "check", what: "its check output, a JSON object of file name -> text",
-    limit: "over 16 MB of text, 4 MB in one file, or 24 MB as JSON" },
+    limit: "over 16 MB of text, 4 MB in one file, 10,000 files, or 24 MB as JSON" },
 ] as const;
 for (const { kind, what, limit } of OUTPUTS)
   app.openapi(createRoute({

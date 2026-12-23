@@ -82,13 +82,6 @@ test("gunzip: unpacks only as it is read, and no further than its limit", async 
   await assert.rejects(async () => { for await (const _ of gunzip(broken)); }, { name: "Error", message: "connection lost" });
 });
 
-test("putGzipStream: with `once`, what is there stays", async () => {
-  const { bucket, objects } = testBucket();
-  await putGzipStream(bucket, "k", stream("first"), {}, undefined, true);
-  await putGzipStream(bucket, "k", stream("second"), {}, undefined, true);
-  assert.equal(gunzipSync(objects.get("k")!.bytes).toString(), "first");
-});
-
 test("acceptsGzip: by name or *, unless q=0", () => {
   for (const h of ["gzip", "br, gzip", "gzip;q=0.5", "deflate, *", "GZIP", "x-gzip"]) assert.ok(acceptsGzip(h), h);
   for (const h of [undefined, "", "identity", "br", "gzip;q=0", "*;q=0", "gzip;q=0, *"]) assert.ok(!acceptsGzip(h), String(h));

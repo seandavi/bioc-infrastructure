@@ -840,13 +840,16 @@ what each of its jobs wrote, for every job in the record, `inherited` or not:
 - **They never hold a build up.** `stored` depends on package files alone, and a build that failed at `source`, which
   has none, is stored at once. `outputs_missing` lists every job in the record whose log has not arrived. No check output is ever
   listed, since a job may have none.
-- **The first one stays.** Sending again is a 200 that changes nothing, also after the log has expired.
+- **The first one stays.** Sending again is a 200 that changes nothing, also after the log has expired. Of several
+  sent at once the first complete one is kept: each writes its object inside a transaction that has inserted the
+  row, so the others wait for it. One that fails there leaves its place to the next, and Postgres ends one that
+  hangs after a minute.
 - **Limits**, past which the answer is 413. The builder shortens what is larger, and says in the text how much it cut.
 
   | | Gzipped | Unpacked |
   |---|---|---|
   | `log` | 50 MB | 1 GB |
-  | `check` | 24 MB | 16 MB of text, 4 MB per file; 24 MB as JSON, escapes included |
+  | `check` | 24 MB | 16 MB of text, 4 MB per file, 10,000 files; 24 MB as JSON, escapes included |
 
 - **What is stored** is unpacked within those limits and gzipped again: `logs/{builder}/{job}.txt`,
   `checks/{builder}/{job}.json` and, where the log names its dependencies, `builds/{builder}/{job}.json`. `/logs`,
