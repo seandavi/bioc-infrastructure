@@ -46,7 +46,7 @@ import {
   withNoindex,
   ROBOTS_DISALLOW_ALL,
 } from "./src/keys.ts";
-import { docsKeys, docsTarget, unwantedScript } from "./src/docs.ts";
+import { docType, docsKeys, docsTarget, unwantedScript } from "./src/docs.ts";
 import { byteRange, registryTarget, serveRegistry, type RegistryTarget } from "./src/registry.ts";
 import redirects from "./src/redirects.json" with { type: "json" };
 import linuxBinaries from "./src/linux-binaries.json" with { type: "json" };
@@ -1307,4 +1307,13 @@ test("unwantedScript: r-universe's own script, its analytics and polyfill.io, by
     "//cdn.polyfill.io/v2/polyfill.min.js"]) assert.equal(unwantedScript(s), true, s);
   for (const s of ["https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.slim.js", "libs/r-universe.dev/a.js", "https://notpolyfill.io/a.js", "http://["])
     assert.equal(unwantedScript(s), false, s);
+});
+
+test("docType: web files the registry stored without a type get theirs; the rest keep what they have", () => {
+  const raw = "application/octet-stream";
+  assert.equal(docType("/a/inst/doc/x.css", raw), "text/css; charset=utf-8");
+  assert.equal(docType("/a/inst/doc/fig.SVG", raw), "image/svg+xml");
+  assert.equal(docType("/a/inst/doc/x.jpg", raw), "image/jpeg");
+  assert.equal(docType("/a/inst/doc/x.bam", raw), raw);
+  assert.equal(docType("/a/inst/doc/x.html", "text/html; charset=utf-8"), "text/html; charset=utf-8");
 });
