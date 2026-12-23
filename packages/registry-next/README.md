@@ -64,6 +64,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/oidc.ts` | GitHub Actions OIDC tokens verified against GitHub's published keys |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
 | `src/retention.ts` | how long stored files and logs are kept: a query per class of what is due ([below](#retention)) |
+| `src/cleanup.ts` | the cleanup as a dry run: what is due, reported, and `cas/` compared with the database ([below](#the-dry-run)) |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
 | `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
 | `src/archive.ts` | the metadata of releases 1.8 to 3.22, from their `VIEWS` files ([below](#archived-releases-metadata)) |
@@ -108,6 +109,8 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
 | `POST /admin/capture-sizes?prefix=logs&pages=20&after=` | One-time: the sizes of captures stored before they were recorded, from listing `logs/`, `checks/` or `builds/`, `pages` (1..100) of 1,000 objects a call. Returns `{listed, updated, unmatched, next}` (`unmatched`: objects no row is about); pass `next` back as `after` until it is null. See [Retention](#retention). |
+| `POST /admin/retention-report` | [The dry run](#the-dry-run)'s report of what a cleanup would delete now: `{due: [{class, builder, objects, bytes, unsized}]}`. Kept for `/status`. Deletes nothing. |
+| `POST /admin/store-check?pages=20` | Compares `cas/` with `cas_objects`, `pages` (1..100) of 1,000 objects a call, going on where the last call stopped. Returns `{status: "partial"\|"finished", listed, orphans, missing}`, the last two `{objects, bytes, examples}` with the first 100 names; a call after `finished` begins anew. Deletes nothing. |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
@@ -145,13 +148,18 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "unresolved_failures": [{"universe": "bioc", "count": 0}],
   "pushed_builds": {"assigned": 0, "builds": [{"outcome": null, "count": 44}]},
   "waiting_copies": [{"bioc_version": "3.24", "builds": 114, "builds_copied": 80, "files": 436, "files_copied": 310,
-                      "files_failing": 1, "bytes_copied": 4100000000}]
+                      "files_failing": 1, "bytes_copied": 4100000000}],
+  "retention": {
+    "due": {"at": "…", "due": [{"class": "files", "builder": "r-universe", "objects": 120, "bytes": 410000000, "unsized": 0}]},
+    "store": {"started_at": "…", "finished_at": "…", "listed": 61944, "orphans": {"objects": 2, "bytes": 81000},
+              "missing": {"objects": 0, "bytes": 0}}
+  }
 }
 ```
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `assignments`, `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds` and `copy`. A step that stops running stays listed
+  `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds`, `retention`, `store-check` and `copy`. A step that stops running stays listed
   with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
@@ -175,7 +183,9 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   `assignments` `{assigned, changed}` (`changed` 1 when the list was not what the last tick had), `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
   `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
-  `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files.
+  `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files,
+  `retention` `{reported, due}` (`reported` 1 in the tick that made a report, and only then `due`, its objects), `store-check`
+  `{listed, orphans, missing}` so far, and `{listed: 0}` alone while none is due.
 - `capture.queue`: r-universe's `capture_queue` rows by `kind` and `status` (a pushed build's outputs are never queued), with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
   pending row, and `margin_days` the days left until it (negative once passed); both null with
@@ -207,6 +217,10 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 - `waiting_copies`: per version, r-universe's builds [blocked only by a dependency](#builds-that-wait-for-a-dependency)
   (`builds`), those with every file copied (`builds_copied`), and their files. `files_failing` are not copied yet and
   failed the last time; they are tried again. A version with none is left out.
+- `retention`: the newest reports of [the dry run](#the-dry-run), null before the first. `due` is what the policy would delete,
+  by class (`files`, `logs`) and builder, those with nothing left out; `unsized` objects have no recorded size and are not in `bytes`.
+  `store` is the last whole comparison of `cas/` with the database: `orphans` are objects without a row, `missing` rows
+  without their object, which is a file lost.
 
 ### Repository files
 
@@ -492,7 +506,8 @@ while it waits. Copying publishes nothing and changes no decision.
 The cron first takes over the [assignments](#publishing-a-pushed-build) if they changed. Then it refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
 state and a release roll's rebuild wave), [dispatches](#workflow-dispatch) the workflows that are
-due, drains the capture queue, publishes [pushed builds](#publishing-a-pushed-build) and copies files of
+due, drains the capture queue, publishes [pushed builds](#publishing-a-pushed-build), makes
+[the dry run](#the-dry-run)'s reports when they are due and copies files of
 [builds that wait](#builds-that-wait-for-a-dependency). A failed step is logged and does not stop the next; a failed poll still
 observes what the last one archived. Each step's outcome is kept in `cron_state`, and the tick ends
 by writing `status.json`, which [`GET /status`](#get-status) serves; failing to record either does
@@ -734,8 +749,8 @@ account's R2.
 
 ## Retention
 
-**Nothing is deleted yet**, and nothing calls these queries: the cleanup job is
-[#388](https://github.com/seandavi/bioc-infrastructure/issues/388). The policy is
+**Nothing is deleted yet**, and there is no code that would: what is due is only [reported](#the-dry-run)
+([#388](https://github.com/seandavi/bioc-infrastructure/issues/388)). The policy is
 [#385](https://github.com/seandavi/bioc-infrastructure/issues/385)'s, and `src/retention.ts` is its one
 definition, a query per class that returns what is due, with key, bytes and reason:
 
@@ -779,6 +794,23 @@ What the queries need, besides what was there:
   ```
 
   Safe to repeat. It changes a row only when its size differs.
+
+### The dry run
+
+`src/cleanup.ts` makes two reports, keeps each as a row of `retention_reports`, and shows the newest on
+[`/status`](#get-status). It writes nothing else, in the database or the bucket.
+
+- **What is due**, by class and builder, in objects and bytes: once a day by the cron, or by `POST /admin/retention-report`.
+- **Whether `cas/` and `cas_objects` agree.** The cron begins a comparison 30 days after the last one began and does 10 pages a
+  tick, so about 62,000 objects take seven ticks; `POST /admin/store-check` does it by hand. It goes by name, page by page, and notes the
+  last name compared, so it can stop anywhere. It reports objects without a row and rows without an object. Whatever is
+  younger than a day is ignored, because a file is uploaded before its row is written. The first 100 names of each kind
+  are in the route's answer and in the table:
+
+  ```sql
+  select finished_at, report->'missing' as missing, report->'orphans' as orphans
+  from retention_reports where kind = 'store' order by id desc limit 1;
+  ```
 
 ## Pushing a build
 

@@ -1,5 +1,5 @@
 // How long what the registry stores is kept (#385): the one definition of the policy, as a query per class
-// of object that returns what is due. It deletes nothing, and nothing that runs calls it yet (#388 will).
+// of object that returns what is due. It deletes nothing; cleanup.ts reports what it returns (#388).
 //
 // What a thing is, and whether it was published, decides; which builder made it never does. Only bytes
 // expire. There is no query, because they are kept forever, for: records; source packages that were ever

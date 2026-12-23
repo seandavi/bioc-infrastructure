@@ -87,10 +87,11 @@ export function testBucket() {
       for (const k of [keys].flat()) objects.delete(k);
     },
     // As R2 does, custom metadata only when asked for with `include`.
-    async list(opts: { prefix?: string; limit?: number; cursor?: string; include?: string[] } = {}) {
+    async list(opts: { prefix?: string; limit?: number; cursor?: string; startAfter?: string; include?: string[] } = {}) {
       const keys = [...objects.keys()].filter((k) => k.startsWith(opts.prefix ?? "")).sort();
       // Past the cursor, as R2 lists, even if the cursor's own key was deleted since.
-      const i = opts.cursor ? keys.findIndex((k) => k > opts.cursor!) : 0;
+      const past = opts.cursor ?? opts.startAfter;
+      const i = past ? keys.findIndex((k) => k > past) : 0;
       const from = i < 0 ? keys.length : i;
       const page = keys.slice(from, from + (opts.limit ?? 1000));
       const truncated = from + page.length < keys.length;

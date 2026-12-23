@@ -614,7 +614,7 @@ const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds or copy" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds, retention, store-check or copy" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
@@ -659,6 +659,17 @@ const Status = z.object({
     files_failing: z.number().openapi({ description: "not copied yet, and the last attempt failed; tried again" }),
     bytes_copied: z.number(),
   })).openapi({ description: "r-universe's builds blocked only by a dependency, per version, and how much of them is copied here" }),
+  retention: z.object({
+    due: z.object({ at: TS, due: z.array(z.object({
+      class: z.enum(["files", "logs"]), builder: z.string(), objects: z.number(), bytes: z.number(),
+      unsized: z.number().openapi({ description: "objects whose size is not recorded, which bytes leaves out" }),
+    })) }).nullable().openapi({ description: "what the retention policy would delete, by class and builder. A report: nothing is deleted" }),
+    store: z.object({
+      started_at: TS, finished_at: TS, listed: z.number(),
+      orphans: z.object({ objects: z.number(), bytes: z.number() }).openapi({ description: "stored objects that the database does not know" }),
+      missing: z.object({ objects: z.number(), bytes: z.number() }).openapi({ description: "objects that the database has and the bucket does not" }),
+    }).nullable().openapi({ description: "the last whole comparison of the stored package files with the database" }),
+  }).openapi({ description: "the newest report of each kind; null before the first" }),
 }).openapi("Status");
 
 app.openapi(createRoute({
@@ -672,7 +683,7 @@ app.openapi(createRoute({
   return c.body(obj.body, 200, { "content-type": "application/json", "cache-control": "public, max-age=60" }) as never;
 });
 
-// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds and copy.
+// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds, the retention reports and copy.
 export default Object.assign(app, {
   scheduled: (_e: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(cron(env)),
 });
