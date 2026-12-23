@@ -62,6 +62,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/binaries.ts` | what a stored file of a pushed build really is: bounded reads of its archive, and what is refused in one |
 | `src/oidc.ts` | GitHub Actions OIDC tokens verified against GitHub's published keys |
 | `src/capture.ts` | job logs, check output and build environments copied from GitHub, draining `capture_queue` |
+| `src/retention.ts` | how long stored files and logs are kept: a query per class of what is due ([below](#retention)) |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
 | `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
 | `src/archive.ts` | the metadata of releases 1.8 to 3.22, from their `VIEWS` files ([below](#archived-releases-metadata)) |
@@ -104,6 +105,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
+| `POST /admin/capture-sizes?prefix=logs&pages=20&after=` | One-time: the sizes of captures stored before they were recorded, from listing `logs/`, `checks/` or `builds/`, `pages` (1..100) of 1,000 objects a call. Returns `{listed, updated, unmatched, next}` (`unmatched`: objects no row is about); pass `next` back as `after` until it is null. See [Retention](#retention). |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"]}`. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
@@ -700,6 +702,51 @@ account's R2.
    gcloud secrets versions access latest --secret=cdsci-github-actions-read-token --project=cdsci-infra \
      | tr -d '\r\n' | npx wrangler secret put GITHUB_TOKEN
    ```
+
+## Retention
+
+**Nothing is deleted yet**, and nothing calls these queries: the cleanup job is
+[#388](https://github.com/seandavi/bioc-infrastructure/issues/388). The policy is
+[#385](https://github.com/seandavi/bioc-infrastructure/issues/385)'s, and `src/retention.ts` is its one
+definition, a query per class that returns what is due, with key, bytes and reason:
+
+| Class | Query | Due |
+|---|---|---|
+| Package files, `cas/` | `dueFiles()` | 90 days after the last thing that held the file let go of it |
+| Job logs, `logs/` | `dueLogs()` | 18 months after the job finished, except the newest log of each builder, package, Bioconductor version and config |
+
+Records, sources that were published and their `docs/`, check output and build environments are kept forever, so
+there is no query for them. What holds a file, and until when:
+
+- **A publication** holds its source forever, and its binaries until a newer publication of the package replaces it.
+- **A pushed build** holds its files until a newer build of the same builder, package and Bioconductor version is
+  stored with files. One that only waits for a dependency (`outcome` `waiting`, rule `deps`) also lets go when its
+  version closes: when the next version is released (`bioc_versions.released`).
+- An unfinished build holds the files that have arrived, which only its record names.
+
+A build's own age never matters, nor who built it. `binary_checks` rows are records and hold nothing, but their foreign
+key still refers to the file. A file that no row refers to is not returned: the policy has no rule for one.
+
+What the queries need, besides what was there:
+
+- `build_runs.bioc_version`, set when a build is pushed. The cron's `builds` step fills it where it is null and the
+  record's branch is a version's, the rows of before included.
+- `expired_at` on `build_files`, `published_artifacts` and `capture_queue`. An expired file's `sha256` moves to
+  `expired_sha256`, which ends the row's reference to `cas_objects`. An expired capture stays `done`.
+- `capture_queue.bytes` and, on a log's row, `env_bytes` for its build environment: sizes as stored, written with each
+  capture. For what was stored before, after the deploy (about 1.27 million objects, 13 calls at 100 pages):
+
+  ```bash
+  for prefix in logs checks builds; do
+    after=; while :; do
+      r=$(curl -sf -X POST -H "x-maint-key: $MAINT_KEY" -G --data-urlencode "after=$after" \
+        "https://bioc-registry-next.seandavi.workers.dev/admin/capture-sizes?prefix=$prefix&pages=100") || break 2
+      echo "$prefix $r"; after=$(jq -r '.next // empty' <<< "$r"); [ "$after" ] || break
+    done
+  done
+  ```
+
+  Safe to repeat. It changes a row only when its size differs.
 
 ## Pushing a build
 

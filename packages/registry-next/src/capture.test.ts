@@ -212,8 +212,8 @@ const stored = (o: { bytes: Uint8Array; httpMetadata: Record<string, string> }) 
 test("captureLog: a log is stored gzipped, marked so, under the same key", async () => {
   const { bucket, objects } = testBucket();
   const f = (async () => new Response(JOB_LOG, { headers: { "content-length": String(JOB_LOG.length) } })) as unknown as typeof fetch;
-  assert.equal(await captureLog(bucket, "bioc", "4", "t", f), JOB_LOG);
-  const o = objects.get("logs/bioc/4.txt")!;
+  const saved = await captureLog(bucket, "bioc", "4", "t", f), o = objects.get("logs/bioc/4.txt")!;
+  assert.deepEqual(saved, { text: JOB_LOG, bytes: o.bytes.length, env_bytes: objects.get("builds/bioc/4.json")!.bytes.length });
   assert.equal(o.httpMetadata.contentType, "text/plain; charset=utf-8");
   assert.equal(stored(o), JOB_LOG);
   assert.ok(o.bytes.length < JOB_LOG.length);
@@ -224,7 +224,8 @@ test("captureLog: a log over the text ceiling is streamed to R2 gzipped, and its
   const whole = JOB_LOG + "\n" + "warning: ignoring attributes\n".repeat(600_000); // ~17 MB
   const big = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
   const head = await captureLog(bucket, "bioc", "5", "t", big);
-  assert.equal(head, whole.slice(0, 8_000_000), "the head it kept as it streamed");
+  assert.equal(head!.bytes, objects.get("logs/bioc/5.txt")!.bytes.length);
+  assert.equal(head!.text, whole.slice(0, 8_000_000), "the head it kept as it streamed");
   assert.equal(stored(objects.get("logs/bioc/5.txt")!), whole);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(objects.get("builds/bioc/5.json")!.bytes)), buildManifest(JOB_LOG));
 
@@ -265,6 +266,7 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
   await enqueue(11, "check", { artifact: "78" });
   gh[`${API}/bioc/actions/jobs/10/logs`] = JOB_LOG;
   await bucket.put("logs/bioc-release/12.txt", "copied from the current registry");
+  await bucket.put("builds/bioc-release/12.json", "{}");
   calls.length = 0;
   const r = await drain({ BUCKET: bucket, GITHUB_TOKEN: "t\n" }, db.sql, { fetch: github });
   assert.deepEqual(r, { status: "drained", done: 2, gone: 2, present: 1, touched: [] });
@@ -273,6 +275,10 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
     [10, "check", "done", true], [10, "log", "done", true], [11, "check", "gone", true], [11, "log", "gone", true],
     [12, "log", "done", true],
   ]);
+  const size = (key: string) => objects.get(key)!.bytes.length;
+  assert.deepEqual((await db.sql`select job::int, kind, bytes::int, env_bytes::int from capture_queue order by job, kind`).map((q) => Object.values(q)), [
+    [10, "check", size("checks/bioc/10.json"), null], [10, "log", size("logs/bioc/10.txt"), size("builds/bioc/10.json")],
+    [11, "check", null, null], [11, "log", null, null], [12, "log", 32, 2]], "sizes as stored; a copy's too");
   assert.equal(stored(objects.get("logs/bioc/10.txt")!), JOB_LOG);
   assert.ok(objects.has("builds/bioc/10.json"));
   assert.equal(objects.get("checks/bioc/10.json")!.httpMetadata.contentType, "application/json");

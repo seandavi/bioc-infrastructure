@@ -501,6 +501,44 @@ join cas_objects c on c.sha256 = p.src_sha256
 where p.superseded_at is null;
 `,
   },
+  {
+    id: "0021_retention",
+    sql: `
+-- What the retention queries need (retention.ts, #386). Columns and unchecked constraints only: no table is
+-- read or rewritten under its lock (0022 does the reading), and the Worker of before runs on it.
+-- The Bioconductor version of a pushed build's branch, null while no version is known for it. The cron fills
+-- it where it is null (fillBuildVersions(), builds.ts): the rows of before, and those the Worker of before
+-- still writes.
+alter table build_runs add column bioc_version text;
+-- A file that retention deleted: the row stays and says when, its sha256 moves to expired_sha256, and with it
+-- goes the reference that keeps the cas_objects row. (An unfinished build has no build_files rows.)
+alter table build_files alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint build_files_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+alter table published_artifacts alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint published_artifacts_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+-- A capture's size in the bucket, as stored (gzipped); env_bytes, on a log's row, that of the build
+-- environment read from it, null when it named none. Both null for what was stored before this, until
+-- POST /admin/capture-sizes. An expired one stays 'done': it was captured, and 'gone' is lost upstream.
+alter table capture_queue add column bytes bigint, add column env_bytes bigint, add column expired_at timestamptz;
+`,
+  },
+  {
+    id: "0022_retention_online",
+    sql: "",
+    // Who refers to a file, asked for one file at a time. Dropped first, as in 0019.
+    online: [
+      "drop index concurrently if exists build_files_sha256",
+      "create index concurrently build_files_sha256 on build_files (sha256)",
+      "drop index concurrently if exists build_runs_src_sha256",
+      "create index concurrently build_runs_src_sha256 on build_runs (src_sha256)",
+      "alter table build_files validate constraint build_files_expired_check",
+      "alter table published_artifacts validate constraint published_artifacts_expired_check",
+    ],
+  },
 ];
 
 // Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an

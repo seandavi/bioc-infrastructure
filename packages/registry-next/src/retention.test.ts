@@ -1,0 +1,259 @@
+import { test, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { fillBuildVersions } from "./builds.ts";
+import { FILE_DAYS, LOG_MONTHS, dueFiles, dueLogs } from "./retention.ts";
+import { biocVersions, publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
+import { testDb } from "./testdb.ts";
+
+const db = await testDb(), sql = db.sql;
+after(() => db.close());
+beforeEach(() => sql`truncate cas_objects, build_runs, capture_queue, job_runs, bioc_versions cascade`);
+
+const DAY = 864e5, NOW = new Date("2027-06-01T00:00:00Z");
+const ago = (days: number) => new Date(+NOW - days * DAY);
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const OLD = FILE_DAYS + 1;
+
+// 3.25 is devel; 3.24 closes when 3.25 is released.
+const versions = (released325?: string) => setBiocVersions(sql, `release_version: "3.24"\ndevel_version: "3.25"
+r_ver_for_bioc_ver:\n  "3.23": "4.6"\n  "3.24": "4.6"\n  "3.25": "4.7"
+release_dates:\n  "3.24": "04/29/2026"\n${released325 ? `  "3.25": "${released325}"\n` : ""}`);
+
+const object = (name: string) => putCasObject(sql, { sha256: sha(name), size_bytes: name.length });
+type B = {
+  builder?: string; pkg?: string; v?: string | null; files?: string[]; status?: string;
+  trust?: string; outcome?: string; failed?: string[];
+};
+// A pushed build, stored `days` before NOW. Its files: the first is the source package.
+async function build(run: number, days: number, o: B = {}) {
+  const builder = o.builder ?? "bioc-package-builder", files = o.files ?? [`src ${run}`, `bin ${run}`], status = o.status ?? "stored";
+  for (const f of files) await object(f);
+  const [tarball, ...binaries] = files.map((f) => ({ file: f, sha256: sha(f) }));
+  const key = [`seandavi/${builder}`, run, 1] as const, stored = status === "stored";
+  await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, package, version, bioc_version, src_sha256,
+      outcome, decision, record, received_at, stored_at)
+    values (${key[0]}, ${run}, 1, ${builder}, ${status}, ${o.trust ?? "publish"}, ${o.pkg ?? "p"}, '1.0', ${o.v === undefined ? "3.24" : o.v},
+      ${stored && tarball ? tarball.sha256 : null}, ${o.outcome ?? null}, ${sql.json((o.failed ?? []).map((rule) => ({ rule, ok: false, detail: "x" })))},
+      ${sql.json({ tarball: tarball ?? null, binaries })}, ${ago(days)}, ${stored ? ago(days) : null})`;
+  if (stored) for (const f of files) await sql`insert into build_files (gh_repo, run_id, run_attempt, artifact, file, sha256)
+    values (${key[0]}, ${run}, 1, ${f}, ${f}, ${sha(f)})`;
+}
+// A publication `days` before NOW, of a source and one Windows binary.
+async function published(version: string, days: number, o: { origin?: "r-universe" | "bioconductor"; bin?: string } = {}) {
+  const src = `src p ${version}`, bin = o.bin ?? `bin p ${version}`;
+  await object(src);
+  await object(bin);
+  await putPackageVersion(sql, { src_sha256: sha(src), package: "p", version, description: { Package: "p", Version: version } });
+  const { publication_id, superseded } = await publish(sql, { bioc_version: "3.24", repo: "bioc", src_sha256: sha(src),
+    origin: o.origin ?? "r-universe", archs: ["linux"], binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: bin, sha256: sha(bin) }] });
+  await sql`update publications set published_at = ${ago(days)} where id = ${publication_id}`;
+  if (superseded) await sql`update publications set superseded_at = ${ago(days)} where id = ${superseded}`;
+}
+const names = new Map<string, string>();
+const due = async (at = NOW) => (await dueFiles(sql, at)).map((d) => names.get(d.key) ?? d.key);
+const key = (name: string) => { names.set(`cas/${sha(name)}`, name); return name; };
+for (const n of [1, 2, 3, 4, 5]) { key(`src ${n}`); key(`bin ${n}`); }
+for (const v of ["1.0", "1.1", "1.2"]) { key(`src p ${v}`); key(`bin p ${v}`); }
+key("shared");
+
+test("a build nothing replaced keeps its files whatever its age; a newer one with files starts its 90 days", async () => {
+  await versions();
+  await build(1, 1000);
+  assert.deepEqual(await due(), []);
+  await build(2, OLD, { files: [] });
+  assert.deepEqual(await due(), [], "a failed build without files replaces nothing");
+  await build(3, FILE_DAYS - 1);
+  assert.deepEqual(await due(), [], "replaced 89 days ago");
+  assert.deepEqual((await due(new Date(+NOW + DAY))).sort(), ["bin 1", "src 1"], "90 days, not from when it was built");
+  const [d] = (await dueFiles(sql, new Date(+NOW + DAY))).filter((x) => x.key === `cas/${sha("bin 1")}`);
+  assert.deepEqual(d, { key: `cas/${sha("bin 1")}`, bytes: 5, builder: "bioc-package-builder", reason: "a newer build replaced it",
+    since: ago(FILE_DAYS - 1) });
+});
+
+test("what replaces a build is of the same builder, package and Bioconductor version, and all here", async () => {
+  await versions();
+  await build(1, 500);
+  await build(2, OLD, { pkg: "q" });
+  await build(3, OLD, { v: "3.25" });
+  await build(4, OLD, { builder: "another" });
+  await build(5, OLD, { status: "incomplete" });
+  await build(6, OLD, { v: null });
+  assert.deepEqual(await due(), []);
+  // An older run delivered after a newer one was replaced from the day it came.
+  await build(7, OLD + 5);
+  await sql`update build_runs set stored_at = ${ago(10)} where run_id = 1`;
+  assert.deepEqual((await due()).sort(), ["bin 5", "src 5"], "the unfinished build's, named by its record alone");
+});
+
+test("a build blocked only by a dependency: kept while its version is open, 90 days once the next is released", async () => {
+  await versions();
+  const waits = { outcome: "waiting", failed: ["deps"] };
+  await build(1, 400, waits);
+  assert.deepEqual(await due(), [], "waited 400 days");
+  await versions("12/31/2027");
+  assert.deepEqual(await due(), [], "the next release is announced, not out");
+  await versions("03/04/2027");  // 89 days before NOW
+  assert.deepEqual(await due(), []);
+  await versions("03/03/2027");
+  assert.deepEqual((await due()).sort(), ["bin 1", "src 1"]);
+  assert.match((await dueFiles(sql, NOW))[0].reason, /waited for a dependency/);
+  // Only such a build: a report, and one that failed its own checks, go when they are replaced.
+  await build(2, 400, { pkg: "report", trust: "report" });
+  await build(3, 400, { pkg: "bad", outcome: "rejected", failed: ["families"] });
+  await build(4, 400, { pkg: "git", outcome: "waiting", failed: ["commit"] });
+  assert.deepEqual((await due()).sort(), ["bin 1", "src 1"]);
+  // Published after all: the source for good, the binary while it is current.
+  await putPackageVersion(sql, { src_sha256: sha("src 1"), package: "p", version: "1.0", description: {} });
+  assert.deepEqual(await due(), ["bin 1"]);
+});
+
+test("a file of two builds goes 90 days after the last of them let go", async () => {
+  await versions();
+  await build(1, 500, { files: ["src 1", "shared"] });
+  await build(2, 300, { files: ["src 2", "shared"] });
+  assert.deepEqual(await due(), ["src 1"], "the newest build holds it");
+  await build(3, OLD);
+  assert.deepEqual((await due()).sort(), ["shared", "src 1", "src 2"]);
+  assert.equal((await dueFiles(sql, NOW)).find((d) => d.key === `cas/${sha("shared")}`)!.since.getTime(), +ago(OLD));
+  // Another package's build of the same bytes holds it as well.
+  await build(4, 1, { pkg: "q", files: ["src 4", "shared"] });
+  assert.deepEqual((await due()).sort(), ["src 1", "src 2"]);
+});
+
+test("a published binary goes 90 days after a newer version is published; its source, and what is current, never", async () => {
+  await versions();
+  await published("1.0", 900);
+  assert.deepEqual(await due(), [], "the last binary of a release");
+  await published("1.1", 200, { bin: "shared" });
+  assert.deepEqual(await due(), ["bin p 1.0"]);
+  await published("1.2", FILE_DAYS - 1);
+  assert.deepEqual(await due(), ["bin p 1.0"]);
+  assert.deepEqual((await due(new Date(+NOW + DAY))).sort(), ["bin p 1.0", "shared"]);
+  // Built again, and not replaced there yet: the build holds what the publication let go of.
+  await build(1, 3, { files: ["src 1", "shared"] });
+  assert.deepEqual(await due(new Date(+NOW + DAY)), ["bin p 1.0"]);
+  // binary_checks is a record about the file, not a reason to keep it.
+  await sql`insert into binary_checks (sha256, image, ok) values (${sha("bin p 1.0")}, 'i', true)`;
+  assert.deepEqual(await due(), ["bin p 1.0"]);
+});
+
+test("the same builds and publications from two builders get the same answer", async () => {
+  await versions("03/01/2027");
+  const story = async (builder: string, at: number) => {
+    const f = (s: string) => key(`${builder} ${s}`);
+    const o = (pkg: string, name: string, more: B = {}): B => ({ builder, pkg, files: [f(`${name} src`), f(`${name} bin`)], ...more });
+    await build(at + 1, 400, o("a", "replaced"));
+    await build(at + 2, OLD, o("a", "newest"));
+    await build(at + 3, 400, o("b", "waited", { outcome: "waiting", failed: ["deps"] }));
+    await build(at + 4, 400, o("c", "report", { trust: "report" }));
+    await build(at + 5, 400, o("d", "unfinished", { status: "incomplete" }));
+    await build(at + 6, OLD, o("d", "finished"));
+    for (const [j, days] of [[1, 900], [2, 700], [3, 10]])
+      await job(builder, at + j, days);
+  };
+  await story("bioc-package-builder", 100);
+  await story("another-builder", 200);
+  const answer = async (builder: string, at: number) => ({
+    files: (await dueFiles(sql, NOW)).filter((d) => d.builder === builder)
+      .map((d) => [names.get(d.key)!.slice(builder.length + 1), d.bytes! - builder.length, d.reason, +d.since]).sort(),
+    logs: (await dueLogs(sql, NOW)).filter((d) => d.builder === builder)
+      .map((d) => [Number(/(\d+)\.txt$/.exec(d.key)![1]) - at, d.bytes, d.reason, +d.since]),
+  });
+  const a = await answer("bioc-package-builder", 100);
+  assert.deepEqual(a, await answer("another-builder", 200));
+  assert.deepEqual(a.files.map((x) => x[0]), ["replaced bin", "replaced src", "unfinished bin", "unfinished src", "waited bin", "waited src"]);
+  assert.deepEqual(a.logs.map((x) => x[0]), [1, 2]);
+  // And a publication, from r-universe or a copy.
+  for (const origin of ["r-universe", "bioconductor"] as const) {
+    await sql`truncate cas_objects, build_runs cascade`;
+    await published("1.0", 300, { origin });
+    await published("1.1", OLD, { origin });
+    assert.deepEqual((await dueFiles(sql, NOW)).map((d) => [names.get(d.key), d.builder]), [["bin p 1.0", origin]]);
+  }
+});
+
+test("an expired file is no longer due, its row says when and which, and it replaces as before", async () => {
+  await versions();
+  await build(1, 500);
+  await build(2, 400);
+  await build(3, 1);
+  const expire = (f: string) => sql`update build_files set sha256 = null, expired_sha256 = sha256, expired_at = now() where file = ${f}`;
+  await assert.rejects(sql`update build_files set sha256 = null where file = 'bin 2'`, /build_files_expired_check/, "never without a trace");
+  await assert.rejects(sql`update build_files set expired_at = now() where file = 'bin 2'`, /build_files_expired_check/);
+  await expire("src 2");
+  await expire("bin 2");
+  await sql`update build_runs set src_sha256 = null where run_id = 2`;
+  await sql`delete from cas_objects where sha256 in (${sha("src 2")}, ${sha("bin 2")})`;
+  assert.deepEqual((await due()).sort(), ["bin 1", "src 1"], "build 2 still replaced build 1");
+  await assert.rejects(sql`delete from cas_objects where sha256 = ${sha("bin 1")}`, /foreign key/, "a file with a reference");
+});
+
+// ---------- logs ----------
+
+async function job(builder: string, id: number, days: number, o: {
+  pkg?: string; v?: string | null; config?: string; universe?: string; built?: boolean; status?: string; kind?: string;
+} = {}) {
+  const universe = o.universe ?? builder, at = ago(days);
+  await sql`insert into job_runs (builder, universe, job, package, config, bioc_version, built_at, first_obs_ts, last_obs_ts)
+    values (${builder}, ${universe}, ${id}, ${o.pkg ?? "p"}, ${o.config ?? "source"}, ${o.v === undefined ? "3.24" : o.v},
+      ${o.built === false ? null : at}, ${o.built === false ? at : NOW}, ${NOW}) on conflict do nothing`;
+  await sql`insert into capture_queue (builder, universe, job, kind, status, bytes)
+    values (${builder}, ${universe}, ${id}, ${o.kind ?? "log"}, ${o.status ?? "done"}, 10)`;
+}
+const R = { universe: "bioc-release" };
+const logs = async (at = NOW) => (await dueLogs(sql, at)).map((d) => d.key);
+
+test("a log goes 18 months after its job, but the newest of a package, version and config stays", async () => {
+  assert.equal(LOG_MONTHS, 18);
+  // A package that rarely changes: its one job is over four years old.
+  await job("r-universe", 1, 1500, R);
+  assert.deepEqual(await logs(), []);
+  await job("r-universe", 2, 100, { ...R, config: "linux-release-x86_64" });
+  await job("r-universe", 3, 100, { ...R, v: "3.25" });
+  await job("r-universe", 4, 100, { ...R, pkg: "q" });
+  await job("another", 5, 100);
+  await job("r-universe", 6, 100, { ...R, status: "gone" });
+  assert.deepEqual(await logs(), [], "none of these is a newer log of it");
+  await job("r-universe", 7, 100, R);
+  assert.deepEqual(await dueLogs(sql, NOW), [{ key: "logs/bioc-release/1.txt", bytes: 10, builder: "r-universe",
+    reason: "the job finished over 18 months ago, and a newer log of its config is kept", since: ago(1500) }]);
+  // Exactly 18 months; and its check output stays.
+  await job("r-universe", 8, 0, R);
+  await job("r-universe", 7, 0, { ...R, kind: "check" });
+  const done = new Date(ago(100));
+  done.setUTCMonth(done.getUTCMonth() + 18);
+  assert.deepEqual(await logs(new Date(+done - 1)), ["logs/bioc-release/1.txt"]);
+  assert.deepEqual(await logs(done), ["logs/bioc-release/1.txt", "logs/bioc-release/7.txt"]);
+  await sql`update capture_queue set expired_at = now() where job = 1`;
+  assert.deepEqual(await logs(), []);
+});
+
+test("logs of failed builds of no known version count by universe, and by when they were seen", async () => {
+  const f = { v: null, built: false };
+  await job("r-universe", 1, 900, { ...f, universe: "bioc" });
+  await job("r-universe", 2, 800, { ...f, universe: "bioc-release" });
+  assert.deepEqual(await logs(), []);
+  await job("r-universe", 3, 700, { ...f, universe: "bioc" });
+  assert.deepEqual(await logs(), ["logs/bioc/1.txt"]);
+});
+
+// ---------- the columns ----------
+
+test("a build recorded without its version gets it from its branch, when that is a version's", async () => {
+  await versions();
+  const row = (run: number, record: object) => sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, record)
+    values ('a/b', ${run}, 1, 'x', 'stored', ${sql.json(record as never)})`;
+  await row(1, { source: { branch: "devel" }, bioc_branch: "devel" });
+  await row(2, { source: { branch: "RELEASE_3_24" } });
+  await row(3, { source: { branch: null }, bioc_branch: "RELEASE_3_24" });
+  await row(4, { source: { branch: "my-fork" } });
+  await row(5, { source: { branch: null } });
+  await fillBuildVersions(sql, await biocVersions(sql));
+  const got = async () => (await sql`select bioc_version as v from build_runs order by run_id`).map((r) => r.v);
+  assert.deepEqual(await got(), ["3.25", "3.24", "3.24", null, null]);
+  // devel is another version by the next release; what is filled in stays.
+  await setBiocVersions(sql, `release_version: "3.25"\ndevel_version: "3.26"\nr_ver_for_bioc_ver:\n  "3.25": "4.7"\n  "3.26": "4.7"\n`);
+  await fillBuildVersions(sql, await biocVersions(sql));
+  assert.deepEqual(await got(), ["3.25", "3.24", "3.24", null, null]);
+});

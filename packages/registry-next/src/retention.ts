@@ -1,0 +1,98 @@
+// How long what the registry stores is kept (#385): the one definition of the policy, as a query per class
+// of object that returns what is due. It deletes nothing, and nothing that runs calls it yet (#388 will).
+//
+// What a thing is, and whether it was published, decides; which builder made it never does. Only bytes
+// expire. There is no query, because they are kept forever, for: records; source packages that were ever
+// published and their docs/; check output; build environments; and what is no builder's output (VIEWS files
+// of archived releases, packages/, pkg/, obs/, history/).
+import type { Sql, TransactionSql } from "postgres";
+import { captureKey } from "./capture.ts";
+
+export const FILE_DAYS = 90;     // a package file, from when it was replaced or can no longer be published
+export const LOG_MONTHS = 18;    // a job's log, from when the job finished
+
+// An object that is due. `since`: when its time started. `builder`: whose reference let go of it last, for a
+// report; `bytes` is null where the size was not recorded yet (POST /admin/capture-sizes).
+export type Due = { key: string; bytes: number | null; builder: string; reason: string; since: Date };
+
+type Db = Sql | TransactionSql;
+
+// Package files: cas/ objects that nothing holds any more. Every reference to an object is a row of `refs`,
+// with when it let go (null: it still holds), and an object is due FILE_DAYS after the last one did. A new
+// table that refers to cas_objects must be added here.
+//
+// | Reference                        | Lets go when                                                        |
+// |----------------------------------|---------------------------------------------------------------------|
+// | a published source, a VIEWS file | never                                                               |
+// | a published binary               | a newer publication of the package replaces the one it is part of    |
+// | a file of a pushed build         | a newer build with files, of the same builder, package and version, |
+// |                                  | replaces it; or, for a build that only waits for a dependency, its  |
+// |                                  | Bioconductor version closes: the next one is released               |
+//
+// Age alone never makes a file due, nor does a build that failed without files replace one. binary_checks also
+// refers to files, but holds none: a check is a record about a file. An object that no row refers to is not
+// returned: the policy does not say when its time would start.
+export async function dueFiles(sql: Db, at = new Date()): Promise<Due[]> {
+  const rows = await sql`with builds as (
+      select b.gh_repo, b.run_id, b.run_attempt, b.builder, b.package, b.bioc_version, b.src_sha256, b.outcome, b.decision,
+        coalesce(b.stored_at, b.received_at, b.first_seen_at) as arrived,
+        case when b.status = 'incomplete' then b.record end as unfinished,
+        -- Rows stay when their files expire, so a build goes on replacing the ones before it.
+        exists (select 1 from build_files f where (f.gh_repo, f.run_id, f.run_attempt) = (b.gh_repo, b.run_id, b.run_attempt)) as has_files
+      from build_runs b),
+    versions as (select bioc_version, lead(released) over (order by string_to_array(bioc_version, '.')::int[]) as next_released
+      from bioc_versions),
+    at as (
+      select b.*, min(arrived) filter (where has_files and package is not null and bioc_version is not null)
+          over (partition by builder, package, bioc_version order by run_id, run_attempt
+            rows between 1 following and unbounded following) as newer,
+        case when outcome = 'waiting' and decision @> '[{"rule": "deps", "ok": false}]'
+          then v.next_released::timestamp at time zone 'utc' end as closing
+      from builds b left join versions v using (bioc_version)),
+    -- Never before the build itself arrived: an older run can be delivered after a newer one.
+    ended as (
+      select *, case when newer is not null then greatest(arrived, newer) end as replaced,
+        case when closing is not null then greatest(arrived, closing) end as closed
+      from at),
+    build_refs as (
+      select e.*, f.sha256 as ref from ended e join build_files f
+        on (f.gh_repo, f.run_id, f.run_attempt) = (e.gh_repo, e.run_id, e.run_attempt) where f.sha256 is not null
+      union all select e.*, e.src_sha256 from ended e where e.src_sha256 is not null
+      -- An unfinished build's files are here, and only its record names them.
+      union all select e.*, x->>'sha256' from ended e, jsonb_array_elements(jsonb_build_array(e.unfinished->'tarball') || (e.unfinished->'binaries')) x
+        where e.unfinished is not null and x->>'sha256' is not null),
+    refs as (
+      select src_sha256 as sha256, null as builder, null::timestamptz as since, null as reason from package_versions
+      union all select sha256, null, null, null from archive_views where sha256 is not null
+      union all select a.sha256, p.origin, p.superseded_at, 'a newer version was published'
+        from published_artifacts a join publications p on p.id = a.publication_id where a.sha256 is not null
+      union all select ref, builder, least(replaced, closed), case when replaced <= closed or closed is null
+          then 'a newer build replaced it' else 'waited for a dependency until its Bioconductor version closed' end
+        from build_refs),
+    free as (
+      select sha256, max(since) as since, (array_agg(builder order by since desc, builder))[1] as builder,
+        (array_agg(reason order by since desc, builder))[1] as reason
+      from refs group by sha256 having bool_and(since is not null))
+    select 'cas/' || f.sha256 as key, c.size_bytes::float8 as bytes, f.builder, f.reason, f.since
+    from free f join cas_objects c using (sha256)
+    where f.since <= ${at}::timestamptz - make_interval(days => ${FILE_DAYS})
+    order by f.since, f.sha256`;
+  return rows as unknown as Due[];
+}
+
+// Job logs: LOG_MONTHS after the job finished, but for each builder, package, Bioconductor version and
+// config the newest log there is stays, whatever its age. A job of no known version (an r-universe build that
+// failed) counts with those of its universe.
+export async function dueLogs(sql: Db, at = new Date()): Promise<Due[]> {
+  const rows = await sql`with logs as (
+      select q.builder, q.universe, q.job, q.bytes, coalesce(r.built_at, r.first_obs_ts) as finished,
+        row_number() over (partition by r.builder, r.package, coalesce(r.bioc_version, r.universe), r.config
+          order by coalesce(r.built_at, r.first_obs_ts) desc, r.job desc) as nth
+      from capture_queue q join job_runs r using (builder, universe, job)
+      where q.kind = 'log' and q.status = 'done' and q.expired_at is null)
+    select universe, job::text as job, bytes::float8 as bytes, builder, finished as since from logs
+    where nth > 1 and finished <= ${at}::timestamptz - make_interval(months => ${LOG_MONTHS})
+    order by finished, job`;
+  return rows.map((r) => ({ key: captureKey("log", r.universe, r.job), bytes: r.bytes, builder: r.builder,
+    reason: `the job finished over ${LOG_MONTHS} months ago, and a newer log of its config is kept`, since: r.since }));
+}

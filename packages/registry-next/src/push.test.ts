@@ -122,6 +122,19 @@ test("a build is pushed: missing files, each file, the receipt; every step again
   assert.equal((await sql`select count(*)::int as n from publications`)[0].n, 0, "nothing is published");
 });
 
+test("a build is recorded with the Bioconductor version of its branch", async () => {
+  await fresh();
+  await sql`insert into bioc_versions (bioc_version, r_minor, universe) values ('3.24', '4.6', 'bioc-release'), ('3.25', '4.7', 'bioc')`;
+  const src = (branch: string | null) => ({ source: { git_url: "https://git.bioconductor.org/packages/Toy", commit: "a".repeat(40), branch } });
+  const cases: [number, object, string | null][] = [[41, src("devel"), "3.25"], [42, src("RELEASE_3_24"), "3.24"],
+    [43, { ...src(null), bioc_branch: "devel" }, "3.25"], [44, src("a-fork"), null], [45, failed, null]];
+  for (const [run, o, v] of cases) {
+    assert.equal((await post(record(run, o as Record<string, unknown>), sign(claims(run)))).status, 200);
+    assert.equal((await sql`select bioc_version as v from build_runs where run_id = ${run}`)[0].v, v, String(run));
+  }
+  await sql`delete from bioc_versions`;
+});
+
 test("identical POSTs at once record one build, and finish it once", async () => {
   await fresh();
   const t = sign(claims(2));

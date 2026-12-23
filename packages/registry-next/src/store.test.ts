@@ -382,6 +382,48 @@ test("migrations 0018 and 0019: the Worker of before goes on publishing on them,
   }
 });
 
+test("migrations 0021 and 0022: the Worker of before goes on writing on them, and no table is read under a lock that shuts it", async () => {
+  const old = await schemaBefore("0021_retention");
+  try {
+    await old.sql`insert into cas_objects (sha256, size_bytes) values (${hex("a")}, 1)`;
+    await old.sql`insert into package_versions (src_sha256, package, version, description) values (${hex("a")}, 'a', '1.0', '{}')`;
+    // As the Worker of before writes a build, a publication, a job and its capture.
+    const write = async (n: number) => {
+      await old.sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, package, version, src_sha256)
+        values ('a/b', ${n}, 1, 'x', 'stored', 'a', '1.0', ${hex("a")})`;
+      await old.sql`insert into build_files (gh_repo, run_id, run_attempt, artifact, file, sha256) values ('a/b', ${n}, 1, 's', 'f', ${hex("a")})`;
+      const [p] = await old.sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, revision)
+        values (${`3.${n}`}, 'bioc', 'a', '1.0', ${hex("a")}, 'r-universe', 1) returning id`;
+      await old.sql`insert into published_artifacts (publication_id, os, filename, sha256) values (${p.id}, 'win', 'f', ${hex("a")})`;
+      await old.sql`insert into job_runs (universe, job, first_obs_ts, last_obs_ts) values ('bioc', ${n}, now(), now())`;
+      await old.sql`insert into capture_queue (universe, job, kind) values ('bioc', ${n}, 'log')`;
+      await old.sql`update capture_queue set status = 'done', done_at = now(), last_error = null, lease = null where job = ${n}`;
+    };
+    await write(24);
+    const [first, online] = MIGRATIONS.slice(MIGRATIONS.findIndex((m) => m.id === "0021_retention"));
+    const upto = (m: typeof first) => MIGRATIONS.slice(0, MIGRATIONS.indexOf(m) + 1);
+    // A column with a default or a NOT NULL, or a checked constraint, would read or rewrite the table.
+    const files = async () => (await old.sql`select oid::regclass::text as t, relfilenode from pg_class
+      where relname in ('build_runs', 'build_files', 'published_artifacts', 'capture_queue') order by 1`).map((r) => r.relfilenode);
+    const before = await files();
+    assert.deepEqual(await migrate(old.sql, upto(first)), [first.id]);
+    assert.deepEqual(await files(), before, "no table is written anew");
+    const checked = async () => (await old.sql`select convalidated as v from pg_constraint where conname like '%_expired_check'`).map((r) => r.v);
+    assert.deepEqual(await checked(), [false, false]);
+    await write(25);
+    assert.deepEqual(await migrate(old.sql, upto(online)), [online.id]);
+    assert.deepEqual(await checked(), [true, true]);
+    assert.deepEqual((await old.sql`select indrelid::regclass::text as t, indisvalid as v from pg_index
+      where indexrelid in ('build_files_sha256'::regclass, 'build_runs_src_sha256'::regclass) order by 1`).map((r) => [r.t, r.v]),
+      [["build_files", true], ["build_runs", true]]);
+    assert.ok(online.online!.every((s) => /\bconcurrently\b|\bvalidate constraint\b/.test(s)));
+    await write(26);
+    assert.deepEqual(await migrate(old.sql, upto(online)), []);
+  } finally {
+    await old.close();
+  }
+});
+
 test("migrate() gives up on a table another transaction holds, applies nothing, and works when called again", async () => {
   const old = await testDb({ migrate: false });
   try {

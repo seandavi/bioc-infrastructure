@@ -12,9 +12,11 @@ import type { Env } from "./db.ts";
 import { fateOf } from "./builds.ts";
 import type { Fate } from "./builds.ts";
 import { storeObject } from "./ingest.ts";
-import { BUILDERS, RECORD_MAX, judge, notJsonb, parseRecord, recordFiles, recordText } from "./record.ts";
+import { branchVersion } from "./observe.ts";
+import { BUILDERS, RECORD_MAX, judge, notJsonb, parseRecord, recordBranch, recordFiles, recordText } from "./record.ts";
 import type { Builder, RecordV2, Run, Trust } from "./record.ts";
 import { verifyToken } from "./oidc.ts";
+import { biocVersions } from "./store.ts";
 
 // Cloudflare's own limit on a request body; larger files need ADR 0020's presigned uploads.
 const FILE_MAX = 100_000_000;
@@ -107,13 +109,15 @@ export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStre
   const have = await storedSizes(sql, files), missing = missingOf(files, have);
   checkSizes(files, have);
   const key = sql`gh_repo = ${b.gh_repo} and run_id = ${run.id} and run_attempt = ${run.run_attempt}`;
+  const bioc_version = branchVersion(recordBranch(rec) ?? undefined, await biocVersions(sql)) ?? null;
   try {
     await sql`insert into build_runs (gh_repo, run_id, run_attempt, builder, status, trust, reasons,
-        head_branch, package, version, record, received_at)
+        head_branch, package, version, bioc_version, record, received_at)
       values (${b.gh_repo}, ${run.id}, ${run.run_attempt}, ${b.id}, 'incomplete', ${j.trust}, ${sql.json(j.reasons)},
-        ${b.branch}, ${rec.package}, ${rec.version}, ${text}::text::jsonb, now())
+        ${b.branch}, ${rec.package}, ${rec.version}, ${bioc_version}, ${text}::text::jsonb, now())
       on conflict (gh_repo, run_id, run_attempt) do update set status = excluded.status, trust = excluded.trust,
         reasons = excluded.reasons, error = null, package = excluded.package, version = excluded.version,
+        bioc_version = excluded.bioc_version,
         record = excluded.record, received_at = excluded.received_at, updated_at = now()
       where build_runs.status in ('failed', 'refused')`;
   } catch (e) {
