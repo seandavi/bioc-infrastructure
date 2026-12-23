@@ -71,7 +71,7 @@ function checkSizes(files: File[], have: Map<string, number>) {
       throw err(422, `${f.file}: size_bytes is ${f.size_bytes}, but ${f.sha256} has ${have.get(f.sha256)} bytes`);
 }
 
-async function readRecord(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; rec: RecordV2 }> {
+export async function readRecord(body: ReadableStream<Uint8Array> | null): Promise<{ text: string; rec: RecordV2 }> {
   const text = await recordText(body);
   if (text === null) throw err(422, `record: over ${RECORD_MAX} bytes`);
   let parsed;
@@ -145,8 +145,10 @@ async function outputsMissing(sql: Sql, builder: string, jobs: RecordJob[]): Pro
 
 // POST /v1/builds. The first call records the build; any call that finds every file stored
 // finishes it, and says so again each time after.
-export async function pushBuild(sql: Sql, { b, run }: Caller, body: ReadableStream<Uint8Array> | null): Promise<Receipt> {
-  const { text, rec } = await readRecord(body);
+// Safe to run again when its connection was lost (#372), whatever was applied: the insert changes only a row
+// that is `failed` or `refused`, and leaves it `incomplete`; the update changes only one not yet `stored`; the
+// files are inserted in that update's transaction; and a job that has a row keeps it.
+export async function pushBuild(sql: Sql, { b, run }: Caller, { text, rec }: { text: string; rec: RecordV2 }): Promise<Receipt> {
   const j = judge(b, run, rec);
   if ("refused" in j) throw err(403, j.refused);
   const files = recordFiles(rec);
@@ -205,6 +207,10 @@ async function pushedRecord(sql: Sql, { b, run }: Caller, id: string): Promise<R
 // PUT /v1/builds/{id}/files/{sha256}. R2 checks the bytes against the sha256. For a file already
 // stored the body is not read, whatever it holds: `stored` says that the bytes with this sha256 are
 // here, which is true, and nothing sent can change them.
+// Safe to run again when its connection was lost (#372), though the body can be read only once: it is not
+// touched before the database has said that the file is not here, and the one write, the object's row (which
+// changes nothing when there is one, but an md5 it lacks), comes when R2 has the object. The next run finds
+// it there.
 export async function pushFile(
   env: Pick<Env, "BUCKET">, sql: Sql, who: Caller, id: string, sha256: string,
   contentLength: string | undefined, body: ReadableStream<Uint8Array> | null,
@@ -293,15 +299,21 @@ const streamFrom = (x: AsyncIterable<Uint8Array>) =>
 // are (capture.ts) under the builder's id. It is unpacked, within limits, and packed again here, so what is
 // stored can be read. For a job that has one, the body is not read. The row comes last, so an upload that dies
 // leaves none, and at worst an object that the next one overwrites. Of two at once either may be the one kept.
+// The body can be read only once, so the whole is not run again when a connection is lost: `db` (retry() in db.ts)
+// runs again what comes before it, which reads, and what comes after, which inserts a row once (#372). No
+// connection waits for the upload in between.
 export async function pushOutput(
-  env: Pick<Env, "BUCKET">, sql: Sql, who: Caller, id: string, job_id: string, kind: "log" | "check",
+  env: Pick<Env, "BUCKET">, db: <T>(run: (sql: Sql) => Promise<T>) => Promise<T>, who: Caller, id: string, job_id: string, kind: "log" | "check",
   head: { type: string | undefined; length: string | undefined }, body: ReadableStream<Uint8Array> | null,
 ): Promise<void> {
-  const rec = await pushedRecord(sql, who, id), universe = who.b.id, key = captureKey(kind, universe, job_id);
-  if (!recordJobs(rec).some((j) => String(j.job_id) === job_id))
-    throw err(422, `the record of build ${id} names no job ${job_id}`);
-  if ((await sql`select 1 from capture_queue where builder = ${universe} and universe = ${universe} and job = ${job_id}
-    and kind = ${kind}`).length) return;
+  const universe = who.b.id, key = captureKey(kind, universe, job_id);
+  const stored = await db(async (sql) => {
+    if (!recordJobs(await pushedRecord(sql, who, id)).some((j) => String(j.job_id) === job_id))
+      throw err(422, `the record of build ${id} names no job ${job_id}`);
+    return (await sql`select 1 from capture_queue where builder = ${universe} and universe = ${universe} and job = ${job_id}
+      and kind = ${kind}`).length > 0;
+  });
+  if (stored) return;
   if (head.type !== "application/gzip") throw err(422, `content-type is ${head.type ?? "missing"}, not application/gzip`);
   if (!/^\d{1,15}$/.test(head.length ?? "")) throw err(422, `content-length is ${head.length ?? "missing"}`);
   const max = kind === "log" ? LOG_MAX : CHECK_JSON;
@@ -319,8 +331,8 @@ export async function pushOutput(
   const env_bytes = kind === "check" ? null
     : await putManifest(env.BUCKET, universe, job_id, (await readHead(env.BUCKET, key, MANIFEST_SCAN))!);
   // Never 'pending', so there is nothing here for the capture drain to take.
-  await sql`insert into capture_queue (builder, universe, job, kind, status, done_at, bytes, env_bytes)
-    values (${universe}, ${universe}, ${job_id}, ${kind}, 'done', now(), ${bytes}, ${env_bytes}) on conflict do nothing`;
+  await db((sql) => sql`insert into capture_queue (builder, universe, job, kind, status, done_at, bytes, env_bytes)
+    values (${universe}, ${universe}, ${job_id}, ${kind}, 'done', now(), ${bytes}, ${env_bytes}) on conflict do nothing`);
 }
 
 // GET /v1/builds/{id}: a pushed build, or null. A run id is unique across GitHub.

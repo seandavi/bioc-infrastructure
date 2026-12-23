@@ -44,6 +44,7 @@ jobs:
         with:
           install-r: true
       - run: npm test
+      - run: python3 scripts/db-loss.py selftest
 
   # What keeps one package from another in the Linux load check, in the image it runs (#370).
   load-check:
