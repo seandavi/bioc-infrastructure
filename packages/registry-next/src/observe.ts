@@ -4,6 +4,7 @@
 // repeat, so calling it until `remaining` is 0 is the whole backfill.
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
+import { readObservation } from "./compress.ts";
 import {
   GATE_FAMILIES, binaryArtifacts, depConstraints, describe, gate, isoOrNull, packageNames, passingFamilies,
   waveGateConfig,
@@ -273,9 +274,8 @@ export async function observe(
   if (obs.processed_at) return { status: "unchanged", digest };
   const versions = await biocVersions(sql);
   if (!versions.some((v) => v.universe)) throw new Error("no Bioconductor versions yet: run refresh first");
-  const obj = await env.BUCKET.get(obs.r2_key);
-  if (!obj) throw new Error(`missing observation ${obs.r2_key}`);
-  const records = await obj.json<ObsRecord[]>();
+  const records = await readObservation<ObsRecord[]>(env.BUCKET, obs.r2_key);
+  if (!records) throw new Error(`missing observation ${obs.r2_key}`);
 
   // Planned from the database as it is now, so an interrupted call loses nothing.
   const built = versions.filter((v) => v.universe).map((v) => v.bioc_version);

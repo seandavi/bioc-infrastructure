@@ -4,7 +4,7 @@
 // drain and the row waits, backing off, rather than being passed.
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
-import { fixedLength } from "./ingest.ts";
+import { PART_BYTES, gzip, putGzipStream, readHead } from "./compress.ts";
 import { branchVersion } from "./observe.ts";
 import { biocVersions, checkRows } from "./store.ts";
 import type { BiocVersion } from "./store.ts";
@@ -21,10 +21,14 @@ const MANIFEST_SCAN = 8_000_000;
 
 const ghHeaders = (token: string) => ({ "user-agent": "bioc-registry-next", authorization: `Bearer ${token}` });
 
+const TEXT = { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" };
+
 // The log's text when saved (its head, for one streamed to R2), null when the job is gone
-// upstream. Throws when the walk should stop and retry later.
+// upstream. Throws when the walk should stop and retry later. Stored gzipped (#182), so `left`,
+// the subrequests the caller can still spend, is asked before a streamed log, whose parts are
+// counted only once its length is known.
 export async function captureLog(
-  bucket: R2Bucket, universe: string, job: string, token: string, f: typeof fetch,
+  bucket: R2Bucket, universe: string, job: string, token: string, f: typeof fetch, left: () => number = () => Infinity,
 ): Promise<string | null> {
   const gh = await f(
     `https://api.github.com/repos/r-universe/${universe}/actions/jobs/${job}/logs`,
@@ -51,12 +55,31 @@ export async function captureLog(
     // compiler warnings reaches 226MB (bioc job 121603050065, RcppEigen templates),
     // and reading that as text exceeded the isolate's 128MB on every run, wedging
     // the bioc cursor from 2026-10-26 to 2026-11-12. The manifest is read from the
-    // head, which is where the dependency installs are.
-    await bucket.put(key, fixedLength(gh.body, len), { httpMetadata: { contentType: "text/plain; charset=utf-8" } });
-    log = (await (await bucket.get(key, { range: { offset: 0, length: MANIFEST_SCAN } }))?.text()) ?? "";
+    // head, which is where the dependency installs are, kept as it streams past.
+    // At most one part per PART_BYTES of log (text does not grow gzipped), the upload's
+    // start and end, and the manifest.
+    if (left() < Math.ceil(len / PART_BYTES) + 3) {
+      await gh.body.cancel().catch(() => {});
+      throw new OutOfSubrequests(`job ${job} log: ${len} bytes need more subrequests than are left`);
+    }
+    const head = new Uint8Array(Math.min(len, MANIFEST_SCAN));
+    let seen = 0;
+    const tap = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, c) {
+        if (seen < head.length) head.set(chunk.subarray(0, head.length - seen), seen);
+        seen += chunk.length;
+        c.enqueue(chunk);
+      },
+      // What FixedLengthStream did before the log was compressed: a short body stores nothing.
+      flush(c) {
+        if (seen !== len) c.error(new Error(`job ${job} log: ${seen} bytes, content-length ${len}`));
+      },
+    });
+    await putGzipStream(bucket, key, gh.body.pipeThrough(tap), TEXT);
+    log = new TextDecoder().decode(head.subarray(0, Math.min(seen, head.length)));
   } else {
     log = await gh.text();
-    await bucket.put(key, log, { httpMetadata: { contentType: "text/plain; charset=utf-8" } });
+    await bucket.put(key, await gzip(log), { httpMetadata: TEXT });
   }
   const manifest = buildManifest(log);
   // Skipped when it found nothing: a log with no install section says nothing
@@ -171,8 +194,8 @@ export async function captureCheck(
 ): Promise<boolean> {
   const logs = await fetchCheckLogs(universe, artifact, token, f);
   if (!logs || !Object.keys(logs).length) return false;
-  await bucket.put(`checks/${universe}/${job}.json`, JSON.stringify(logs), {
-    httpMetadata: { contentType: "application/json" },
+  await bucket.put(`checks/${universe}/${job}.json`, await gzip(JSON.stringify(logs)), {
+    httpMetadata: { contentType: "application/json", contentEncoding: "gzip" },
   });
   return true;
 }
@@ -295,9 +318,10 @@ export const SUBREQUESTS = 10_000;
 export const SUBREQUEST_MARGIN = 500;
 // A drain's budget when none is given: the default 50 logs (6 each) and 50 checks (~15 each) fit.
 export const DRAIN_SUBREQUESTS = 1_500;
-// The most a log can spend (R2 head, the API and its redirect, the put, the manifest's get and
-// put; one already in the bucket, its head and, a failed build's, a get of its first lines),
-// claimed before starting it so it never stops between writing the log and its manifest. A
+// The most a log held as text can spend (R2 head, the API and its redirect, the put, the
+// manifest's put; one already in the bucket, its head and, a failed build's, a get of its first
+// lines), claimed before starting it so it never stops between writing the log and its manifest.
+// A streamed log's multipart upload is claimed once its length is known (captureLog's `left`). A
 // check writes only at the end, so one stopped part way leaves nothing behind.
 const LOG_SUBREQUESTS = 6;
 
@@ -408,12 +432,12 @@ export async function drain(
       const key = captureKey(c.kind, c.universe, c.job);
       let log: string | null = null;
       const saved = await m.bucket.head(key) ? "present"
-        : c.kind === "log" ? (log = await captureLog(m.bucket, c.universe, c.job, token, m.fetch)) !== null && "done"
+        : c.kind === "log" ? (log = await captureLog(m.bucket, c.universe, c.job, token, m.fetch, m.left)) !== null && "done"
         : c.artifact !== null && await captureCheck(m.bucket, c.universe, c.job, c.artifact, token, m.fetch) && "done";
       // A failed build's Bioconductor version, from its own log: the branch the log names, only
       // when the log's commit is the failure's. Otherwise unknown (null).
       if (saved && c.kind === "log" && c.failure) {
-        log ??= (await (await m.bucket.get(key, { range: { offset: 0, length: LOG_HEAD } }))?.text()) ?? "";
+        log ??= (await readHead(m.bucket, key, LOG_HEAD)) ?? "";
         const { ref, branch } = logBuild(log, c.universe);
         versions ??= await biocVersions(sql);
         const v = branchVersion(branch ?? undefined, versions) ?? null;

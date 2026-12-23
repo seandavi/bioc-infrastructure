@@ -10,6 +10,8 @@ import {
 import type { JobRun } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
+import { gzip } from "./compress.ts";
+import { gunzipSync } from "node:zlib";
 
 const db = await testDb();
 const fresh = await testDb({ migrate: false });
@@ -242,6 +244,24 @@ test("GET /logs, /checks and /builds serve captures by job id alone, from the bu
     const res = await get(path);
     assert.ok(res.status === 400 || res.status === 404, path);
   }
+});
+
+test("GET /logs and /checks: a capture stored gzipped is sent as gzip when accepted, as text otherwise", async () => {
+  const { bucket } = testBucket();
+  await bucket.put("logs/bioc/125.txt", await gzip("a gzipped log"), { httpMetadata: { contentEncoding: "gzip" } });
+  await bucket.put("checks/bioc/125.json", await gzip(JSON.stringify({ "00check.log": "Status: OK" })),
+    { httpMetadata: { contentEncoding: "gzip" } });
+  const get = (path: string, headers: Record<string, string> = {}) => app.request(path, { headers }, { ...env, BUCKET: bucket });
+  const gz = await get("/logs/125", { "accept-encoding": "gzip, br" });
+  assert.equal(gz.status, 200);
+  assert.equal(gz.headers.get("content-encoding"), "gzip");
+  assert.equal(gz.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(gz.headers.get("access-control-allow-origin"), "*");
+  assert.equal(gunzipSync(new Uint8Array(await gz.arrayBuffer())).toString(), "a gzipped log");
+  const text = await get("/logs/125");
+  assert.equal(text.headers.get("content-encoding"), null);
+  assert.equal(await text.text(), "a gzipped log");
+  assert.deepEqual(await (await get("/checks/125")).json(), { "00check.log": "Status: OK" });
 });
 
 test("GET /data/history/package_changes.parquet: whole, by range, HEAD, CORS, and 404 before the first build", async () => {
