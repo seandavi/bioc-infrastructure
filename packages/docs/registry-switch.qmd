@@ -16,7 +16,7 @@ instead of from the legacy build system (BBS). Every step and every test below c
 measurement that makes it necessary. Measurements are from 2026-09-28 unless another date
 is given, and are reproducible
 with the scripts in
-[`evidence/registry-switch/`](https://github.com/seandavi/bioc-infrastructure/tree/main/evidence/registry-switch).
+[`evidence/registry-switch/`](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/docs/evidence/registry-switch).
 Tracked in [bioc-infrastructure#35](https://github.com/seandavi/bioc-infrastructure/issues/35).
 :::
 
@@ -87,7 +87,8 @@ dependencies aren't resolvable.
 
 **3. Versions that fail in r-universe lag.** 153 release and 124 devel entries were seeded
 once from Bioconductor's own builds for packages that fail in r-universe's environment. A
-seed is replaced only when r-universe builds a newer version that passes the gate. Today 3
+seed is replaced only when r-universe builds its version, or a newer one, and that build passes the
+gate (until 2026-10-25, only a newer one). Today 3
 release and 8 devel packages are behind `bioconductor.org`, including `biomaRt`, `DOSE` and
 `CNVRanger`. Asked through the registry's own `POST /gate`, every one of them is blocked
 by a rule, which is what the gate is for: the newer version fails to build in r-universe

@@ -1,7 +1,7 @@
 ---
 title: "The propagation gate: what bioc-registry publishes, and why"
 date: 2026-08-04
-date-modified: 2026-11-24
+date-modified: 2026-12-23
 ---
 
 r-universe and bioc-build build Bioconductor packages. Only some of those builds become what
@@ -37,11 +37,13 @@ with three callers and no gating anywhere else:
 
 | Caller | Producer | Config |
 |---|---|---|
-| `evaluate()` in [`src/index.ts`](https://github.com/seandavi/bioc-registry/blob/f10719e/src/index.ts#L536-L589), on every r-universe wave | r-universe | gating R from `config.yaml`, `replace_seed: false` |
+| `evaluate()` in [`src/index.ts`](https://github.com/seandavi/bioc-registry/blob/f10719e/src/index.ts#L536-L589), on every r-universe wave | r-universe | gating R from `config.yaml`, `replace_seed: true` |
 | `POST /publish` (maintenance key required) | bioc-build | the R version bioc-build's image ships, `replace_seed: true`, plus manifest rules |
 | `POST /gate` (public, read-only) | whatever the caller sends | defaults as for r-universe |
 
-Everything below is read from bioc-registry at commit `f10719e` (main, 2026-09-28). A
+Everything below is read from bioc-registry at commit `f10719e` (main, 2026-09-28), except
+`replace_seed` for r-universe: it was `false` at that commit and has been `true` since 2026-10-25
+([bioc-registry#78](https://github.com/seandavi/bioc-registry/issues/78)). A
 candidate propagates when **every** rule passes. Each decision returns every rule's verdict,
 pass or fail, under these names:
 
@@ -63,9 +65,9 @@ pass or fail, under these names:
    verdict. A caller could set it to `blocking`, and then `ERROR`/`FAIL` would block.
 4. **`version-parse`**: the version is digits separated by `.` or `-`.
 5. **`version-gate`**: the version is a strict bump over the one in the propagation index,
-   or the package is new. A push without a bump never propagates. With `replace_seed`
-   (bioc-build only), a build at the same version may also replace a `bioconductor` seed;
-   r-universe must bump.
+   or the package is new. A push without a bump doesn't propagate, with one exception: with
+   `replace_seed` (set for both producers, and the default of `POST /gate`), a build at the same
+   version replaces a `bioconductor` seed, once.
 6. **`manifest-state`, `manifest-git-url`, `manifest-stream`, `manifest-component`**
    (bioc-build only): the package's entry in
    [bioc-manifest](https://github.com/seandavi/bioc-manifest), read at the commit the build
@@ -111,8 +113,8 @@ What this gate does **not** check, and the [legacy production gate or the push h
 ### Binaries that arrive after publication
 
 The gate decides binaries in the wave that first publishes a version, and `version-gate` keeps
-that version out of every later wave. Since bioc-registry#50 (PR #51, merged 2026-09-29
-02:30 UTC), every wave ends with a top-up
+that version out of every later wave (a seed's version gets in once more, to replace the seed).
+Since bioc-registry#50 (PR #51, merged 2026-09-29 02:30 UTC), every wave ends with a top-up
 ([`topUpBinaries`](https://github.com/seandavi/bioc-registry/blob/f10719e/src/repo.ts#L268-L288),
 [`topUp`](https://github.com/seandavi/bioc-registry/blob/f10719e/src/index.ts#L700-L722)):
 
@@ -144,8 +146,8 @@ because an example reaches a network service the runner cannot (about 300 when m
 2026-08-04; 277 seeded entries today). They are copied from Bioconductor's repository for the
 universe's branch: the devel repository for `bioc`, the release repository for
 `bioc-release` (`seedPlan()` in `src/index.ts`). Seeding only fills holes. A seed is replaced
-by an r-universe build when the maintainer bumps the version, or by a bioc-build build at the
-same version.
+by the first r-universe or bioc-build build of its version, or of a newer one, that passes the
+gate.
 
 ## What r-universe already computes
 
@@ -218,7 +220,7 @@ any version change. Most of that churn carries no new source.
 | Described from | conversation with a core team member, 2026-08-04, not re-verified since | the code, pinned at commit [`f10719e`](https://github.com/seandavi/bioc-registry/tree/f10719e) |
 | Provenance check | source sha must match what `nebbiolo1` built | none for r-universe: pushes to `git.bioconductor.org` are assumed hook-checked upstream |
 | Check verdict | "the check is clean": one all-or-nothing verdict; the source does not say it covers more than one platform | per platform family on the gating R; at least one family must pass |
-| Version rule | version must match `nebbiolo1`'s build | strict bump over the last propagated version |
+| Version rule | version must match `nebbiolo1`'s build | strict bump over the last propagated version, or the same version when that is a seed |
 | Dependency rule | unknown | hard deps that this registry publishes must be satisfiable |
 | BiocCheck | advisory | advisory, recorded on the index entry |
 | Late binaries | unknown | added by top-up at the same version |

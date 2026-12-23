@@ -457,7 +457,7 @@ read on 2026-10-02.
 
 | # | Invariant | Why | Source |
 |---|---|---|---|
-| I1 | Judge search against written-down information needs in a fixed, versioned test set; tune on a separate set | Relevance is judged against the need, not the query; tuning on the reported set overstates quality | [IIR ch. 8](https://nlp.stanford.edu/IR-book/html/htmledition/information-retrieval-system-evaluation-1.html) |
+| I1 | Judge search against written-down information needs in a fixed, versioned test set; tune on a separate set | Relevance is judged against the need, not the query; tuning on the reported set overstates quality | [IIR ch. 8](https://web.archive.org/web/20260717120336/https://nlp.stanford.edu/IR-book/html/htmledition/information-retrieval-system-evaluation-1.html) |
 | I2 | Query logs are an evaluation input: track zero-result queries and reformulations | The most overlooked source of search problems; fixes are synonyms and "best bets" | [NN/g](https://www.nngroup.com/articles/search-log-analysis/) |
 | I3 | An index is derived: rebuilt from the sources of truth, never edited, stamped with its inputs | Fixes belong upstream; a lost index costs a rebuild | [Pagefind](https://pagefind.app/docs/), [crates.io policy](https://rust-lang.github.io/rfcs/3463-crates-io-policy-update.html) |
 | I4 | Publish bulk, static, versioned files first; every interface is a consumer of them | crates.io points heavy users at a daily dump and rate-limits its API; R2 egress is free | [crates.io policy](https://rust-lang.github.io/rfcs/3463-crates-io-policy-update.html), [R2 pricing](https://developers.cloudflare.com/r2/pricing/) |
