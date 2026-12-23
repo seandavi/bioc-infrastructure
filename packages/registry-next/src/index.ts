@@ -333,7 +333,7 @@ const OUTPUTS = [
 for (const { kind, what, limit } of OUTPUTS)
   app.openapi(createRoute({
     method: "put", path: `/v1/builds/{id}/jobs/{job_id}/${kind}`, security: [{ ActionsOidc: [] }],
-    summary: `Push what one job of a build wrote: ${what}, gzipped. Idempotent: the first one stays.`,
+    summary: `Push what one job of a build wrote: ${what}, gzipped. Once it is stored, sending it again changes nothing.`,
     description: "For any job of the build's record, `inherited` or not. Content-Length is required. "
       + `It is then at /${kind}s/{job}${kind === "log" ? ", and the build environment it names at /builds/{job}" : ""}.`,
     request: {
