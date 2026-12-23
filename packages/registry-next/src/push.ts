@@ -229,45 +229,70 @@ export async function pushFile(
 // ---------- what its jobs wrote ----------
 
 // A log gzipped, and unpacked: GitHub's largest seen is 226 MB. Check output: its text in all and per file,
-// and the JSON that carries it, whose escapes take room too. It is held in memory, a log never is.
+// and the JSON that carries it, whose escapes take room too. One file of it is held in memory, of a log none.
 const LOG_MAX = 50_000_000, LOG_UNPACKED = 1_000_000_000;
-const CHECK_TEXT = 16_000_000, CHECK_FILE = 4_000_000, CHECK_JSON = 24_000_000;
+const CHECK_TEXT = 16_000_000, CHECK_FILE = 4_000_000, CHECK_JSON = 24_000_000, CHECK_FILES = 10_000;
 
-// The files of a check output, as sent: a JSON object of file name -> text.
-async function checkFilesOf(body: ReadableStream<Uint8Array>): Promise<[string, string][]> {
+// What may follow what in a check output, outside its strings: N a file's name, T its text, ^ the start.
+const CHECK_SHAPE = new Set(["^{", "{N", "N:", ":T", "T,", ",N", "T}"]);
+
+// A check output as sent, a JSON object of file name -> text, checked and passed on a string at a time. JSON.parse
+// only ever sees one string, of a length already counted. Parsed whole, 24 MB of "[]," took 500 MB in workerd, and
+// a valid one up to 240 (measured 2026-12-23); this takes a heap of 48.
+async function* checkOutput(body: ReadableStream<Uint8Array>): AsyncGenerator<Uint8Array> {
   const utf8 = new TextDecoder(), bytes = new TextEncoder();
-  let text = "", doc: unknown, size = 0;
-  for await (const chunk of gunzip(body, CHECK_JSON)) text += utf8.decode(chunk, { stream: true });
-  try {
-    doc = JSON.parse(text + utf8.decode());
-  } catch {
-    throw err(422, "check: not JSON");
+  let last = "^", files = 0, size = 0, name = "";
+  // The string being read: as sent, its length (an escape counts as one), and where in an escape it is.
+  let inside = false, raw = "", n = 0, escaped = false, hex = 0;
+  for await (const chunk of gunzip(body, CHECK_JSON)) {
+    let from = 0;
+    for (let i = 0; i < chunk.length; i++) {
+      const c = chunk[i];
+      if (!inside) {
+        if (c === 0x20 || c === 0x0a || c === 0x0d || c === 0x09) continue;
+        inside = c === 0x22;
+        const next = !inside ? String.fromCharCode(c) : last === ":" ? "T" : "N";
+        if (!CHECK_SHAPE.has(last + next)) throw err(422, "check: not a JSON object of file name -> text, with a file");
+        [last, from, raw, n] = [next, i, "", 0];
+      } else if (escaped) [escaped, hex] = [false, c === 0x75 ? 4 : 0];
+      else if (hex) hex--;
+      else if (c !== 0x22) {
+        escaped = c === 0x5c;
+        if (++n > CHECK_FILE) throw err(413, `check: ${last === "T" ? name.slice(0, 200) : "a file name"} is over ${CHECK_FILE} bytes`);
+      } else {
+        inside = false;
+        raw += utf8.decode(chunk.subarray(from, i + 1));
+        let text: string;
+        try {
+          text = JSON.parse(raw);
+        } catch {
+          throw err(422, "check: not JSON");
+        }
+        if (last === "N") {
+          name = text;
+          if (++files > CHECK_FILES) throw err(413, `check: over ${CHECK_FILES} files`);
+        } else {
+          const length = bytes.encode(text).length;
+          if (length > CHECK_FILE) throw err(413, `check: ${name.slice(0, 200)} is over ${CHECK_FILE} bytes`);
+          if ((size += length) > CHECK_TEXT) throw err(413, `check: over ${CHECK_TEXT} bytes of text`);
+        }
+        yield bytes.encode(last === "T" ? `:${raw}` : `${files > 1 ? "," : "{"}${raw}`);
+      }
+    }
+    if (inside) raw += utf8.decode(chunk.subarray(from), { stream: true });
   }
-  const files = doc && typeof doc === "object" && !Array.isArray(doc) ? Object.entries(doc) : [];
-  if (!files.length || files.some(([, v]) => typeof v !== "string")) throw err(422, "check: not a JSON object of file name -> text, with a file");
-  for (const [name, v] of files) {
-    const n = bytes.encode(v).length;
-    if (n > CHECK_FILE) throw err(413, `check: ${name.slice(0, 200)} is over ${CHECK_FILE} bytes`);
-    if ((size += n) > CHECK_TEXT) throw err(413, `check: over ${CHECK_TEXT} bytes of text`);
-  }
-  return files;
+  if (last !== "}") throw err(422, "check: not JSON");
+  yield bytes.encode("}");
 }
-// Written a file at a time, so that the whole is not in memory a second time.
-function checkJson(files: [string, string][]): ReadableStream<Uint8Array> {
-  const bytes = new TextEncoder();
-  let i = 0;
-  return new ReadableStream({
-    pull(c) {
-      const f = files[i];
-      c.enqueue(bytes.encode(f ? `${i++ ? "," : "{"}${JSON.stringify(f[0])}:${JSON.stringify(f[1])}` : "}"));
-      if (!f) c.close();
-    },
-  });
-}
+
+// workerd has it, its types do not.
+const streamFrom = (x: AsyncIterable<Uint8Array>) =>
+  (ReadableStream as unknown as { from(x: AsyncIterable<Uint8Array>): ReadableStream<Uint8Array> }).from(x);
 
 // PUT /v1/builds/{id}/jobs/{job_id}/{log,check}: one job's log or check output, gzipped, kept as r-universe's
 // are (capture.ts) under the builder's id. It is unpacked, within limits, and packed again here, so what is
-// stored can be read. The first one stays: for a job that has one, the body is not read.
+// stored can be read. The first one stays: for a job that has one, the body is not read, and of several at once
+// the first complete one is kept.
 export async function pushOutput(
   env: Pick<Env, "BUCKET">, sql: Sql, who: Caller, id: string, job_id: string, kind: "log" | "check",
   head: { type: string | undefined; length: string | undefined }, body: ReadableStream<Uint8Array> | null,
@@ -281,24 +306,40 @@ export async function pushOutput(
   if (!/^\d{1,15}$/.test(head.length ?? "")) throw err(422, `content-length is ${head.length ?? "missing"}`);
   const max = kind === "log" ? LOG_MAX : CHECK_JSON;
   if (Number(head.length) > max) throw err(413, `${kind}: over ${max} bytes gzipped`);
-  // Already in the bucket: a call that stopped before it wrote the row.
-  if (!await env.BUCKET.head(key)) {
+  // The object and its row, in one transaction that inserts the row first: another call's insert waits for this one
+  // to commit, and then does nothing, or takes over when it failed or died. So the row is never seen before the
+  // object is there, nor as 'pending'. True when this call wrote it.
+  // ponytail: Postgres gives up on a call that is silent for a minute; one whose R2 request still lands after that
+  // could replace the log of the next. Keep the etag in the row if that is ever seen.
+  const settle = (store?: () => Promise<unknown>) => sql.begin(async (tx) => {
+    await tx`set local idle_in_transaction_session_timeout = '60s'`;
+    if (!(await tx`insert into capture_queue (builder, universe, job, kind, status, done_at)
+      values (${universe}, ${universe}, ${job_id}, ${kind}, 'done', now()) on conflict do nothing returning 1`).length) return false;
+    // There without a row: from a call that stopped before it committed.
+    let stored = await env.BUCKET.head(key);
+    const wrote = !stored;
+    if (!stored) {
+      await store!();
+      stored = await env.BUCKET.head(key);
+    }
+    const env_bytes = kind === "check" ? null
+      : await putManifest(env.BUCKET, universe, job_id, (await readHead(env.BUCKET, key, MANIFEST_SCAN))!);
+    await tx`update capture_queue set bytes = ${stored!.size}, env_bytes = ${env_bytes}
+      where builder = ${universe} and universe = ${universe} and job = ${job_id} and kind = ${kind}`;
+    return wrote;
+  }) as Promise<boolean>;
+  if (await env.BUCKET.head(key)) await settle();
+  else {
     const sent = body ?? new Blob([]).stream();
     try {
-      await (kind === "log" ? putGzipStream(env.BUCKET, key, gunzip(sent, LOG_UNPACKED), TEXT, undefined, true)
-        : putGzipStream(env.BUCKET, key, checkJson(await checkFilesOf(sent)), { contentType: "application/json" }, undefined, true));
+      await (kind === "log" ? putGzipStream(env.BUCKET, key, gunzip(sent, LOG_UNPACKED), TEXT, undefined, settle)
+        : putGzipStream(env.BUCKET, key, streamFrom(checkOutput(sent)), { contentType: "application/json" }, undefined, settle));
     } catch (e) {
       if (e instanceof TooLong) throw err(413, `${kind}: ${e.message}`);
       if (e instanceof NotGzip) throw err(422, `${kind}: not whole gzip: ${e.message}`);
       throw e;
     }
   }
-  // From what is stored, whichever call stored it.
-  const bytes = (await env.BUCKET.head(key))!.size;
-  const env_bytes = kind === "check" ? null
-    : await putManifest(env.BUCKET, universe, job_id, (await readHead(env.BUCKET, key, MANIFEST_SCAN))!);
-  await sql`insert into capture_queue (builder, universe, job, kind, status, done_at, bytes, env_bytes)
-    values (${universe}, ${universe}, ${job_id}, ${kind}, 'done', now(), ${bytes}, ${env_bytes}) on conflict do nothing`;
 }
 
 // GET /v1/builds/{id}: a pushed build, or null. A run id is unique across GitHub.
