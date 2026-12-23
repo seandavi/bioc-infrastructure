@@ -222,10 +222,25 @@ export async function captureCheck(
 // every consumer regexing a log that runs to 9MB.
 export type BuildManifest = { image?: string; repos: string[]; deps: Record<string, string> };
 
+// Holds only the stretches between long lines, never a list of all lines: a package can print millions.
+export function withoutLongLines(text: string, max = 2_000): string {
+  let kept = "", from = 0;
+  for (let at = 0; at < text.length;) {
+    let end = text.indexOf("\n", at);
+    if (end < 0) end = text.length;
+    if (end - at > max) {
+      kept += text.slice(from, at);
+      from = end + 1;
+    }
+    at = end + 1;
+  }
+  return kept + text.slice(from);
+}
+
 export function buildManifest(log: string): BuildManifest {
   // What is looked for stands on short lines, and the patterns below take time quadratic in a line's length:
   // hours, for one of 8 MB that a package made for it.
-  log = log.split("\n").filter((line) => line.length <= 2_000).join("\n");
+  log = withoutLongLines(log);
   // Name and digest are captured independently: a job pulls one image, and the
   // "Digest:" line docker prints does not repeat the name next to it.
   const image = /((?:ghcr|docker)\.io\/[a-z0-9._\-/]+):[a-z0-9._-]+/i.exec(log)?.[1];
