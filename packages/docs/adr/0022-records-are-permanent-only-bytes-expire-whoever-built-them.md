@@ -1,0 +1,161 @@
+# 0022 — Records are permanent; only bytes expire, by the same rules for every builder
+
+- **Status:** Draft, not in use yet: nothing is deleted. While it is a draft, this ADR is edited in
+  place and each edit is dated under [Revisions](#revisions).
+- **Date:** 2026-12-23
+- **Issues:** [#385](https://github.com/seandavi/bioc-infrastructure/issues/385) (the policy),
+  [#384](https://github.com/seandavi/bioc-infrastructure/issues/384) (builders push logs and check
+  output), [#386](https://github.com/seandavi/bioc-infrastructure/issues/386) (what the database must
+  record), [#387](https://github.com/seandavi/bioc-infrastructure/issues/387) (copying r-universe
+  builds that wait for a dependency),
+  [#388](https://github.com/seandavi/bioc-infrastructure/issues/388) (the cleanup job)
+- **Related:** [ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)
+  (one gate),
+  [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html)
+  (builders push)
+
+## Context
+
+The registry has no retention policy. Nothing it stores about a build is ever deleted. On 2026-12-23
+its bucket held 844 GB, about $13 a month at R2's list price of $0.015 per GB-month. Its main
+prefixes:
+
+| Prefix | Objects | GB | Holds |
+|---|---|---|---|
+| `cas/` | 61,944 | 413 | Package files, each stored once by sha256 |
+| `obs/` | 6,724 | 199 | r-universe API snapshots |
+| `logs/` | 427,521 | 157 | Job logs |
+| `checks/` | 412,097 | 48 | Check output |
+| `docs/` | 70,136 | 13 | Documents read out of source packages |
+| `builds/` | 427,449 | 1 | Build environments |
+
+The job history starts on 2026-08-08. Since then logs have grown by roughly 1.1 GB a day and check
+output by 0.35 GB. Building every software package on commits would add an estimated 0.65 GB of
+package files a day.
+
+Builds now come from more than one builder, and each upstream deletes on its own schedule:
+
+- **GitHub** deletes our builders' logs and check output after 90 days, the maximum. After that we
+  know that a build failed, but not why.
+- **r-universe** deletes a replaced file within days. We asked for files that its API had listed on
+  seven past dates and no longer lists, up to 60 of each kind and universe. Every one was a 404,
+  including those still listed 6 days earlier.
+
+A good build can also wait a long time. A package can pass all its own checks and be held back by the
+gate's `deps` rule, because a dependency is not published yet. On 2026-12-23:
+
+| | 3.25 | 3.24 |
+|---|---|---|
+| Blocked by `deps`, some by other rules too | 634 | 114 |
+| Blocked **only** by `deps` | 633 | 114 |
+| Half of those have waited at least | 24 days | 27 days |
+
+## Decision
+
+### Principles
+
+1. **What a thing is, and whether it was published, decides how long it is kept.** Which builder made
+   it never does.
+2. **Records are permanent.** Only bytes expire. The record then says that they expired, when, and
+   their sha256.
+3. **The registry applies the policy**, from one definition in its code. Builders send no expiry
+   dates. An upstream's own expiry is only a deadline for copying.
+4. **When rules disagree, the longest wins.** A file is stored once and can belong to several builds,
+   so it goes only when nothing that is kept refers to it.
+
+### How long each class is kept
+
+| Class | Kept | Clock starts |
+|---|---|---|
+| Records: build records, job verdicts, gate decisions, publications, binary checks | Forever | |
+| Source packages that were ever published, and their `docs/` | Forever | |
+| All other package files: published binaries, and source packages and binaries that were never published | 90 days | When the file is replaced, or can no longer be published |
+| Check output and build environments | Forever | |
+| Job logs | 18 months, about three Bioconductor releases | When the job finished |
+
+### When the 90 days start
+
+Age alone never expires a package file.
+
+| Package file | The 90 days start when |
+|---|---|
+| Passes its own checks, blocked by a dependency | A newer build replaces it, or its Bioconductor version closes |
+| Report-only | A newer build replaces it |
+| Failed its own checks, or incomplete | A newer build replaces it |
+| Published binary | A newer published one replaces it |
+
+- **A build is replaced** by a newer one of the same builder, package and Bioconductor version that
+  has files. A failed build without files replaces nothing.
+- **A newer build, not a newer version.** The same version is sometimes built again, for example for
+  a new R.
+- **A Bioconductor version closes** when the next one is released.
+
+### What stays whatever its age
+
+- **A binary that nothing replaced.** The final binaries of every closed release stay installable with
+  BiocManager.
+- **The newest log** for each builder, package, Bioconductor version and config. Failed r-universe
+  builds whose Bioconductor version is unknown are grouped by universe.
+
+### Only the maintainer turns deletion on
+
+A cleanup job finds what is due and reports it, by class and by builder. It starts as a dry run. The
+maintainer reviews the report and turns deletion on as a separate step. Before that, r-universe's
+builds that wait only for a dependency must be copied (#387).
+
+### What this does not cover
+
+Archived releases' metadata, `packages/`, `pkg/` and `history/` are not build output from a builder.
+`obs/` is r-universe's raw input, and `package_changes.parquet` is still rebuilt from it. It is decided
+with [#347](https://github.com/seandavi/bioc-infrastructure/issues/347).
+
+## Why not something else
+
+- **Age alone.** It is simpler, but it would delete good builds that are still waiting for a
+  dependency, and the current binaries of packages that rarely change.
+- **Everything forever.** That is what happens today, and $13 a month does not force a change. But a
+  replaced binary can go: `PACKAGES` lists only the current version, and the registry stops serving the
+  old binary's path. The 90 days leave time to roll back, and the source stays, so the old version can
+  be built again. Job logs are the class that grows fastest, and the newest of each kind stays.
+- **The upstream's own expiry.** The same kind of file would then be kept for days or for 90 days,
+  depending on who built it. r-universe's few days leave no time for a rollback, and GitHub's 90 days
+  run from the build, not from its replacement.
+
+## Consequences
+
+- Deletion can wait: no job log is due before February 2028.
+- Copying cannot wait, because the upstreams delete on their own schedules. Builders push their logs
+  and check output with the build (#384), and the logs of builds already pushed have to be copied by
+  mid-March 2027. Copying the r-universe builds that wait only for a dependency takes about 16 GB, or
+  $0.24 a month (#387).
+- 90 days after a binary is replaced, that version can be had only by building it from source.
+- Check output has no limit in time and keeps growing. New logs and check output are stored gzipped
+  since [#389](https://github.com/seandavi/bioc-infrastructure/pull/389), so the growth above should
+  slow down. By how much is not measured.
+- Expired is not missing. Readers get an answer that says "expired", not a plain 404. A builder that
+  repeats a push whose files expired still gets its receipt and is not asked for them again.
+- The cleanup job has to know every table that refers to a file, and so does each new one. It also has
+  to be safe against a push that arrives while it deletes (#388).
+
+## Open
+
+The issues do not settle these:
+
+- **Report-only and failed builds of a closed version.** Closing starts the clock only for builds
+  blocked by a dependency. Read literally, the last report-only or failed build of a package in each
+  version is kept forever.
+- **Builds blocked by another gate rule.** A build that passes its own checks but is held back by a rule
+  other than `deps` is in none of the rows above.
+- **A new version published without a binary for some platform.** Whether that replaces the older
+  binary, or only a newer binary does.
+- **A builder that is renamed, or a package that moves to another builder.** A build is replaced only by
+  the same builder's. Whether a renamed builder is the same one is not said, nor what starts the clock
+  for the old builder's last build.
+- **Files that nothing refers to.** No rule says when their time starts. The orphan check of #388 only
+  reports objects that have no row in the database.
+- **`docs/` of source packages that were never published.** Only those of published ones have a rule.
+- **`obs/`.** Compressing it may be enough.
+
+## Revisions
+
+- 2026-12-23: first draft.
