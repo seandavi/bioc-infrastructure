@@ -44,6 +44,7 @@ import {
   type Routes,
   type SiteConfig,
 } from "./keys.ts";
+import { docsKeys, docsTarget, unwantedScript } from "./docs.ts";
 import { REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
@@ -155,6 +156,14 @@ async function buildSha(env: Env, routes: Routes | null): Promise<string | null>
 /** Does a page exist, by probeKeys: the mirror key in production, the build (and the archive) in dev. */
 async function has(env: Env, key: string): Promise<boolean> {
   const cfg = siteConfig(env.SITE_ENV);
+  if (cfg.registry && env.REGISTRY) {
+    const vs = await registryVersions(env);
+    const t = vs && docsTarget(`/${key}`, vs);
+    if (t) {
+      for (const k of await docsKeys(env.REGISTRY, t)) if (await env.REGISTRY.head(k)) return true;
+      return false;
+    }
+  }
   const sha = cfg.mirrorFallback ? null : await buildSha(env, await routesFor(env));
   for (const k of probeKeys(key, sha, cfg)) if (await bucketFor(env, k).head(k)) return true;
   return false;
@@ -240,7 +249,7 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // Dev: the registry's repositories from its bucket, Linux binaries and
   // their container aliases included, ahead of the proxy.
   if (cfg.registry && env.REGISTRY) {
-    const res = await registryFile(req, env, ctx, url, linux ?? path, t0);
+    const res = (await registryFile(req, env, ctx, url, linux ?? path, t0)) ?? (await registryDoc(req, env, ctx, path, t0));
     if (res) return res;
   }
   if (linux) return linuxBinary(req, env, ctx, linux, t0);
@@ -501,6 +510,43 @@ async function registryFile(req: Request, env: Env, ctx: ExecutionContext, url: 
   return out.res;
 }
 
+/**
+ * A package's document (docs.ts), or null to fall through. The path stays the
+ * same when the package's next version replaces it, so five minutes of cache
+ * and never the edge's.
+ */
+async function registryDoc(req: Request, env: Env, ctx: ExecutionContext, path: string, t0: number): Promise<Response | null> {
+  const vs = await registryVersions(env);
+  const t = vs && docsTarget(path, vs);
+  if (!t) return null;
+  const html = /\.html?$/i.test(path);
+  // HTML is rewritten on the way out, so a range of what is stored is not a range of what is sent.
+  const headers = new Headers(req.headers);
+  if (html) headers.delete("range");
+  const keys = await docsKeys(env.REGISTRY!, t);
+  let { res, key, size } = await fromR2(new Request(req, { headers }), env, keys, env.REGISTRY);
+  if (key) {
+    res.headers.set("cache-control", "public, max-age=300");
+    if (t.text) res.headers.set("content-type", "text/plain; charset=utf-8");
+    if (html) {
+      res.headers.delete("content-length");
+      res.headers.delete("accept-ranges");
+      size = undefined;
+      if (res.status === 200 && res.body) {
+        res = new HTMLRewriter()
+          .on("script[src]", {
+            element(el) {
+              if (unwantedScript(el.getAttribute("src")!)) el.remove();
+            },
+          })
+          .transform(res);
+      }
+    }
+  }
+  log(env, ctx, req, res.status, res.status === 206 ? "RANGE" : "MISS", res, t0, size ?? null);
+  return res;
+}
+
 // ponytail: 302 like the origin's observed answer, not a 301 -- browsers keep 301s forever.
 function slashRedirect(env: Env, ctx: ExecutionContext, req: Request, url: URL, t0: number): Response {
   log(env, ctx, req, 302, "REDIRECT", null, t0);
@@ -514,17 +560,18 @@ async function fromR2(
   req: Request,
   env: Env,
   keys: string[],
+  from?: R2Bucket,
 ): Promise<{ res: Response; key: string | null; size?: number }> {
   for (const key of keys) {
     let obj: R2Object | R2ObjectBody | null;
     try {
-      obj = await bucketFor(env, key).get(key, { onlyIf: req.headers, range: req.headers });
+      obj = await (from ?? bucketFor(env, key)).get(key, { onlyIf: req.headers, range: req.headers });
     } catch (e) {
       // R2 throws on a range past the end of the object (10039); uncaught, the
       // client got a 500. Answer as Apache does (issue #28) -- typically a
       // client resuming a download it already has in full.
       if (!String(e).includes("(10039)")) throw e;
-      const head = await bucketFor(env, key).head(key);
+      const head = await (from ?? bucketFor(env, key)).head(key);
       if (!head) continue;
       return {
         res: new Response(null, {
