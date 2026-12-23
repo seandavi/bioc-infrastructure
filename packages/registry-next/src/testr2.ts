@@ -51,12 +51,14 @@ export function testBucket() {
     },
     async put(key: string, value: Body, opts: {
       sha256?: string | ArrayBuffer; httpMetadata?: Record<string, string>; customMetadata?: Record<string, string>;
+      onlyIf?: Headers;   // `if-none-match: *` alone: null, and nothing written, when the object is there
     } = {}) {
       const bytes = await bytesOf(value);
       if (opts.sha256 !== undefined && hex(opts.sha256) !== hash("sha256", bytes).toString("hex"))
         throw new Error(`put ${key}: sha256 does not match the body`);
       const o = { bytes, httpMetadata: opts.httpMetadata ?? {}, customMetadata: opts.customMetadata ?? {},
         uploaded: new Date(), sha256: opts.sha256 !== undefined };
+      if (opts.onlyIf?.get("if-none-match") === "*" && objects.has(key)) return null;
       objects.set(key, o);
       return meta(key, o);
     },

@@ -17,11 +17,11 @@ export const LOGS_PER_TICK = 50;
 export const CHECKS_PER_TICK = 50;
 // Job logs above this are streamed to R2 instead of read as text (captureLog).
 const LOG_TEXT_MAX = 16_000_000;
-const MANIFEST_SCAN = 8_000_000;
+export const MANIFEST_SCAN = 8_000_000;
 
 const ghHeaders = (token: string) => ({ "user-agent": "bioc-registry-next", authorization: `Bearer ${token}` });
 
-const TEXT = { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" };
+export const TEXT = { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" };
 
 // A saved log: its text (its head, for one streamed to R2), and the stored sizes of it and of the build
 // environment read from it, null when it named none.
@@ -88,7 +88,7 @@ export async function captureLog(
 }
 
 // The build environment a log names, stored beside it. Its size, null when the log names none.
-async function putManifest(bucket: R2Bucket, universe: string, job: string, log: string): Promise<number | null> {
+export async function putManifest(bucket: R2Bucket, universe: string, job: string, log: string): Promise<number | null> {
   const manifest = buildManifest(log);
   // Skipped when it found nothing: a log with no install section says nothing
   // about the build, and an empty manifest would read as "no dependencies"
@@ -223,6 +223,9 @@ export async function captureCheck(
 export type BuildManifest = { image?: string; repos: string[]; deps: Record<string, string> };
 
 export function buildManifest(log: string): BuildManifest {
+  // What is looked for stands on short lines, and the patterns below take time quadratic in a line's length:
+  // hours, for one of 8 MB that a package made for it.
+  log = log.split("\n").filter((line) => line.length <= 2_000).join("\n");
   // Name and digest are captured independently: a job pulls one image, and the
   // "Digest:" line docker prints does not repeat the name next to it.
   const image = /((?:ghcr|docker)\.io\/[a-z0-9._\-/]+):[a-z0-9._-]+/i.exec(log)?.[1];

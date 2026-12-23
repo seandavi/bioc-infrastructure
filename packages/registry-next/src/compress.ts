@@ -8,6 +8,10 @@
 // - logs/ and checks/ keep their keys and are marked Content-Encoding: gzip in the object's HTTP
 //   metadata: only this Worker's routes read them, and it decides per request how to send them.
 
+import { Readable, pipeline } from "node:stream";
+import { createGunzip, createGzip } from "node:zlib";
+import type { Gunzip, Gzip } from "node:zlib";
+
 const enc = new TextEncoder();
 
 export async function gzip(data: string | Uint8Array): Promise<Uint8Array> {
@@ -15,8 +19,34 @@ export async function gzip(data: string | Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(body.pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
 }
 
-export const gunzip = (body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> =>
-  body.pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>);
+// Bytes that are not (whole) gzip, and ones that unpack to more than their reader takes.
+export class NotGzip extends Error {}
+export class TooLong extends Error {}
+
+// `body` through a node:zlib (de)compressor. Not Compression/DecompressionStream: workerd's take every write at
+// once and hold what comes out (measured 2026-12-23), so a small body that unpacks to a gigabyte was in memory
+// whole, however slowly it was read. These stop taking when nobody reads.
+function through(body: ReadableStream<Uint8Array>, z: Gzip | Gunzip, max = Infinity): ReadableStream<Uint8Array> {
+  pipeline(Readable.fromWeb(body as never), z, () => {});   // a failure of either reaches the reader below
+  const chunks = z[Symbol.asyncIterator]();
+  let size = 0;
+  return new ReadableStream<Uint8Array>({
+    async pull(c) {
+      try {
+        const { done, value } = await chunks.next();
+        if (done) return c.close();
+        if ((size += value.length) > max) throw new TooLong(`unpacks to over ${max} bytes`);
+        c.enqueue(value);
+      } catch (e) {
+        z.destroy();
+        throw /^Z_/.test((e as { code?: string }).code ?? "") ? new NotGzip((e as Error).message) : e;
+      }
+    },
+    cancel() { z.destroy(); },
+  }, { highWaterMark: 0 });
+}
+
+export const gunzip = (body: ReadableStream<Uint8Array>, max?: number) => through(body, createGunzip(), max);
 
 const isGzip = (obj: R2Object) => obj.httpMetadata?.contentEncoding === "gzip";
 
@@ -55,14 +85,14 @@ export const PART_BYTES = 8 * 1024 * 1024;
 
 // `body` gzipped into `key`, streamed: the compressed length is not known in advance, and R2's
 // put() needs a stream of known length. Up to one part it is a single put; past that a multipart
-// upload, aborted if anything fails. Returns the compressed size.
+// upload, aborted if anything fails. Returns the compressed size. `once`: an object already there stays.
+// ponytail: R2 has no such condition for a multipart upload, so of two at once past one part the last stays.
 export async function putGzipStream(
   bucket: R2Bucket, key: string, body: ReadableStream<Uint8Array>, httpMetadata: R2HTTPMetadata,
-  partBytes = PART_BYTES,
+  partBytes = PART_BYTES, once = false,
 ): Promise<number> {
   const meta = { ...httpMetadata, contentEncoding: "gzip" };
-  const r = body.pipeThrough(new CompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>)
-    .getReader();
+  const r = through(body, createGzip()).getReader();
   const buf = new Uint8Array(partBytes);
   let pending: Uint8Array | undefined, eof = false;
   // The next part into buf, its length: under partBytes only at the end.
@@ -91,7 +121,7 @@ export async function putGzipStream(
   };
   let n = await fill();
   if (n < partBytes || await atEnd()) {
-    await bucket.put(key, buf.slice(0, n), { httpMetadata: meta });
+    await bucket.put(key, buf.slice(0, n), { httpMetadata: meta, ...(once ? { onlyIf: new Headers({ "if-none-match": "*" }) } : {}) });
     return n;
   }
   const up = await bucket.createMultipartUpload(key, { httpMetadata: meta });

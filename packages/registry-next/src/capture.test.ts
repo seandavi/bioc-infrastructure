@@ -81,6 +81,11 @@ test("buildManifest recovers the image and resolved dependency versions", () => 
   assert.deepEqual(none.deps, {});
   assert.deepEqual(none.repos, []);
 
+  // A line made to be slow to search is not searched: this one took a second, and grows with its square.
+  const from = Date.now();
+  assert.deepEqual(buildManifest(`https://a${"/src/a".repeat(1_000_000)}\n${JOB_LOG}`), m);
+  assert.ok(Date.now() - from < 2_000);
+
   // An image with no digest line is not a pin, so it is not recorded as one.
   assert.equal(buildManifest("pulled ghcr.io/r-universe-org/build-source:latest").image, undefined);
 
@@ -286,6 +291,20 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
     ["00check.log", "pkgdata.txt"]);
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
     { status: "drained", done: 0, gone: 0, present: 0, touched: [] }, "nothing pending");
+  await db.sql`delete from capture_queue`;
+});
+
+test("drain: another builder's rows are never taken, whatever their state", async () => {
+  const { bucket, objects } = testBucket();
+  await db.sql`insert into capture_queue (builder, universe, job, kind, artifact, status, next_attempt_at) values
+    ('bioc-package-builder', 'bioc-package-builder', 13, 'log', null, 'pending', now() - interval '1 day'),
+    ('bioc-package-builder', 'bioc-package-builder', 13, 'check', '77', 'pending', now() - interval '1 day'),
+    ('bioc-package-builder', 'bioc', 14, 'log', null, 'pending', now() - interval '1 day')`;
+  calls.length = 0;
+  assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
+    { status: "drained", done: 0, gone: 0, present: 0, touched: [] });
+  assert.deepEqual([calls, objects.size], [[], 0]);
+  assert.equal((await db.sql`select 1 from capture_queue where lease is null and status = 'pending'`).length, 3);
   await db.sql`delete from capture_queue`;
 });
 

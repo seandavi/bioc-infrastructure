@@ -539,6 +539,15 @@ alter table capture_queue add column bytes bigint, add column env_bytes bigint, 
       "alter table published_artifacts validate constraint published_artifacts_expired_check",
     ],
   },
+  {
+    id: "0023_job_build",
+    sql: `
+-- A pushed build's jobs are in job_runs too (push.ts, #384), under its builder's id in both builder and
+-- universe, with their outputs in capture_queue as 'done'. This is the build, '<run_id>-<run_attempt>'; null
+-- for r-universe's jobs.
+alter table job_runs add column build_id text;
+`,
+  },
 ];
 
 // Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an

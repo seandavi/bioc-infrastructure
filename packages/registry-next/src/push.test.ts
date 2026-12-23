@@ -6,11 +6,13 @@ import type { KeyObject } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import app from "./index.ts";
 import { ingestSource } from "./ingest.ts";
 import { AUDIENCE, jwksCache, verifyToken } from "./oidc.ts";
 import { pushBuild } from "./push.ts";
 import { BUILDERS } from "./record.ts";
+import { checkRows, jobDoc, statusSnapshot } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 
@@ -97,7 +99,7 @@ const rows = async () => (await sql`select (select count(*) from build_runs)::in
 test("a build is pushed: missing files, each file, the receipt; every step again changes nothing", async () => {
   await fresh();
   const t = sign(claims(1));
-  const first = { id: "1-1", status: "incomplete", missing: [sha(src), sha(bin)], trust: "report", reasons: [], package: "Toy", version: "1.0.0" };
+  const first = { id: "1-1", status: "incomplete", missing: [sha(src), sha(bin)], outputs_missing: [], trust: "report", reasons: [], package: "Toy", version: "1.0.0" };
   assert.deepEqual(await post(record(1), t), { status: 200, body: first });
   assert.deepEqual(await post(record(1), t), { status: 200, body: first });
   for (let i = 0; i < 2; i++)
@@ -454,12 +456,169 @@ test("a receipt lists nothing missing, though another call stored the last file 
   assert.deepEqual([raced, r.status, r.missing], [true, "stored", []]);
 });
 
+// ---------- what jobs wrote ----------
+
+const ran = (job_id: number, config: string | null, o: Record<string, unknown> = {}) => ({
+  job_id, name: config ?? "resolve", config, conclusion: "success", attempt: 1, inherited: false, r_version: "4.7.0", verdict: "OK",
+  started_at: "2026-12-22T03:00:00Z", completed_at: "2026-12-22T03:02:30Z", ...o });
+const output = (id: string, job: number | string, kind: string, b: Uint8Array | string, token: string, headers: Record<string, string> = {}) => {
+  const z = typeof b === "string" ? gzipSync(b) : b;
+  return call("PUT", `/v1/builds/${id}/jobs/${job}/${kind}`, token, z, { "content-type": "application/gzip", "content-length": String(z.length), ...headers });
+};
+const read = (path: string) => app.request(`${HOST}${path}`, {}, { HYPERDRIVE: { connectionString: db.url }, BUCKET: store.bucket });
+const LOG = `2026-12-22T03:00:01Z Digest: sha256:${"b9".repeat(32)}\npulled ghcr.io/r-universe-org/base-image:latest\n`
+  + "trying URL 'https://bioc.r-universe.dev/src/contrib/msa_1.45.1.tar.gz'\n<script>alert(1)</script>\n";
+const missing = (...jobs: number[]) => jobs.map((job_id) => ({ job_id, kind: "log" }));
+async function jobsFresh() {
+  await fresh();
+  await sql`truncate job_runs, capture_queue, bioc_versions, observations, jobs, build_runs cascade`;
+  await sql`insert into bioc_versions (bioc_version, r_minor, role, universe) values ('3.24', '4.6', 'release', 'bioc-release'), ('3.25', '4.7', 'devel', 'bioc')`;
+}
+
+test("a build that failed at source is stored at once, and its log and check output follow, readable where r-universe's are", async () => {
+  await jobsFresh();
+  const t = sign(claims(50)), rec = record(50, { ...failed, status: "failed:source", package: "Toy", version: "1.0.0",
+    source: { ...failed.source, commit: "a".repeat(40), branch: "devel" },
+    jobs: [ran(501, null, { r_version: null, verdict: null }), ran(502, "source", { verdict: "ERROR", conclusion: "failure" })] });
+  const first = (await post(rec, t)).body;
+  assert.deepEqual([first.status, first.missing, first.outputs_missing], ["stored", [], missing(501, 502)]);
+  assert.deepEqual(await output("50-1", 502, "log", LOG, t), { status: 200, body: { job_id: 502, kind: "log", status: "stored" } });
+  assert.deepEqual((await post(rec, t)).body.outputs_missing, missing(501));
+  const files = { "00install.out": "ERROR: compilation \"failed\" \u2018x\u2019\n", "tests.Rout.fail": "\u001b[31mno\u001b[0m" };
+  assert.equal((await output("50-1", 502, "check", JSON.stringify(files, null, 1), t)).status, 200);
+  assert.equal((await output("50-1", 501, "log", "resolved", t)).status, 200);
+  const { body } = await call("GET", "/v1/builds/50-1");
+  assert.deepEqual([body.status, body.outputs_missing], ["stored", []]);
+
+  const log = await read("/logs/502");
+  assert.equal(await log.text(), LOG);
+  assert.deepEqual([log.headers.get("content-type"), log.headers.get("x-content-type-options")], ["text/plain; charset=utf-8", "nosniff"]);
+  assert.deepEqual(await (await read("/checks/502")).json(), files);
+  assert.deepEqual(await (await read("/builds/502")).json(), { image: `ghcr.io/r-universe-org/base-image@sha256:${"b9".repeat(32)}`,
+    repos: ["https://bioc.r-universe.dev"], deps: { msa: "1.45.1" } });
+  assert.equal((await read("/builds/501")).status, 404, "a log that names no environment");
+  assert.deepEqual([...store.objects.keys()].sort(), [`builds/${toy.id}/502.json`, `checks/${toy.id}/502.json`, `logs/${toy.id}/501.txt`, `logs/${toy.id}/502.txt`]);
+
+  const size = (key: string) => store.objects.get(key)!.bytes.length;
+  assert.deepEqual((await sql`select builder, universe, job::int, kind, status, bytes::int, env_bytes::int, done_at is not null as done
+    from capture_queue order by job, kind`).map((r) => Object.values(r)), [
+    [toy.id, toy.id, 501, "log", "done", size(`logs/${toy.id}/501.txt`), null, true],
+    [toy.id, toy.id, 502, "check", "done", size(`checks/${toy.id}/502.json`), null, true],
+    [toy.id, toy.id, 502, "log", "done", size(`logs/${toy.id}/502.txt`), size(`builds/${toy.id}/502.json`), true]]);
+  const job = (await call("GET", "/api/v1/jobs/502")).body;
+  const { first_obs_ts, last_obs_ts, ...doc } = job;
+  assert.equal(first_obs_ts, last_obs_ts);
+  assert.deepEqual(doc, { builder: toy.id, build_id: "50-1", job: 502, package: "Toy", version: "1.0.0", src_sha256: null, config: "source", r: "4.7.0",
+    check: "ERROR", time_s: 150, artifact: null, bioc_version: "3.25", branch: "devel", commit: "a".repeat(40), failure: false,
+    built_at: "2026-12-22T03:02:30.000Z", expires_at: null, captured: { log: "done", check: "done" },
+    siblings: [{ config: "source", check: "ERROR", r: "4.7.0", time_s: 150, job: 502, failure: false }], last_pass: null });
+});
+
+test("the first log stays: another is a 200 and changes nothing, also at once, and after a call that wrote no row", async () => {
+  await jobsFresh();
+  const t = sign(claims(51));
+  await post(record(51, { jobs: [ran(511, "source"), ran(512, "bioc-checks"), ran(513, "x")] }), t);
+  for (const text of ["first", "second"]) assert.equal((await output("51-1", 511, "log", text, t)).status, 200);
+  assert.equal(await (await read("/logs/511")).text(), "first");
+  const r = await Promise.all(["a", "bb", "ccc", "dddd"].map((x) => output("51-1", 512, "check", JSON.stringify({ x }), t)));
+  assert.deepEqual(r.map((x) => x.status), [200, 200, 200, 200]);
+  const [row] = await sql`select bytes::int from capture_queue where job = 512`;
+  assert.equal(row.bytes, store.objects.get(`checks/${toy.id}/512.json`)!.bytes.length);
+  // Stored, and stopped before the row and the environment.
+  await store.bucket.put(`logs/${toy.id}/513.txt`, gzipSync(LOG), { httpMetadata: { contentType: "text/plain; charset=utf-8", contentEncoding: "gzip" } });
+  assert.equal((await output("51-1", 513, "log", "later", t)).status, 200);
+  assert.equal(await (await read("/logs/513")).text(), LOG);
+  assert.equal((await read("/builds/513")).status, 200);
+  // An expired one arrived: it is not asked for again, nor taken.
+  store.objects.delete(`logs/${toy.id}/511.txt`);
+  await sql`update capture_queue set expired_at = now() where job = 511`;
+  assert.deepEqual((await post(record(51, { jobs: [ran(511, "source"), ran(512, "bioc-checks"), ran(513, "x")] }), t)).body.outputs_missing, missing(512));
+  assert.equal((await output("51-1", 511, "log", "again", t)).status, 200);
+  assert.ok(!store.objects.has(`logs/${toy.id}/511.txt`));
+});
+
+test("outputs refused: who, which job, what; nothing stored", async () => {
+  await jobsFresh();
+  const t = sign(claims(52)), z = gzipSync("x"), big = (n: number) => "x".repeat(n);
+  assert.equal((await output("52-1", 521, "log", "x", t)).status, 404, "before the record");
+  const { inherited: _, ...unsaid } = ran(523, "bioc-checks");
+  await post(record(52, { jobs: [ran(521, "source"), ran(522, "linux-devel-x86_64", { inherited: true }), unsaid, {}, ran(1.5, "odd"), ran(521, "twice")] }), t);
+  assert.deepEqual((await call("GET", "/v1/builds/52-1")).body.outputs_missing, missing(521));
+  const check = (o: unknown) => output("52-1", 521, "check", typeof o === "string" ? o : JSON.stringify(o), t);
+  const cases: [string, ReturnType<typeof output>, number, RegExp][] = [
+    ["no token", call("PUT", "/v1/builds/52-1/jobs/521/log", undefined, z), 401, /token/],
+    ["another run's token", output("52-1", 521, "log", "x", sign(claims(53))), 403, /token is for build 53-1/],
+    ["another job of the run", output("52-1", 521, "log", "x", sign(claims(52, { environment: undefined }))), 403, /environment/],
+    ["a job of an earlier attempt", output("52-1", 522, "log", "x", t), 422, /names no job 522 that ran in this attempt/],
+    ["one that does not say", output("52-1", 523, "log", "x", t), 422, /names no job 523/],
+    ["no job of the build", output("52-1", 999, "log", "x", t), 422, /names no job 999/],
+    ["not a number", output("52-1", "0521", "log", "x", t), 422, /names no job 0521/],
+    ["another type", output("52-1", 521, "log", "x", t, { "content-type": "text/plain" }), 422, /content-type is text\/plain/],
+    ["no length", call("PUT", "/v1/builds/52-1/jobs/521/log", t, z, { "content-type": "application/gzip" }), 422, /content-length is missing/],
+    ["not gzip", output("52-1", 521, "log", Buffer.from("plain text"), t), 422, /not whole gzip/],
+    ["cut short", output("52-1", 521, "log", gzipSync(big(1e5)).subarray(0, 60), t), 422, /not whole gzip/],
+    ["over 50 MB", output("52-1", 521, "log", "x", t, { "content-length": "50000001" }), 413, /over 50000000 bytes/],
+    ["check: not JSON", check("{"), 422, /not JSON/],
+    ["check: a list", check(["x"]), 422, /not a JSON object/],
+    ["check: null", check("null"), 422, /not a JSON object/],
+    ["check: no file", check({}), 422, /not a JSON object/],
+    ["check: not text", check({ a: 1 }), 422, /not a JSON object/],
+    ["check: a file over 4 MB", check({ ok: "x", big: big(4_000_001) }), 413, /big is over 4000000/],
+    ["check: 4 MB in bytes, not characters", check({ big: "\u00e9".repeat(2_000_001) }), 413, /big is over/],
+    ["check: over 16 MB", check(Object.fromEntries([1, 2, 3, 4, 5].map((i) => [i, big(3_500_000)]))), 413, /over 16000000/],
+    ["check: a small body that is not small", check(`{"a":"${big(30_000_000)}"}`), 413, /unpacks to over 24000000/],
+  ];
+  for (const [what, r, status, why] of cases) {
+    const { status: got, body } = await r;
+    assert.equal(got, status, what);
+    assert.match(body.error, why, what);
+  }
+  assert.equal(store.objects.size, 0);
+  assert.equal((await sql`select count(*)::int as n from capture_queue`)[0].n, 0);
+  assert.equal((await check({ a: big(4_000_000), b: big(4_000_000), c: big(4_000_000), d: big(4_000_000) })).status, 200, "16 MB of text");
+});
+
+test("our jobs change nothing said about r-universe's: siblings, last_pass, checks.json, the capture queue; nor theirs about ours", async () => {
+  await jobsFresh();
+  const at = "2026-12-22T04:00:00Z";
+  await sql`insert into observations (universe, digest, obs_ts, r2_key, recorded_at) values ('bioc', 'd', ${at}, 'k', now())`;
+  await sql`insert into jobs (universe, package, repo, config, bioc_version, version, "check", job, obs_ts) values
+    ('bioc', 'Toy', 'bioc', 'source', '3.25', '1.0.0', 'OK', 61, ${at})`;
+  await sql`insert into job_runs (universe, job, package, version, config, "check", bioc_version, failure, first_obs_ts, last_obs_ts) values
+    ('bioc', 60, 'Toy', '0.9.0', 'source', 'OK', '3.25', false, '2026-12-01', '2026-12-02'),
+    ('bioc', 61, 'Toy', '1.0.0', 'source', 'OK', '3.25', false, ${at}, ${at}),
+    ('bioc', 62, 'Toy', '1.0.1', 'source', 'ERROR', '3.25', true, ${at}, ${at}),
+    ('bioc', 63, 'Toy', '1.0.0', 'windows-devel-x86_64', 'OK', '3.25', false, ${at}, ${at})`;
+  await sql`insert into capture_queue (universe, job, kind) values ('bioc', 61, 'log')`;
+  await store.bucket.put("logs/bioc/61.txt", "r-universe's own");
+  const said = async () => JSON.stringify([await jobDoc(sql, 60), await jobDoc(sql, 61), await jobDoc(sql, 62), await jobDoc(sql, 63),
+    await checkRows(sql, "3.25", null), await checkRows(sql, "3.25", null, "Toy"), (await statusSnapshot(sql)).capture,
+    await (await read("/logs/61")).text()]);
+  const before = await said();
+  // Two of our builds of the same version, newer than r-universe's; the second also claims one of its job ids.
+  for (const [run, jobs] of [[55, [ran(551, "source"), ran(552, "linux-devel-x86_64"), ran(553, null)]],
+    [56, [ran(561, "source", { verdict: "ERROR" }), ran(61, "bioc-checks")]]] as [number, ReturnType<typeof ran>[]][]) {
+    const t = sign(claims(run));
+    await post(record(run, { jobs }), t);
+    for (const j of jobs) assert.equal((await output(`${run}-1`, j.job_id, "log", "ours", t)).status, 200);
+  }
+  // As if one of ours were a failure seen at the same moment.
+  await sql`update job_runs set failure = true, first_obs_ts = '2026-12-31', last_obs_ts = ${at} where job = 552`;
+  assert.equal(await said(), before);
+  await sql`update job_runs set failure = false, first_obs_ts = (select first_obs_ts from job_runs where job = 551),
+    last_obs_ts = now() where job = 552`;
+  const ours = (await jobDoc(sql, 561))!;
+  assert.deepEqual(ours.siblings.map((s) => [s.config, s.job]), [["bioc-checks", 61], ["linux-devel-x86_64", 552], ["source", 561]]);
+  assert.equal(ours.last_pass!.job, 551);
+  assert.equal((await sql`select count(*)::int as n from gate_decisions`)[0].n, 0);
+});
+
 test("GET: 404 for an unknown id", async () => {
   for (const id of ["999-1", "1", "x", "1-1-1", "01-1", "1-01", "99999999999999999999-1"])
     assert.deepEqual(await call("GET", `/v1/builds/${id}`), { status: 404, body: { error: "not found" } });
 });
 
-test("/openapi.json has the three routes and the record's schema", async () => {
+test("/openapi.json has the routes and the record's schema", async () => {
   const { body } = await call("GET", "/openapi.json");
   assert.deepEqual(Object.keys(body.paths["/v1/builds"]), ["post"]);
   assert.deepEqual(Object.keys(body.paths["/v1/builds/{id}/files/{sha256}"]), ["put"]);

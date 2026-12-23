@@ -205,6 +205,7 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/logs/{job}",
     "/status",
     "/v1/builds", "/v1/builds/{id}", "/v1/builds/{id}/files/{sha256}",
+    "/v1/builds/{id}/jobs/{job_id}/check", "/v1/builds/{id}/jobs/{job_id}/log",
   ]);
   // packages.json is documented field by field, not as an open object.
   const rec = doc.components.schemas.PackageRecord;
