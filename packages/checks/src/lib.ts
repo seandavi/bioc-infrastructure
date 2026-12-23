@@ -105,6 +105,18 @@ export function shortConfig(config: string): string {
   return { source: "src", bioccheck: "Bioc\nCheck", wasm: "wasm", other: config }[c.kind];
 }
 
+// A config by the name a reader knows, without its R line: the pages show one line only.
+export function configName(config: string | null): string {
+  const c = parseConfig(config);
+  if (c.kind === "platform") return `${{ linux: "Linux", macos: "macOS", windows: "Windows" }[c.os]} ${c.arch}`;
+  return { source: "source", bioccheck: "BiocCheck", wasm: "wasm", other: config ?? "setup" }[c.kind];
+}
+
+// The accessible name of a cell's link, whose own text is only a mark: "AMARETTO, Linux x86_64,
+// ERROR, gating".
+export const jobName = (pkg: string, j: Pick<Job, "config" | "check" | "gating">) =>
+  [pkg, configName(j.config), j.check ?? "no verdict", ...(j.gating ? ["gating"] : [])].join(", ");
+
 // The pages show a version's own R line only: a platform job counts when its R minor version is
 // the gating R (3.25: 4.7). Source, BiocCheck and wasm stay whatever R they ran on, since
 // r-universe runs them on one R line for every branch.
@@ -123,6 +135,15 @@ export function siblingGroups<T extends Pick<Job, "config" | "r">>(siblings: T[]
 // The upstream version: what r-universe last built (every job of a build shares it).
 export const upstream = (p: Pkg) => p.jobs.find((j) => j.version)?.version ?? p.gate?.version ?? null;
 export const sourceJob = (p: Pkg) => p.jobs.find((j) => j.config === "source");
+
+// The failed job to open first. A failed source build comes before any platform, gating or not:
+// without a source tarball the gate turns the version down. Then the worst gating job. Never an
+// advisory job.
+export function firstFailure(p: Pkg): Job | null {
+  const source = sourceJob(p);
+  if (source && sev(source.check) >= 3) return source;
+  return p.jobs.filter((j) => j.gating && sev(j.check) >= 3).sort((a, b) => sev(b.check) - sev(a.check))[0] ?? null;
+}
 
 export type Standing = "current" | "blocked" | "never" | "behind";
 // All about the registry, not bioconductor.org. current: it has what upstream built; blocked: a

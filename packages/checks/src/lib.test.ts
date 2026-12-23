@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSections, depsDiff, legacyReport, note, onGatingR, onSite, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, worst } from "./lib.ts";
+import { checkSections, depsDiff, firstFailure, jobName, legacyReport, note, onGatingR, onSite, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, worst } from "./lib.ts";
 import type { Job, Pkg } from "./lib.ts";
 
 const job = (config: string, check: string, o: Partial<Job> = {}): Job =>
@@ -37,6 +37,20 @@ test("siblingGroups splits on the version's R, whichever job is open; source, Bi
   assert.deepEqual(names("4.6"), [["bioc-checks", "source", "linux-release-x86_64", "macos-release-arm64", "wasm-release"],
     ["linux-devel-x86_64", "macos-oldrel-arm64", "windows-devel-x86_64"]]);
   assert.deepEqual(names(null)[1], []); // R line unknown: hide nothing
+});
+
+test("firstFailure: a failed source build, then the worst gating job, never an advisory one", () => {
+  const linux = job("linux-devel-x86_64", "ERROR", { gating: true }), windows = job("windows-devel-x86_64", "FAIL", { gating: true });
+  const source = job("source", "ERROR"), bioc = job("bioc-checks", "FAILURE");
+  assert.equal(firstFailure(pkg({ jobs: [bioc, linux, windows, source] })), source); // devel's source job does not gate
+  assert.equal(firstFailure(pkg({ jobs: [bioc, linux, windows, job("source", "OK")] })), windows);
+  assert.equal(firstFailure(pkg({ jobs: [bioc, job("linux-devel-arm64", "ERROR")] })), null);
+});
+
+test("jobName says the package, platform, verdict and whether the job gates", () => {
+  assert.equal(jobName("AMARETTO", job("linux-release-x86_64", "ERROR", { gating: true })), "AMARETTO, Linux x86_64, ERROR, gating");
+  assert.equal(jobName("a4", job("bioc-checks", "WARNING")), "a4, BiocCheck, WARNING");
+  assert.equal(jobName("a4", { config: "macos-release-arm64", check: null, gating: false }), "a4, macOS arm64, no verdict");
 });
 
 test("onSite looks in every repository of the version, its own first, and knows when it can't tell", () => {
