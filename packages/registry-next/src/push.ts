@@ -291,8 +291,8 @@ const streamFrom = (x: AsyncIterable<Uint8Array>) =>
 
 // PUT /v1/builds/{id}/jobs/{job_id}/{log,check}: one job's log or check output, gzipped, kept as r-universe's
 // are (capture.ts) under the builder's id. It is unpacked, within limits, and packed again here, so what is
-// stored can be read. The first one stays: for a job that has one, the body is not read, and of several at once
-// the first complete one is kept.
+// stored can be read. For a job that has one, the body is not read. The row comes last, so an upload that dies
+// leaves none, and at worst an object that the next one overwrites. Of two at once either may be the one kept.
 export async function pushOutput(
   env: Pick<Env, "BUCKET">, sql: Sql, who: Caller, id: string, job_id: string, kind: "log" | "check",
   head: { type: string | undefined; length: string | undefined }, body: ReadableStream<Uint8Array> | null,
@@ -306,40 +306,21 @@ export async function pushOutput(
   if (!/^\d{1,15}$/.test(head.length ?? "")) throw err(422, `content-length is ${head.length ?? "missing"}`);
   const max = kind === "log" ? LOG_MAX : CHECK_JSON;
   if (Number(head.length) > max) throw err(413, `${kind}: over ${max} bytes gzipped`);
-  // The object and its row, in one transaction that inserts the row first: another call's insert waits for this one
-  // to commit, and then does nothing, or takes over when it failed or died. So the row is never seen before the
-  // object is there, nor as 'pending'. True when this call wrote it.
-  // ponytail: Postgres gives up on a call that is silent for a minute; one whose R2 request still lands after that
-  // could replace the log of the next. Keep the etag in the row if that is ever seen.
-  const settle = (store?: () => Promise<unknown>) => sql.begin(async (tx) => {
-    await tx`set local idle_in_transaction_session_timeout = '60s'`;
-    if (!(await tx`insert into capture_queue (builder, universe, job, kind, status, done_at)
-      values (${universe}, ${universe}, ${job_id}, ${kind}, 'done', now()) on conflict do nothing returning 1`).length) return false;
-    // There without a row: from a call that stopped before it committed.
-    let stored = await env.BUCKET.head(key);
-    const wrote = !stored;
-    if (!stored) {
-      await store!();
-      stored = await env.BUCKET.head(key);
-    }
-    const env_bytes = kind === "check" ? null
-      : await putManifest(env.BUCKET, universe, job_id, (await readHead(env.BUCKET, key, MANIFEST_SCAN))!);
-    await tx`update capture_queue set bytes = ${stored!.size}, env_bytes = ${env_bytes}
-      where builder = ${universe} and universe = ${universe} and job = ${job_id} and kind = ${kind}`;
-    return wrote;
-  }) as Promise<boolean>;
-  if (await env.BUCKET.head(key)) await settle();
-  else {
-    const sent = body ?? new Blob([]).stream();
-    try {
-      await (kind === "log" ? putGzipStream(env.BUCKET, key, gunzip(sent, LOG_UNPACKED), TEXT, undefined, settle)
-        : putGzipStream(env.BUCKET, key, streamFrom(checkOutput(sent)), { contentType: "application/json" }, undefined, settle));
-    } catch (e) {
-      if (e instanceof TooLong) throw err(413, `${kind}: ${e.message}`);
-      if (e instanceof NotGzip) throw err(422, `${kind}: not whole gzip: ${e.message}`);
-      throw e;
-    }
+  const sent = body ?? new Blob([]).stream();
+  let bytes: number;
+  try {
+    bytes = await (kind === "log" ? putGzipStream(env.BUCKET, key, gunzip(sent, LOG_UNPACKED), TEXT)
+      : putGzipStream(env.BUCKET, key, streamFrom(checkOutput(sent)), { contentType: "application/json" }));
+  } catch (e) {
+    if (e instanceof TooLong) throw err(413, `${kind}: ${e.message}`);
+    if (e instanceof NotGzip) throw err(422, `${kind}: not whole gzip: ${e.message}`);
+    throw e;
   }
+  const env_bytes = kind === "check" ? null
+    : await putManifest(env.BUCKET, universe, job_id, (await readHead(env.BUCKET, key, MANIFEST_SCAN))!);
+  // Never 'pending', so there is nothing here for the capture drain to take.
+  await sql`insert into capture_queue (builder, universe, job, kind, status, done_at, bytes, env_bytes)
+    values (${universe}, ${universe}, ${job_id}, ${kind}, 'done', now(), ${bytes}, ${env_bytes}) on conflict do nothing`;
 }
 
 // GET /v1/builds/{id}: a pushed build, or null. A run id is unique across GitHub.
