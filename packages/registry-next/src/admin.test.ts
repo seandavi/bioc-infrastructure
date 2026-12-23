@@ -213,7 +213,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const steps = await db.sql`select step, ok, code, counts from cron_state order by step`;
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
-    ["assignments", "builds", "capture", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
+    ["assignments", "builds", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
       "poll/bioc-release", "refresh", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
@@ -222,6 +222,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.deepEqual([by.builds.ok, by.builds.counts],
     [true, { considered: 0, published: 0, waiting: 0, superseded: 0, rejected: 0, failed: 0 }]);
   assert.deepEqual([by.capture.ok, by.capture.code, by.capture.counts], [false, "no_token", {}]);
+  assert.deepEqual([by.copy.ok, by.copy.counts], [true, { copied: 0, gone: 0, failed: 0 }]);
   assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
   for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
@@ -302,6 +303,21 @@ test("cron: observe is ok when the limit leaves work for the next tick, not ok w
   await quietCron();
   o = stepOf(await status(), "observe/bioc-release");
   assert.deepEqual([o.ok, o.code, o.counts.failed], [false, "error", 1]);
+});
+
+test("cron: copies the files of a build that waits for a dependency, once what can be published is", async () => {
+  const [demo] = JSON.parse(pages[RU] as string).filter((p: any) => p.Package === "demo");
+  const bytes = new TextEncoder().encode("a source package"), waits = createHash("sha256").update(bytes).digest("hex");
+  pages[`https://r2.ropensci.org/${waits}`] = bytes;
+  pages[RU] = JSON.stringify([demo, { ...demo, Package: "waits", _sha256: waits, _dependencies: [{ package: "ghost", role: "Imports" }] }]);
+  await quietCron();
+  const s = await status(), o = stepOf(s, "observe/bioc-release");
+  assert.deepEqual([o.ok, o.counts.remaining], [true, 0]);
+  assert.deepEqual(stepOf(s, "copy").counts, { copied: 1, gone: 0, failed: 0 });
+  assert.ok(stepOf(s, "copy").at >= stepOf(s, "builds").at);
+  assert.deepEqual(s.waiting_copies, [{ bioc_version: "3.24", builds: 1, builds_copied: 1, files: 1, files_copied: 1, files_failing: 0,
+    bytes_copied: bytes.length }]);
+  assert.equal((await db.sql`select 1 from publications where package = 'waits'`).length, 0);
 });
 
 test("cron: takes ASSIGNMENTS over first, and plans the newest observations again when it changed", async () => {

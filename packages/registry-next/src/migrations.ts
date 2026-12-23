@@ -548,6 +548,42 @@ alter table capture_queue add column bytes bigint, add column env_bytes bigint, 
 alter table job_runs add column build_id text;
 `,
   },
+  {
+    id: "0024_waiting_builds",
+    sql: `
+-- r-universe's builds that pass every rule but deps, and their files, copied while they wait (waiting.ts,
+-- #387). A build is its source package. waiting: that is still so, as of the newest observation. replaced_at:
+-- since when r-universe has shown another build of the package in its place; null while it shows this one.
+create table waiting_builds (
+  bioc_version  text not null,
+  package       text not null,
+  src_sha256    text not null,
+  version       text not null,
+  waiting       boolean not null default true,
+  first_seen_at timestamptz not null default now(),
+  replaced_at   timestamptz,
+  primary key (bioc_version, package, src_sha256)
+);
+-- One row per file: wanted is what r-universe calls it, sha256 the same once it is in cas/. That column is
+-- the build's reference to the file, which retention.ts reads.
+create table waiting_files (
+  bioc_version    text not null,
+  package         text not null,
+  src_sha256      text not null,
+  wanted          text not null,
+  sha256          text references cas_objects check (sha256 = wanted),
+  attempts        int not null default 0,
+  next_attempt_at timestamptz not null default now(),
+  last_error      text,
+  primary key (bioc_version, package, src_sha256, wanted),
+  foreign key (bioc_version, package, src_sha256) references waiting_builds on delete cascade
+);
+create index waiting_files_sha256 on waiting_files (sha256);
+-- When an observation's waiting builds were recorded. Null for the newest one of before this too, which
+-- observe() therefore plans once more: its builds could otherwise be replaced before they were ever listed.
+alter table observations add column waiting_at timestamptz;
+`,
+  },
 ];
 
 // Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an

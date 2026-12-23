@@ -11,6 +11,7 @@ import { connect } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
+import { COPY_UNTIL_MS, FILES_PER_TICK, FILE_SUBREQUESTS, copyWaiting } from "./waiting.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
 import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
@@ -287,7 +288,7 @@ async function step<T>(sql: Sql, name: string, run: () => Promise<T>, judge: (r:
 // package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
 // POST /admin/observe in a loop.
 export async function cron(base: Env, limit = 25): Promise<void> {
-  const sql = connect(base);
+  const sql = connect(base), started = Date.now();
   // Counted, so the drain is given what poll and observe left of the subrequest limit.
   const m = metered(base.BUCKET, globalThis.fetch);
   const env = { ...base, BUCKET: m.bucket }, f = m.fetch;
@@ -322,19 +323,25 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
     await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
     await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
-    const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    const left = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    const files = Math.min(FILES_PER_TICK, Math.floor(left / FILE_SUBREQUESTS)), budget = left - files * FILE_SUBREQUESTS;
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
     await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {
       if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
       const counts = { done: r.done, gone: r.gone, present: r.present };
       return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
     });
-    // Last: it reads what builders sent, and a file that takes the invocation down takes no other
-    // step with it. One that waits is fine; one that failed is not.
+    // After every step but the copying: it reads what builders sent, and a file that takes the invocation
+    // down takes no other step with it. One that waits is fine; one that failed is not.
     const pointers = { pointers: POINTERS_PER_CALL };
     await step(sql, "builds", () => publishBuilds(base, sql, { write: (t) => write(base, sql, t, pointers) }), (r) => {
       const counts = { considered: r.considered, published: r.published.length, waiting: r.waiting,
         superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
+      return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+    });
+    // Last, once all that is to be published is. A file r-universe no longer has is no failure of this step.
+    await step(sql, "copy", () => copyWaiting(base, sql, { files, until: started + COPY_UNTIL_MS }), (r) => {
+      const counts = { copied: r.copied, gone: r.gone, failed: r.failed.length };
       return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
     });
     // /status serves this, so a request never runs the aggregates.

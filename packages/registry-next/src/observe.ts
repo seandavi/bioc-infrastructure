@@ -19,6 +19,8 @@ import {
 } from "./store.ts";
 import { parseBiocViewsVocab } from "./metadata.ts";
 import { ASSIGNMENTS, assignedTo } from "./record.ts";
+import { recordWaiting } from "./waiting.ts";
+import type { Waiting } from "./waiting.ts";
 import type { BinaryIn, BiocVersion, CurrentPub, DecisionRow, JobRow, JobRun } from "./store.ts";
 
 // The fields of an r-universe /api/packages record this reads.
@@ -50,7 +52,10 @@ export type TopUp = {
   binaries: BinaryIn[]; archs: string[]; widened: boolean;
   moved: boolean;   // repo is not the current row's: the same version, classified anew
 };
-export type Plan = { bioc_version: string; decisions: DecisionRow[]; approved: Candidate[]; topups: TopUp[] };
+export type Plan = {
+  bioc_version: string; decisions: DecisionRow[]; approved: Candidate[]; topups: TopUp[];
+  waiting: Waiting[];   // what only the deps rule blocks, with the files to copy meanwhile
+};
 
 // A publication's repository is an attribute, not part of its identity (#259): r-universe's
 // _bioc.repository when it names one; else the top-level biocViews term, Software winning over
@@ -116,26 +121,33 @@ function commitAt(time: number | undefined): string | null {
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 }
 
-export function planWave(
-  records: ObsRecord[], versions: BiocVersion[],
-  publishedByVersion: Record<string, CurrentPub[]>, knownByVersion: Record<string, Set<string> | undefined>,
-  assignments = ASSIGNMENTS,
-): Plan[] {
-  const built = new Map(versions.filter((v) => v.universe).map((v) => [v.bioc_version, v]));
+// The build r-universe shows of each package, per version it builds.
+function buildsShown(records: ObsRecord[], versions: BiocVersion[]): Map<string, Map<string, ObsRecord>> {
+  const built = new Set(versions.filter((v) => v.universe).map((v) => v.bioc_version));
   const byVersion = new Map<string, Map<string, ObsRecord>>();
   for (const r of records) {
     if (!r.Package || !r.Version || !r._sha256) continue;
     // A version r-universe is not building is a leftover of a release roll.
     const v = branchVersion(r.RemoteRef, versions);
     if (!v || !built.has(v)) continue;
-    // Another builder's to publish (builds.ts). Left out here, before the gate, so that nothing is
-    // approved for depending on a build that will not be published.
-    if (assignedTo(r.Package, v, assignments)) continue;
     if (!byVersion.has(v)) byVersion.set(v, new Map());
     byVersion.get(v)!.set(r.Package, r);
   }
+  return byVersion;
+}
+
+export function planWave(
+  records: ObsRecord[], versions: BiocVersion[],
+  publishedByVersion: Record<string, CurrentPub[]>, knownByVersion: Record<string, Set<string> | undefined>,
+  assignments = ASSIGNMENTS,
+): Plan[] {
+  const built = new Map(versions.filter((v) => v.universe).map((v) => [v.bioc_version, v]));
   const plans: Plan[] = [];
-  for (const [bioc_version, recs] of byVersion) {
+  for (const [bioc_version, recs] of buildsShown(records, versions)) {
+    // Another builder's to publish (builds.ts). Left out here, before the gate, so that nothing is
+    // approved for depending on a build that will not be published.
+    for (const p of [...recs.keys()]) if (assignedTo(p, bioc_version, assignments)) recs.delete(p);
+    if (!recs.size) continue;
     const r_minor = built.get(bioc_version)!.r_minor;
     const pubs = publishedByVersion[bioc_version] ?? [];
     // A package has one current row per version, whatever its repository: dependencies and the
@@ -194,7 +206,17 @@ export function planWave(
       if (add.length || widened || moved)
         topups.push({ bioc_version, repo, package: r.Package!, publication_id: cur.publication_id, binaries: add, archs, widened, moved });
     }
-    plans.push({ bioc_version, decisions: recorded, approved: depOrder(candidates), topups });
+    // The gate asks about dependencies only once every other rule passed. Of the binaries, those for the
+    // version's own R line: publishing takes the other lines' and wasm too, while r-universe has them.
+    const waiting = Object.entries(decisions).filter(([, d]) => d.reasons.some((x) => x.rule === "deps" && !x.ok))
+      .map(([name, d]): Waiting => {
+        const r = recs.get(name)!;
+        const bins = binaryArtifacts(name, r.Version!, r._binaries, d.archs).map(binaryIn)
+          .filter((b) => b.os !== "wasm" && b.r_minor === r_minor);
+        return { bioc_version, package: name, version: r.Version!, src_sha256: r._sha256!,
+          files: [...new Set([r._sha256!, ...bins.map((b) => b.sha256)])] };
+      });
+    plans.push({ bioc_version, decisions: recorded, approved: depOrder(candidates), topups, waiting });
   }
   return plans;
 }
@@ -271,7 +293,7 @@ export async function observe(
   const obs = await latestObservation(sql, universe);
   if (!obs) throw new Error(`no observation of ${universe}: poll it first`);
   const { digest } = obs;
-  if (obs.processed_at) return { status: "unchanged", digest };
+  if (obs.processed_at && obs.waiting_at) return { status: "unchanged", digest };
   const versions = await biocVersions(sql);
   if (!versions.some((v) => v.universe)) throw new Error("no Bioconductor versions yet: run refresh first");
   const records = await readObservation<ObsRecord[]>(env.BUCKET, obs.r2_key);
@@ -373,6 +395,9 @@ export async function observe(
   // ponytail: a candidate whose bytes are gone for good keeps its observation unprocessed, so each
   // call re-reads it until a newer observation replaces it (a few hours at most).
   if (!remaining) await markProcessed(sql, universe, digest);
+  // Last, so that a failure here holds up nothing above; the next call then does it again.
+  await recordWaiting(sql, { universe, digest }, [...buildsShown(records, versions)].flatMap(([bioc_version, recs]) =>
+    [...recs.values()].map((r) => ({ bioc_version, package: r.Package!, src_sha256: r._sha256! }))), plans.flatMap((p) => p.waiting));
   return {
     status: remaining ? "partial" : "processed", digest, published, topped_up, failed, remaining,
     touched: [...touched.values()], written,

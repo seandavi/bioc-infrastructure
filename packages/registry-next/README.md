@@ -56,6 +56,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
+| `src/waiting.ts` | r-universe's builds blocked only by a dependency: which they are, and their files copied meanwhile ([below](#builds-that-wait-for-a-dependency)) |
 | `src/record.ts` | build record v2, the allowlist of builders, which packages are assigned to which, and how far a record is trusted, pure |
 | `src/push.ts` | builds pushed by an allowlisted builder: the record, its files, the receipt, its jobs' logs and check output ([below](#pushing-a-build)) |
 | `src/builds.ts` | pushed builds of assigned packages decided and published ([below](#publishing-a-pushed-build)), and the preview of it |
@@ -142,13 +143,15 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}],
   "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}],
   "unresolved_failures": [{"universe": "bioc", "count": 0}],
-  "pushed_builds": {"assigned": 0, "builds": [{"outcome": null, "count": 44}]}
+  "pushed_builds": {"assigned": 0, "builds": [{"outcome": null, "count": 44}]},
+  "waiting_copies": [{"bioc_version": "3.24", "builds": 114, "builds_copied": 80, "files": 436, "files_copied": 310,
+                      "files_failing": 1, "bytes_copied": 4100000000}]
 }
 ```
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `assignments`, `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish`, `capture` and `builds`. A step that stops running stays listed
+  `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds` and `copy`. A step that stops running stays listed
   with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
@@ -167,11 +170,12 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
   skipped, `dispatch/*` when GitHub refused the dispatch or it was skipped, `builds` when any build or
-  repository failed (one that waits is fine). The code is the first failure's. `counts` per step (empty when the step threw):
+  repository failed (one that waits is fine), `copy` when a file could not be copied (one r-universe no longer has is
+  counted `gone`, and is fine). The code is the first failure's. `counts` per step (empty when the step threw):
   `assignments` `{assigned, changed}` (`changed` 1 when the list was not what the last tick had), `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
   `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
-  `builds` `{considered, published, waiting, superseded, rejected, failed}`.
+  `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files.
 - `capture.queue`: r-universe's `capture_queue` rows by `kind` and `status` (a pushed build's outputs are never queued), with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
   pending row, and `margin_days` the days left until it (negative once passed); both null with
@@ -200,6 +204,9 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 - `pushed_builds`: `assigned`, how many packages (per version) are assigned to a builder of ours, and
   `builds`, the stored [pushed builds](#publishing-a-pushed-build) by `outcome`, null for those not
   decided. `GET /v1/builds/{id}` says why for each.
+- `waiting_copies`: per version, r-universe's builds [blocked only by a dependency](#builds-that-wait-for-a-dependency)
+  (`builds`), those with every file copied (`builds_copied`), and their files. `files_failing` are not copied yet and
+  failed the last time; they are tried again. A version with none is left out.
 
 ### Repository files
 
@@ -465,10 +472,28 @@ jobs are recorded, and nothing of it is gated, published, topped up or moved
 ([Publishing a pushed build](#publishing-a-pushed-build)). When the assignments change, the newest
 observation of each universe is planned again.
 
+### Builds that wait for a dependency
+
+[#387](https://github.com/seandavi/bioc-infrastructure/issues/387). r-universe deletes a build's files within days of
+replacing it, and a package can wait months for a dependency. So a build that passes every rule but `deps` is copied
+while it waits. Copying publishes nothing and changes no decision.
+
+- **Which:** each `observe()` ends by writing `waiting_builds`, a row per build (its source package) with whether it
+  still waits and since when r-universe has shown another in its place, and `waiting_files`, a row per file. The files are the source
+  package and the binaries of the families that passed, for the version's own R line. Publishing also takes
+  the binaries for other R lines and wasm; those are not copied ahead, and are missing if r-universe has lost them.
+- **When:** the cron's last step, `copy`, so nothing that is published waits for it: at most 60 files a tick, 3 at a
+  time, none started later than 8 minutes into the tick. On 2026-12-23 there were 2,430 files, 16 GB, so about 10 hours.
+- **A failed copy** is tried again after 15 minutes, doubling up to a day, while the build waits. A failure other than
+  "r-universe does not have it" ends the tick's copying. Neither keeps an observation from being processed.
+- **When the dependency arrives** the package is published as any other, and a file that is in `cas/` is not
+  fetched. That needs r-universe to list the build still; a build it has replaced is not published.
+
 The cron first takes over the [assignments](#publishing-a-pushed-build) if they changed. Then it refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
 state and a release roll's rebuild wave), [dispatches](#workflow-dispatch) the workflows that are
-due, drains the capture queue and publishes [pushed builds](#publishing-a-pushed-build). A failed step is logged and does not stop the next; a failed poll still
+due, drains the capture queue, publishes [pushed builds](#publishing-a-pushed-build) and copies files of
+[builds that wait](#builds-that-wait-for-a-dependency). A failed step is logged and does not stop the next; a failed poll still
 observes what the last one archived. Each step's outcome is kept in `cron_state`, and the tick ends
 by writing `status.json`, which [`GET /status`](#get-status) serves; failing to record either does
 not stop the cron.
@@ -728,6 +753,8 @@ under two names, so a build from bioc-package-builder replaces one from bioc-bui
   stored with files. One that only waits for a dependency (`outcome` `waiting`, rule `deps`) also lets go when its
   version closes: when the next version is released (`bioc_versions.released`).
 - An unfinished build holds the files that have arrived, which only its record names.
+- **A build of r-universe's that was copied while it waited** (`waiting_files`) holds its files as a pushed build does:
+  until r-universe shows another build in its place, or, while it only waits for a dependency, its version closes.
 
 A build's own age never matters, nor who built it. `binary_checks` rows are records and hold nothing, but their foreign
 key still refers to the file. A file that no row refers to is not returned: the policy has no rule for one.
