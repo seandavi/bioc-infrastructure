@@ -127,7 +127,7 @@ are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, th
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image). Returns `{recorded, due: ["3.25/bioc"]}`: every repository whose current publications hold one of those binaries, which the [cron](#who-writes-them-and-when) then writes. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, due}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
 | `POST /admin/import-archive?bioc_version=3.22&repo=bioc` | Imports one repository of an archived release (up to 3.22) from its `VIEWS`, metadata only. Returns `{bioc_version, repo, status: "imported"\|"unchanged", records, sha256, repeated}`, or `{…, status: "absent"}` when there is no such `VIEWS`. `repeated` lists each package of this repository that the release lists more than once: `{package, listings: [{repo, version}]}`. 400 for any other version or an unknown repository. 409, and nothing changed, for a file that is not the one imported before or that cannot be read whole. See [Archived releases' metadata](#archived-releases-metadata). |
-| `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Has one repository's files written from the database by the [cron](#who-writes-them-and-when): 202 `{due}`. What changes a repository does this itself; this is for a change to how the files are rendered, which otherwise shows after the next daily refresh. |
+| `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Has one repository's files written from the database by the [cron](#who-writes-them-and-when): 202 `{due}`. What changes a repository does this itself; this is for a change to how the files are rendered, which otherwise shows when the repository is written after the next daily refresh. |
 | `GET /admin/builds/preview?limit=10&after=` | What the cron would decide about pushed builds were each package assigned to the builder that built it, with every rule that fails and not only the first. Writes nothing. The newest stored build of each package and branch after `after` (`<package>@<branch>`), `limit` (1..10) of them, or the builds named by `id=<run_id>-<run_attempt>` (repeated or comma-separated, at most 10). Returns `{assumes, builds, next}`; pass `next` back as `after`. See [Preview](#preview). |
 | `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe; `due`, as `["3.25/bioc"]`. |
 
@@ -314,21 +314,25 @@ could put older files over the other's, or delete a pointer that the other's `PA
   jobs, a failed build given its version and imported jobs. Each can put a package in another repository's `checks.json`,
   in another version too, and to write one that did not change only compares it. So a version that a universe has begun to build
   has empty indexes before its first publication.
-- **Once a day everything is due**, changed or not: the daily refresh of `config.yaml` marks all. That puts right whatever
-  a mark did not say. It waits when bioconductor.org does not answer; `/status` then has the step `refresh` not ok.
+- **The daily refresh of `config.yaml` marks everything**, changed or not. That puts right whatever a mark did not say, but
+  not within 24 hours for sure: the first tick more than a day after the last refresh that succeeded makes the next one, and
+  each repository is then written when its turn comes, as below. When bioconductor.org does not answer, nothing is marked until
+  it does; `/status` has the step `refresh` not ok meanwhile.
 - **A tick writes the repositories that are due**, right after it has observed. It counts the marks before it reads the rows,
   so a change made while it writes leaves the repository due. So does a pointer that is still pending.
 - **One tick at a time.** The step holds one lease, for 20 minutes. Cloudflare ends a scheduled invocation after
   [15 minutes](https://developers.cloudflare.com/workers/platform/limits/#wall-time-limits-by-invocation-type), so when a
   lease has run out its holder is dead. The other five are for a request to R2 that was on its way then.
   R2 names no limit for those, and nothing stops one that lands later still: it could put an old index over a new one, or
-  delete a pointer that is needed again, and the file would stay wrong until the repository is next written, up to a day.
-  None has been seen. An HTTP request has no such end, which is why no `/admin` route writes repository files. (`refresh` writes
+  delete a pointer that is needed again, and the file would stay wrong until the repository is next written, at the latest
+  after the next daily refresh. None has been seen. An HTTP request has no such end, which is why no `/admin` route writes repository files. (`refresh` writes
   `versions.json`, which is no repository's file: every tick compares it and puts it right.)
 - **The budget** is 5,000 subrequests a tick, or what the invocation has left if that is less, known before the first
   repository is begun, and one meter counts them for all. Each gets an even share, and what it does not use goes to the next. The
-  one without a try for the longest is first, so what a tick does not reach comes first in a later one. One is begun
-  only with 400 left. Up to 9,490 are there before the poll (6,490 with a package assigned to a builder), and the 50 packages that the two observe
+  one without a try for the longest is first, so what a tick does not reach comes first in a later one. What is left when
+  each has had its turn goes, in the same way, to those that still have pointers pending. So small repositories that are
+  marked in every tick, as in a wave of rebuilds, do not keep a large one from finishing. A turn is begun only with 400 left.
+  Up to 9,490 are there before the poll (6,490 with a package assigned to a builder), and the 50 packages that the two observe
   steps can take need about 4,000 by estimate (a package's dozen files, four each, its source and its documents).
 - **What it costs** to write all when nothing changed: about 80 R2 list and 270 head requests on 2026-12-23, for the 15
   repositories there were, which is a twentieth of a cent. In every tick of a month it would be 1.30 dollars, at R2's list prices.
@@ -364,7 +368,7 @@ described source, each binary in every directory it lands in, listed in `PACKAGE
 superseded sources of the packages at home in the repository, the repository of their current
 publication, else of their newest) to publish what is new or changed, then writes the index files,
 then calls the second to delete what is no longer served. Together they make at most a budget of
-changes per rewrite, the repository's [share](#who-writes-them-and-when) of the tick less 300 for its other files, and delete
+changes per rewrite, the [share](#who-writes-them-and-when) of that turn less 300 for the other files, and delete
 nothing while a new pointer is left to write. What is left is
 `pending` in `pointer_sync`, which `/status` reports, and the repository stays due.
 
@@ -1423,32 +1427,57 @@ The next tick then plans every version whose `known` in the answer is a number; 
 `failed`. Without this step the daily refresh does the same, up to a day later.
 
 The deploy that applies `0028_repo_writes` goes from a Worker that writes repository files in every tick and in `/admin`
-requests, without a [lease](#who-writes-them-and-when), to one that has it:
+requests, without a [lease](#who-writes-them-and-when), to one that has it. The version to replace, and
+to go back to, is `9fea2ce` (`npx wrangler deployments status` shows it), the last before
+[#368](https://github.com/seandavi/bioc-infrastructure/issues/368), so this deploy also brings that change:
 
-1. Before the last line above, see that nobody runs a loop over `/admin` and that
-   `gh run list --workflow registry-next-binary-check.yml --status in_progress` lists nothing. Cloudflare sets no end to an HTTP
-   request, so nothing else guards against one that the old Worker is still at. Deploy to 100%, never to a part of the traffic.
+1. Before the last line above, stop everything else that writes through `/admin`: any loop, import or other maintenance by hand, and
+   the binary checks. The second command must list nothing, neither running nor queued; otherwise wait. Cloudflare sets no end to an
+   HTTP request, so nothing else guards against one that the old Worker is still at.
+
+   ```bash
+   gh workflow disable registry-next-binary-check.yml
+   gh run list --all --workflow registry-next-binary-check.yml --json status,url --jq '.[] | select(.status != "completed")'
+   ```
+
+   Then deploy, to 100%, never to a part of the traffic. The step `dispatch/binary-check` may be not ok until step 3.
 2. Then wait. The new Worker's first tick writes no files: it takes the lease, and marks every repository. The old Worker's last tick
    began before it, so has ended when that lease runs out 20 minutes later. `/status` shows `rewrites` as `held` for
    two ticks. The third, as a rule, writes every repository from the database, which also puts right whatever overlap there ever was. What is
    published in that half hour shows after it.
    Every repository means those without a publication too, so also one that the old Worker's last tick was the first to publish to.
-3. Check that `rewrites` is ok and that `due` in `GET /admin/status` is `[]`. Then 3.25, whose Linux binaries bioconductor.org
-   serves from here: `gh workflow run registry-next-binary-check.yml -f dry_run=true -f limit=20` downloads and loads some and
+3. Check that `rewrites` is ok and that `due` in `GET /admin/status` is `[]`. Then `gh workflow enable registry-next-binary-check.yml`,
+   and check 3.25, whose Linux binaries bioconductor.org serves from here: `gh workflow run registry-next-binary-check.yml -f dry_run=true -f limit=20` downloads and loads some and
    posts nothing, and `gh workflow run registry-next-install.yml` does the other platforms.
 
 **Going back** to a version from before it. The old Worker ignores the lease and the marks, so stop the cron while the two change
 places and until all is rewritten:
 
-1. In the checkout set `"crons": []` in `wrangler.jsonc`, and run `npx wrangler triggers deploy`. See that no loop and no check run is
-   in progress, as in step 1 above.
+1. In the checkout set `"crons": []` in `wrangler.jsonc`, and run `npx wrangler triggers deploy`. Stop all other maintenance and
+   the binary checks, as in step 1 above. They stay off until step 6.
 2. Deploy the old version (`npx wrangler versions deploy <its Version ID>@100% --yes`; this can be done at once). It leaves the cron stopped.
 3. Wait 35 minutes: Cloudflare takes up to 15 to stop a cron everywhere, and a tick begun then has up to 15 more. Then `generated_at` in
-   `/status`, which a tick writes last, must be more than 20 minutes old, and again no check run in progress. Otherwise go on waiting.
-4. Rewrite all five repositories of every version in `/status`'s `pointers`, one after the other, with the loop that the old version's README has
-   under "Backfill". What was due when the cron stopped is in that. Check 3.25 as in step 3 above.
-5. Run `delete from repo_writer` on the database, so that going forward again begins with step 2 above. Put the cron back:
-   `"crons": ["*/15 * * * *"]` and `npx wrangler triggers deploy`.
+   `/status`, which a tick writes last, must be more than 20 minutes old, and again no check run listed. Otherwise go on waiting.
+4. Only now, when nothing writes any more, take the list of what to repair, and from the database. `/status` does not have a
+   repository without a publication, nor what was published after its last snapshot, and the old Worker does not know what is due:
+
+   ```bash
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > repair.txt <<'SQL'
+   select bioc_version || '/' || repo from repo_writes
+   union
+   select v.bioc_version || '/' || r.repo
+     from (select bioc_version from publications
+           union select bioc_version from bioc_versions where universe is not null) v,
+       (values ('bioc'), ('data/annotation'), ('data/experiment'), ('workflows'), ('books')) r(repo)
+   order by 1;
+   SQL
+   ```
+
+   It has five lines for each version. Rewrite them all, one after the other, with the loop that the old version's README has under
+   "Backfill", its first line being `for vr in $(cat repair.txt); do`. Run it once, from one place.
+5. Run `delete from repo_writer` on the database, so that going forward again begins with step 2 above.
+6. When the loop has ended for every line, `gh workflow enable registry-next-binary-check.yml`, check 3.25 as in step 3 above, and put
+   the cron back: `"crons": ["*/15 * * * *"]` and `npx wrangler triggers deploy`. Other maintenance may go on.
 
 | Resource | Name |
 |---|---|

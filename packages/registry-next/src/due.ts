@@ -9,7 +9,8 @@
 // This holds for the cron alone: an HTTP request has no such end, so no route may call writeDue().
 // What a dead tick had sent to R2 can still land, and R2 names no limit for when. After the lease's last five minutes
 // it could so put an old file over a new one, or delete a pointer that is needed again, with nothing due for it. That is
-// not prevented, only bounded: every repository is written again once a day (setBiocVersions(), store.ts).
+// not prevented, only repaired later: the next daily refresh that succeeds marks every repository (setBiocVersions(),
+// store.ts), and a tick writes it when its turn comes.
 import type { Sql } from "postgres";
 import { metered } from "./capture.ts";
 import { materialize } from "./materialize.ts";
@@ -29,7 +30,8 @@ export type Written = {
 };
 
 // Writes the files of the repositories that are due, the one that has waited longest since its last try first, within
-// `budget` subrequests. What is not reached, or not finished, stays due.
+// `budget` subrequests. Those with pointers still pending after that get more turns, for as long as the budget lasts. What
+// is not reached, or not finished, stays due.
 export async function writeDue(bucket: R2Bucket, sql: Sql, budget = WRITES_SUBREQUESTS): Promise<Written> {
   const mine = await sql.begin(async (tx) => {
     // The first tick to ask, ever, writes nothing for as long as a lease lasts, and marks everything: the tick before it
@@ -49,21 +51,28 @@ export async function writeDue(bucket: R2Bucket, sql: Sql, budget = WRITES_SUBRE
   if (!mine) return out;
   // One meter for all of them: what a repository that failed still has under way counts too, and nothing passes it.
   const m = metered(bucket, fetch, budget);
-  for (const [i, { bioc_version, repo, name }] of due.entries()) {
-    // An even share of what is left; what a repository does not use goes to those after it.
-    const share = Math.max(REWRITE + SOME_POINTERS, Math.floor(m.left() / (due.length - i)));
-    if (m.left() < share) break;
-    const row = sql`bioc_version = ${bioc_version} and repo = ${repo}`;
-    try {
-      // Read before the rows are, so that a change made from here on leaves the repository due.
-      const [{ wanted }] = await sql`update repo_writes set tried_at = now() where ${row} returning wanted`;
-      await materialize(m.bucket, sql, bioc_version, repo, { pointers: share - REWRITE });
-      const done = await sql`update repo_writes set written = ${wanted} where ${row}
-        and exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${bioc_version}, ${repo}) and s.pending = 0) returning 1`;
-      if (done.length) out.written.push(name);
-    } catch (e) {
-      out.failed.push({ repo: name, error: e instanceof Error ? e.message : String(e) });
+  for (let turns = [...due]; turns.length;) {
+    const unfinished: typeof turns = [];
+    for (const [i, turn] of turns.entries()) {
+      const { bioc_version, repo, name } = turn;
+      // An even share of what is left; what a repository does not use goes to those after it.
+      const share = Math.max(REWRITE + SOME_POINTERS, Math.floor(m.left() / (turns.length - i)));
+      if (m.left() < share) break;
+      const row = sql`bioc_version = ${bioc_version} and repo = ${repo}`;
+      try {
+        // Read before the rows are, so that a change made from here on leaves the repository due.
+        const [{ wanted }] = await sql`update repo_writes set tried_at = now() where ${row} returning wanted`;
+        await materialize(m.bucket, sql, bioc_version, repo, { pointers: share - REWRITE });
+        const done = await sql`update repo_writes set written = ${wanted} where ${row}
+          and exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${bioc_version}, ${repo}) and s.pending = 0) returning 1`;
+        if (done.length) out.written.push(name);
+        else unfinished.push(turn);
+      } catch (e) {
+        // No other turn in this tick: what this one still has under way would overlap it.
+        out.failed.push({ repo: name, error: e instanceof Error ? e.message : String(e) });
+      }
     }
+    turns = unfinished;
   }
   // After a failure a write may still be on its way, so the lease is left to run out: the next tick then writes nothing.
   if (!out.failed.length) await sql`update repo_writer set leased_until = now()`;

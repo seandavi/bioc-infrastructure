@@ -121,10 +121,10 @@ export type BiocVersion = {
 };
 
 // Upserts every mapped version and moves the roles and universes, so exactly one version holds
-// each. updated_at is touched on every call: it is when config.yaml was last read. Every call also has every
-// repository written again, whether anything changed or not. The cron makes one a day, which so puts right, within a
-// day, whatever is wrong in the files for a reason that marks nothing: above all a write to R2 that landed after its
-// tick had died and another had taken over (due.ts).
+// each. updated_at is touched on every call: it is when config.yaml was last read. Every call also marks every
+// repository, whether anything changed or not. The cron makes one when the last that succeeded is more than a day old.
+// So whatever is wrong in the files for a reason that marks nothing is put right after the next one, when the
+// repository's turn comes: above all a write to R2 that landed after its tick had died and another had taken over (due.ts).
 export async function setBiocVersions(sql: Sql, configYaml: string): Promise<BiocVersion[]> {
   const c = parseBiocConfig(configYaml);
   const rows = Object.entries(c.r).map(([bioc_version, r_minor]) => ({

@@ -1,7 +1,9 @@
 import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { drain } from "./capture.ts";
+import { dispatchChecksPublish, liveRevisions } from "./dispatch.ts";
 import { writeDue } from "./due.ts";
 import { materialize } from "./materialize.ts";
 import {
@@ -223,9 +225,11 @@ test("a budget too small: shared evenly, never passed, and every repository gets
       return r.written;
     };
     assert.deepEqual(await tick(399), [], "not one could be sure to end");
-    // The first takes its share and stays due; the others are done.
-    assert.deepEqual(await tick(3000), all.slice(1));
+    // The others are done. The first gets a share, then all that these left, and stays due.
+    assert.deepEqual(await tick(1500), all.slice(1));
     assert.deepEqual(await dueRepos(sql), [all[0]]);
+    const [{ pending }] = await sql`select pending from pointer_sync where bioc_version = ${at(0)}`;
+    assert.ok(pending < 600, `${pending} of 1500 left`);
     // With one more change in each, 500 is enough for two at a time at most: those that waited longest.
     await markDue(sql, all.map((r) => r.split("/") as [string, string]));
     const seen: string[] = [];
@@ -244,6 +248,52 @@ test("a budget too small: shared evenly, never passed, and every repository gets
   } finally {
     await sql`delete from published_artifacts where publication_id in (select id from publications where bioc_version like '3.4%')`;
     await sql`delete from publications where bioc_version like '3.4%'`;
+  }
+});
+
+// r-universe rebuilds packages of both versions in every tick, which marks every repository each time.
+test("a rebuild wave: the large repositories keep up at least as well as before #369, and checks-publish is dispatched for", async () => {
+  const LARGE = ["3.24", "3.25"], repos = every("3.23", ...LARGE), store = testBucket();
+  let n = 0;
+  const build = async (count: number) => {
+    const ids = sql`select md5('z' || n) || md5('y' || n) as sha, 'z' || n as package from generate_series(${n + 1}::int, ${n += count}::int) n`;
+    await sql`insert into cas_objects (sha256, size_bytes) select sha, 1 from (${ids}) i`;
+    await sql`insert into package_versions (src_sha256, package, version, description) select sha, package, '1.0', '{"License": "MIT"}' from (${ids}) i`;
+    await sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, archs, revision)
+      select v, 'bioc', package, '1.0', sha, 'r-universe', '{linux}', 1 from (${ids}) i, jsonb_array_elements_text(${sql.json(LARGE)}) v`;
+    await sql`insert into version_revisions (bioc_version, revision) select v, 1 from jsonb_array_elements_text(${sql.json(LARGE)}) v
+      on conflict (bioc_version) do update set revision = version_revisions.revision + 1`;
+    await markDue(sql, repos.map((r) => [r.slice(0, 4), r.slice(5)]));
+  };
+  const pointers = (v: string) => [...store.objects.keys()].filter((k) => k.startsWith(`pkg/${v}/bioc/`)).length;
+  const dispatched: number[] = [], gh = (async () => new Response(null, { status: 204 })) as unknown as typeof fetch;
+  try {
+    await setBiocVersions(sql, V);
+    await sql`truncate repo_writes, workflow_dispatches`;
+    // The ticks that a failure or a full budget cost before this.
+    await build(1000);
+    for (let tick = 0; tick < 5; tick++) {
+      await build(500);
+      await sql`analyze publications, package_versions, cas_objects`; // else the reads below take seconds
+      // The large ones always sixth and eleventh, behind small ones.
+      await sql`update repo_writes set tried_at = null`;
+      const before = LARGE.map(pointers), w = watched(store.bucket);
+      assert.deepEqual((await writeDue(w.bucket, sql, 3000)).failed, []);
+      assert.ok(w.ops.length <= 3000, String(w.ops.length));
+      // Before, a tick made up to 1,000 changes for each universe.
+      for (const [i, v] of LARGE.entries())
+        assert.ok(pointers(v) >= Math.min(n, before[i] + 1000), `tick ${tick}, ${v}: ${before[i]}, then ${pointers(v)} of ${n}`);
+      const r = await dispatchChecksPublish({ GITHUB_DISPATCH_TOKEN: "t" }, sql, gh, Date.parse(OBS) + tick * 15 * 60_000);
+      if (r.status === "dispatched") dispatched.push(tick);
+    }
+    assert.deepEqual(await dueRepos(sql), []);
+    // Every hour, as when nothing is held back, and for the revisions of that tick.
+    assert.deepEqual(dispatched, [0, 4]);
+    assert.deepEqual((await sql`select revisions from workflow_dispatches`)[0].revisions, await liveRevisions(sql));
+    assert.deepEqual(Object.keys(await liveRevisions(sql)).sort(), LARGE);
+  } finally {
+    await sql`delete from publications where package like 'z%'`;
+    await sql`delete from version_revisions where bioc_version = '3.24'`;
   }
 });
 
@@ -376,6 +426,17 @@ test("what changes a repository's files marks it in the same transaction, or doe
   // But for the refresh, once a day: it marks all there are, those of a version that has only a universe too.
   await setBiocVersions(sql, `r_universe_devel_version: "3.26"\nr_universe_release_version: "3.24"\n${V}`);
   assert.deepEqual(await dueRepos(sql), every("3.24", "3.25", "3.26"));
+});
+
+test("the README's list of what to repair after going back: with a version of checks only, and one only marked", async () => {
+  const [, query] = /<<'SQL'\n([^]*?)\n *SQL\n/.exec(readFileSync(new URL("../README.md", import.meta.url), "utf8"))!;
+  await setBiocVersions(sql, `r_universe_devel_version: "3.26"\nr_universe_release_version: "3.24"\n${V}`);
+  await sql`truncate repo_writes`;
+  await markDue(sql, [["3.20", "bioc"]]);
+  const list = (await sql.unsafe(query).values()).flat();
+  assert.deepEqual(list, ["3.20/bioc", ...every("3.24", "3.25", "3.26")]);
+  await markDue(sql, "all");
+  assert.deepEqual(await dueRepos(sql), list);
 });
 
 test("transactions that mark the same repositories in other orders do not deadlock", async () => {
