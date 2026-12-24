@@ -181,10 +181,10 @@ Measured, not projected.
 | `worker/` | The Worker. `node --test worker/test.ts`, no build step |
 | `sync.sh` | Mirror → R2 + purge. `RSYNC_SRC=…` for the delta path, `RECONCILE=1` for drift |
 | `rsync-filter` | **What the mirror includes.** The scope decision, in one file |
-| `finish-load.sh` | Guarded initial load |
 | `gen-manifest.sh` | Publishes `/api/v1/manifest/` |
 | `cutover-diff.sh` | Diffs bioc-dev against production |
 | `test-biocmanager.R` | Acceptance test for the R install path |
+| `dev-check.sh` | Checks dev after a deploy: `deploy <sha>` waits for that commit's deploy, `urls` requests the URLs in `dev-check-urls.tsv` |
 | `inventory/` | Snapshots of upstream and R2, plus a DuckDB query layer over both |
 | `inventory/db.sh` | One command for reconciliation queries — see `inventory/views.sql` |
 | `systemd/` | Sync, reconcile and failure-notice units; installed on onclappc02 from the ops clone (see `systemd/README.md`) |

@@ -12,7 +12,7 @@ import type { ObsRecord } from "./observe.ts";
 import type { Assignment } from "./record.ts";
 import {
   biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
-  statusSnapshot,
+  setKnownExternal, statusSnapshot,
 } from "./store.ts";
 import { materialize, materializeChecks } from "./materialize.ts";
 import { drain } from "./capture.ts";
@@ -599,6 +599,39 @@ test("refresh: versions, then known names and the biocViews vocabulary per versi
   assert.deepEqual((await biocVersions(sql)).filter((v) => v.universe).map((v) => v.bioc_version), ["3.24", "3.25"]);
 });
 
+test("refresh: a version r-universe does not build gets its release branch's vocabulary once, if it has publications", async () => {
+  await db.sql`delete from biocviews_vocab`;
+  const src_sha256 = "9".repeat(64), old = VOCAB("RELEASE_3_23"), dot = "BiocViews -> Software;\n";
+  await putCasObject(sql, { sha256: src_sha256, size_bytes: 1 });
+  await putPackageVersion(sql, { src_sha256, package: "Old", version: "1.0", description: { Package: "Old", Version: "1.0" } });
+  await publish(sql, { bioc_version: "3.23", repo: "bioc", src_sha256, origin: "bioconductor", archs: [] });
+  const pages: Record<string, string> = {
+    // 3.22 is known, and has no publications.
+    "https://bioconductor.org/config.yaml": CONFIG.replace('  "3.23"', '  "3.22": "4.5"\n  "3.23"'),
+    [VOCAB("RELEASE_3_24")]: dot, [VOCAB("devel")]: dot,
+  };
+  let asked: string[] = [];
+  const run = async () => {
+    asked = [];
+    const { vocab } = await refresh(sql, { fetch: (async (u: string) => {
+      if (u.includes("/biocViews/")) asked.push(u);
+      return u in pages ? new Response(pages[u]) : new Response("", { status: 404 });
+    }) as typeof fetch });
+    return vocab;
+  };
+  // It fails alone, and is tried again by the next refresh.
+  const failed = await run();
+  assert.deepEqual([failed["3.24"], failed["3.25"]], [1, 1]);
+  assert.match(String(failed["3.23"]), /^failed.*HTTP 404/);
+  assert.equal(await biocViewsVocab(sql, "3.23"), undefined);
+  pages[old] = dot;
+  assert.deepEqual(await run(), { "3.23": 1, "3.24": 1, "3.25": 1 });
+  assert.deepEqual(await biocViewsVocab(sql, "3.23"), { BiocViews: ["Software"] });
+  assert.ok(asked.includes(old) && !asked.includes(VOCAB("RELEASE_3_22")));
+  assert.deepEqual(await run(), { "3.24": 1, "3.25": 1 });
+  assert.ok(!asked.includes(old), "loaded: not fetched again");
+});
+
 // A failed build's job log, as r-universe's workflow writes its inputs (shape of BAGS's and Cepo's).
 const failedLog = (pkg: string, ref: string, branch: string) => [
   "2026-11-27T09:55:13.2877026Z ##[group] Inputs",
@@ -944,4 +977,102 @@ test("of two calls on one observation, the one that planned last says what waits
     assert.deepEqual((await observe(env, sql, "bioc-release", { fetch: ru })).published!.map((p) => p.package), ["Twice"]);
   });
   assert.deepEqual(await states("Twice"), []);
+});
+
+// ---------- a dependency that arrives without a new observation (#230) ----------
+
+test("observe: a two-level chain is published once its bottom is seeded, with no new observation", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  // affycoretools' case: r-universe cannot build what the chain rests on.
+  const digest = await observed("bioc-release", [
+    await source("bioc-release", "Top", "1.0", { imports: ["Middle"] }),
+    await source("bioc-release", "Middle", "1.0", { imports: ["Bottom"] }),
+    await source("bioc-release", "Bottom", "1.0", { _jobs: [{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" }] }),
+  ]);
+  const look = (limit?: number) => observe(env, sql, "bioc-release", { fetch: ru, limit });
+  assert.deepEqual([(await look()).published, (await look()).status], [[], "unchanged"]);
+  const [blocked] = await db.sql`select reasons from gate_decisions where package = 'Middle' order by id desc limit 1`;
+  assert.match(blocked.reasons.find((x: { rule: string; ok: boolean }) => x.rule === "deps" && !x.ok).detail, /Bottom/);
+
+  const seed = async (bioc_version: string, version: string, origin: "bioconductor" | "r-universe") => {
+    const src_sha256 = sha(new TextEncoder().encode(`Bottom ${version}`));
+    await putCasObject(sql, { sha256: src_sha256, size_bytes: 1 });
+    await putPackageVersion(sql, { src_sha256, package: "Bottom", version, description: { Package: "Bottom", Version: version } });
+    return publish(sql, { bioc_version, repo: "bioc", src_sha256, origin, archs: [] });
+  };
+  await seed("3.23", "1.0", "bioconductor");
+  await seed("3.25", "1.0", "bioconductor");
+  assert.equal((await look()).status, "unchanged", "another version's publication");
+  const observations = async () => (await statusSnapshot(sql)).observations;
+  const before = await observations();
+  await seed("3.24", "1.0", "bioconductor");
+  assert.deepEqual(await observations(), before, "/status still has it processed, so its age is no lag");
+  const again = async (limit?: number) => { const r = await look(limit); return [r.digest, r.status, r.published!.map((p) => p.package)]; };
+  assert.deepEqual(await again(1), [digest, "partial", ["Middle"]]);
+  assert.deepEqual(await again(), [digest, "processed", ["Top"]], "what the limit left is not forgotten");
+  assert.equal((await look()).status, "unchanged", "its own publications do not have it planned again");
+  assert.equal((await seed("3.24", "1.0", "bioconductor")).changed, false);
+  assert.equal((await look()).status, "unchanged", "nor does publishing what is there");
+  await seed("3.24", "1.1", "r-universe");
+  assert.equal((await look()).status, "unchanged", "nor r-universe's build, which only observe() publishes");
+});
+
+test("observe: a new external name publishes what waits for it, with no new observation, and another version's plans nothing", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix", "oldCran"]);
+  await observed("bioc-release", [await source("bioc-release", "NeedsCran", "1.0", { imports: ["newCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual([(await look()).published, (await look()).status], [[], "unchanged"]);
+  await setKnownExternal(sql, "3.25", ["newCran"]);
+  assert.equal((await look()).status, "unchanged");
+  await setKnownExternal(sql, "3.24", ["Matrix", "newCran"]);
+  assert.deepEqual([...(await knownExternal(sql, "3.24"))!].sort(), ["Matrix", "newCran"]);
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["NeedsCran"]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: the next refresh makes up for a name that the Worker of before 0026 wrote", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Rollout", "1.0", { imports: ["rolloutCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual((await look()).published, []);
+  await db.sql`insert into known_external_deps values ('3.24', 'rolloutCran')`; // as it did: nothing says to plan again
+  assert.equal((await look()).status, "unchanged");
+  await setKnownExternal(sql, "3.24", ["Matrix", "rolloutCran"]); // the same names
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["Rollout"]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: planned again, it is so until what waits is recorded too", async () => {
+  await db.sql`delete from waiting_builds`;
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Unlisted", "1.0", { imports: ["unlistedCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  await look();
+  assert.deepEqual(await states("Unlisted"), [["1.0", true, false]]);
+  await setKnownExternal(sql, "3.24", ["Matrix", "unlistedCran"]);
+  await db.sql`alter table waiting_files rename to waiting_files_away`;
+  try {
+    await assert.rejects(look(), /waiting_files/);
+  } finally {
+    await db.sql`alter table waiting_files_away rename to waiting_files`;
+  }
+  assert.ok((await current("3.24")).includes("bioc/Unlisted@1.0"));
+  assert.deepEqual(await states("Unlisted"), [["1.0", true, false]]);
+  assert.equal((await look()).status, "processed");
+  assert.deepEqual(await states("Unlisted"), [["1.0", false, false]]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: a dependency that arrives while it runs is planned by the next call", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Overlap", "1.0", { imports: ["lateCran"] })]);
+  // Committed after the call read what the gate goes by, and before it marks the observation processed: once
+  // in the observation's first plan, and once in a plan that an earlier change asked for.
+  const during = (names: string[]) => observe(env, sql, "bioc-release",
+    { fetch: ru, write: async () => { await setKnownExternal(sql, "3.24", names); return []; } });
+  assert.deepEqual((await during(["Matrix", "other"])).published, []);
+  assert.deepEqual((await during(["Matrix", "lateCran"])).published, []);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["Overlap"]);
+  assert.equal((await look()).status, "unchanged");
 });

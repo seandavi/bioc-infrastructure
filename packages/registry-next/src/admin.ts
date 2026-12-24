@@ -19,6 +19,7 @@ import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
 import { ASSIGNMENTS } from "./record.ts";
+import { checkUnresolvable } from "./unresolvable.ts";
 import { normArch } from "./dcf.ts";
 import {
   IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, isArchived, recordBinaryChecks, status, statusSnapshot,
@@ -349,6 +350,8 @@ export async function cron(base: Env, limit = 25): Promise<void> {
         superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
       return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
     });
+    // After all that publishes.
+    await step(sql, "unresolvable", () => checkUnresolvable(sql), (checked) => ok({ checked: checked.length }));
     // Reports only, one a day and one a month.
     await step(sql, "retention", () => reportDue(sql, { daily: true }), (r) =>
       ok(r ? { reported: 1, due: r.reduce((n, x) => n + x.objects, 0) } : { reported: 0 }));

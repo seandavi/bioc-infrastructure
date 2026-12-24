@@ -1,0 +1,60 @@
+name: registry-next / install
+# Daily install canary: installs and loads packages from the registry's software repositories, as
+# a user's R does. From source in r-universe's build image, and as binaries on Windows and macOS.
+# Red means one of three things: a package that passed the gate for a platform has no binary for
+# it, index.json lists a file that PACKAGES leaves out, or a package whose dependencies are all
+# available did not install or load. A package that did not pass the gate for a platform is counted
+# in the run summary, not failed. The rules are in scripts/install-canary.R.
+on:
+  schedule:
+    - cron: "27 8 * * *"
+  workflow_dispatch:
+  # A change to the canary itself runs it.
+  pull_request:
+    paths:
+      - .github/workflows/registry-next-install.yml
+      - packages/registry-next/scripts/install-canary.R
+
+permissions:
+  contents: read
+
+env:
+  # The one place that names the host. It moves with #348.
+  REPOSITORIES: https://bioc-registry-next.seandavi.workers.dev/packages
+
+defaults:
+  run:
+    working-directory: packages/registry-next
+
+jobs:
+  canary:
+    name: ${{ matrix.bioc }} ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # `r` is the R line of the Bioconductor version; the script stops on any other. No macOS
+        # for 3.25: r-universe builds no macOS binaries for R 4.7.
+        # `image` is what r-universe builds packages in, with the system libraries they need.
+        include:
+          - { bioc: "3.24", os: ubuntu-latest, image: "ghcr.io/r-universe-org/base-image:release" }
+          - { bioc: "3.25", os: ubuntu-latest, image: "ghcr.io/r-universe-org/base-image:devel" }
+          - { bioc: "3.24", os: windows-latest, r: "4.6" }
+          - { bioc: "3.25", os: windows-latest, r: devel }
+          - { bioc: "3.24", os: macos-latest, r: "4.6" }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.image }}
+    timeout-minutes: 120
+    env:
+      BIOC_VERSION: ${{ matrix.bioc }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: r-lib/actions/setup-r@v2
+        if: matrix.r
+        with:
+          r-version: ${{ matrix.r }}
+      # R's own tcltk loads only with XQuartz on macOS, and the runner has none.
+      - if: runner.os == 'macOS'
+        run: brew install --cask xquartz
+      - run: Rscript scripts/install-canary.R

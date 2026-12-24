@@ -180,7 +180,7 @@ test("GET / is a landing page pointing at the docs and status", async () => {
   const res = await app.request("/", {}, env);
   assert.equal(res.status, 200);
   const html = await res.text();
-  for (const link of ['href="/docs"', 'href="/status"', 'href="/openapi.json"']) assert.ok(html.includes(link), link);
+  for (const link of ['href="/docs"', 'href="/status"', 'href="/openapi.json"', 'href="/data/datapackage.json"']) assert.ok(html.includes(link), link);
 });
 
 test("POST /intake/hint is gone: a plain 404", async () => {
@@ -206,14 +206,19 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/api/v1/metadata/{bioc_version}/packages.json",
     "/api/v1/metadata/{bioc_version}/tree.json",
     "/api/v1/packages/{bioc_version}/{package}",
+    "/api/v1/unresolvable/{bioc_version}",
     "/builds/{job}",
     "/checks/{job}",
+    "/data/datapackage.json",
     "/data/history/package_changes.parquet",
     "/gate",
     "/logs/{job}",
+    "/raw/builds/{job}", "/raw/checks/{job}", "/raw/logs/{job}",
+    "/raw/obs/{universe}/{day}/{file}",
     "/status",
     "/v1/builds", "/v1/builds/{id}", "/v1/builds/{id}/files/{sha256}",
     "/v1/builds/{id}/jobs/{job_id}/check", "/v1/builds/{id}/jobs/{job_id}/log",
+    "/v1/observations",
   ]);
   // packages.json is documented field by field, not as an open object.
   const rec = doc.components.schemas.PackageRecord;
@@ -224,7 +229,7 @@ test("GET /openapi.json is generated from the routes", async () => {
   assert.deepEqual(rec.properties.Title, { type: "string" });
   assert.deepEqual(doc.paths["/api/v1/metadata/{bioc_version}/packages.json"].get.responses["200"]
     .content["application/json"].schema, { type: "object", additionalProperties: { $ref: "#/components/schemas/PackageRecord" } });
-  assert.deepEqual(Object.keys(doc.components.schemas.Status.properties), ["generated_at", "cron", "capture", "observations", "coverage", "origin_bioconductor", "pointers", "unresolved_failures", "pushed_builds", "waiting_copies", "retention"]);
+  assert.deepEqual(Object.keys(doc.components.schemas.Status.properties), ["generated_at", "cron", "capture", "observations", "coverage", "unresolvable", "origin_bioconductor", "pointers", "unresolved_failures", "pushed_builds", "waiting_copies", "retention"]);
   assert.deepEqual(Object.keys(doc.components.schemas.Status.properties.cron.items.properties), ["step", "at", "ok", "code", "counts"]);
 });
 
@@ -249,6 +254,12 @@ test("GET /logs, /checks and /builds serve captures by job id alone, from the bu
     assert.equal(res.status, 404, path);
     assert.deepEqual(await res.json(), { error: "not found" });
   }
+  // The same three under /raw/, their address since #346.
+  for (const path of ["/logs/123", "/checks/123", "/builds/123", "/logs/124", "/logs/12a"]) {
+    const [old, raw] = [await get(path), await get(`/raw${path}`)];
+    assert.deepEqual([raw.status, raw.headers.get("content-type"), raw.headers.get("cache-control"), raw.headers.get("access-control-allow-origin"), await raw.text()],
+      [old.status, old.headers.get("content-type"), old.headers.get("cache-control"), "*", await old.text()], path);
+  }
   for (const path of ["/logs/12a", "/checks/-1", "/logs/bioc/123"]) {
     const res = await get(path);
     assert.ok(res.status === 400 || res.status === 404, path);
@@ -270,6 +281,16 @@ test("GET /logs and /checks: a capture stored gzipped is sent as gzip when accep
   const text = await get("/logs/125");
   assert.equal(text.headers.get("content-encoding"), null);
   assert.equal(await text.text(), "a gzipped log");
+  // A strong ETag may not be shared between content codings: the text's is weak.
+  for (const [path, key] of [["/logs/125", "logs/bioc/125.txt"], ["/checks/125", "checks/bioc/125.json"]]) {
+    const { httpEtag } = (await bucket.head(key))!;
+    assert.equal((await get(path, { "accept-encoding": "gzip" })).headers.get("etag"), httpEtag);
+    assert.equal((await get(path)).headers.get("etag"), `W/${httpEtag}`);
+  }
+  // One stored uncompressed has one form, and keeps its own.
+  await bucket.put("logs/bioc/126.txt", "a plain log");
+  for (const accept of ["gzip", "identity"])
+    assert.equal((await get("/logs/126", { "accept-encoding": accept })).headers.get("etag"), (await bucket.head("logs/bioc/126.txt"))!.httpEtag);
   assert.deepEqual(await (await get("/checks/125")).json(), { "00check.log": "Status: OK" });
 });
 
@@ -299,6 +320,23 @@ test("GET /data/history/package_changes.parquet: whole, by range, HEAD, CORS, an
   const head = await get({}, "HEAD");
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("content-length"), "20");
+});
+
+test("GET /data/datapackage.json: the producers' entries as stored, without listing the bucket; 404 before the first", async () => {
+  const { bucket } = testBucket();
+  bucket.list = () => { throw new Error("listed"); };
+  const get = () => app.request("https://registry.bioconductor.org/data/datapackage.json", {}, { ...env, BUCKET: bucket });
+  await bucket.put("history/package_changes.parquet", "PAR1");
+  const none = await get();
+  assert.deepEqual([none.status, await none.json()], [404, { error: "not found" }], "a file whose producer has not described it yet");
+  const entry = { name: "package-changes", path: "https://registry.bioconductor.org/data/history/package_changes.parquet", stability: "transitional", other: 1 };
+  await bucket.put("history/package_changes.resource.json", JSON.stringify(entry));
+  const res = await get();
+  assert.deepEqual([res.status, res.headers.get("access-control-allow-origin"), res.headers.get("cache-control")], [200, "*", "public, max-age=300"]);
+  const doc = await body(res);
+  assert.equal(doc.$schema, "https://datapackage.org/profiles/2.0/datapackage.json");
+  assert.deepEqual(doc.resources, [entry]);
+  assert.match((await body(await app.request("/openapi.json", {}, env))).info.description, /\(\/data\/datapackage\.json\)/);
 });
 
 // The build record of 3.24 (built by bioc-release, so branch RELEASE_3_24) over two observations:
@@ -378,6 +416,100 @@ test("GET /api/v1/jobs/{job}: the job, its branch, its siblings, the last passin
   assert.deepEqual(doc.captured, { log: "pending", check: "pending" });
   assert.equal((await app.request("/api/v1/jobs/999", {}, env)).status, 404);
   assert.equal((await app.request("/api/v1/jobs/1x", {}, env)).status, 400);
+});
+
+test("GET /api/v1/jobs/{job}: the address of its log, check and build environment, whatever the queue or the bucket says", async () => {
+  const { bucket } = testBucket();
+  const at = "https://registry.bioconductor.org/raw";
+  const links = { log: `${at}/logs/11`, check: `${at}/checks/11`, build: `${at}/builds/11` };
+  const set = (status: string, expired: string | null = null) =>
+    db.sql`update capture_queue set status = ${status}, expired_at = ${expired} where job = 11`;
+  const serves = () => Promise.all(Object.values(links).map(async (u) => (await app.request(u, {}, { ...env, BUCKET: bucket })).status));
+  // The job's document never asks the bucket, so R2 failing does not fail it.
+  const down = new Proxy({}, { get: () => () => Promise.reject(new Error("R2 is down")) }) as R2Bucket;
+  const raw = async () => {
+    const res = await app.request("/api/v1/jobs/11", {}, { ...env, BUCKET: down });
+    assert.equal(res.status, 200);
+    return (await body(res)).raw;
+  };
+  assert.deepEqual([await raw(), await serves()], [links, [404, 404, 404]], "nothing captured");
+  await bucket.put("logs/bioc-release/11.txt", "log");
+  await bucket.put("checks/bioc-release/11.json", "{}");
+  await bucket.put("builds/bioc-release/11.json", "{}");
+  // pending with the bytes there: a log queued again (recordObservation).
+  for (const [status, expired] of [["done", null], ["pending", null], ["gone", null], ["done", "2026-12-01"]] as const) {
+    await set(status, expired);
+    assert.deepEqual([await raw(), await serves()], [links, [200, 200, 200]], `${status} ${expired}`);
+  }
+  await set("pending");
+});
+
+test("GET /v1/observations and /raw/obs: the snapshots in the table, gzipped or plain, and no other key", async () => {
+  const { bucket } = testBucket();
+  const at = "https://registry.bioconductor.org";
+  const get = (path: string, headers: Record<string, string> = {}, method = "GET") =>
+    app.request(path.startsWith("/") ? at + path : path, { headers, method }, { ...env, BUCKET: bucket });
+  const plain = "obs/bioc/dt=2026-10-01/2026-10-01T00:00:00.000Z-aaaaaaaaaaaa.json";
+  const gz = "obs/bioc/dt=2026-10-02/2026-10-02T00:00:00.000Z-bbbbbbbbbbbb.json.gz";
+  const lost = "obs/bioc-release/dt=2026-10-02/2026-10-02T00:00:00.000Z-cccccccccccc.json.gz";
+  const unlisted = "obs/bioc/dt=2026-10-03/2026-10-03T00:00:00.000Z-dddddddddddd.json";
+  await bucket.put(plain, "[1]");
+  await bucket.put(gz, await gzip("[2]"), { httpMetadata: { contentType: "application/json" } });
+  await bucket.put(unlisted, "[3]");
+  for (const [universe, digest, ts, key] of [["bioc", "o1", "2026-10-01", plain], ["bioc", "o2", "2026-10-02", gz], ["bioc-release", "o3", "2026-10-02", lost]])
+    await db.sql`insert into observations (universe, digest, obs_ts, r2_key) values (${universe}, ${digest}, ${ts + "T00:00:00Z"}, ${key})`;
+
+  const list = async (q: string) => body(await get(`/v1/observations?${q}`));
+  const digests = (r: any) => r.observations.map((o: { digest: string }) => o.digest).sort();
+  const all = await list("");
+  // d1 and d2 are the job tests' fixtures, of bioc-release in November.
+  assert.deepEqual([digests(all), all.next], [["d1", "d2", "o1", "o2", "o3"], null]);
+  assert.deepEqual(all.observations[0], { universe: "bioc", obs_ts: "2026-10-01T00:00:00.000Z", digest: "o1", url: `${at}/raw/${plain}` });
+  assert.deepEqual(digests(await list("universe=bioc")), ["o1", "o2"]);
+  assert.deepEqual(digests(await list("since=2026-10-02")), ["d1", "d2"], "after, not at");
+  assert.deepEqual(await list("since=2027-01-01T00:00:00Z"), { observations: [], next: null });
+  assert.equal((await list("since=0000-01-01")).observations.length, 5);
+  // Two snapshots of one moment are on one page, so that going on from its time skips neither.
+  const pages = [];
+  for (let next: string | null = "1970-01-01"; next;) {
+    const page: any = await list(`limit=2&since=${next}`);
+    pages.push(digests(page));
+    next = page.next;
+  }
+  assert.deepEqual(pages, [["o1", "o2", "o3"], ["d1", "d2"], []]);
+  for (const bad of ["universe=cran", "universe=", "since=", "since=yesterday", "since=2026-13-01", "limit=0", "limit=1001", "limit=x"])
+    assert.equal((await get(`/v1/observations?${bad}`)).status, 400, bad);
+  assert.equal((await get("/v1/observations")).headers.get("access-control-allow-origin"), "*");
+
+  const p = await get(all.observations[0].url);
+  assert.deepEqual([p.status, p.headers.get("content-type"), p.headers.get("cache-control"), await p.text()], [200, "application/json", "no-store", "[1]"]);
+  // A gzip file, not JSON in gzip coding, whatever the client accepts: DuckDB and others unpack by the name.
+  for (const accept of ["gzip", "identity"]) {
+    const z = await get(`/raw/${gz}`, { "accept-encoding": accept });
+    assert.deepEqual([z.status, z.headers.get("content-type"), z.headers.get("content-encoding"), z.headers.get("access-control-allow-origin")],
+      [200, "application/gzip", null, "*"]);
+    assert.equal(gunzipSync(new Uint8Array(await z.arrayBuffer())).toString(), "[2]");
+  }
+  const statuses = [];
+  for (const range of ["bytes=1-1", "bytes=3-", "lines=1-1"]) statuses.push((await get(`/raw/${plain}`, { range })).status);
+  assert.deepEqual(statuses, [206, 416, 200]);
+  const op = (await body(await get("/openapi.json"))).paths["/raw/obs/{universe}/{day}/{file}"].get;
+  assert.deepEqual([Object.keys(op.responses), op.parameters.find((q: { in: string }) => q.in === "header")?.name], [["200", "206", "404", "416"], "range"]);
+  assert.equal((await get(`/raw/${plain.replace("=", "%3D")}`)).status, 200);
+  assert.equal((await get(`/raw/${plain}`, {}, "HEAD")).headers.get("content-length"), "3");
+  // In the bucket and not in the table, in the table and not in the bucket, another universe's.
+  for (const key of [unlisted, lost, gz.replace("/bioc/", "/bioc-release/")]) {
+    const res = await get(`/raw/${key}`);
+    assert.deepEqual([res.status, res.headers.get("cache-control"), await res.json()], [404, null, { error: "not found" }], key);
+  }
+  // r-universe back at an earlier state: poll() moves the row, and the old address goes though its object is still there.
+  const moved = gz.replaceAll("2026-10-02", "2026-10-04");
+  await bucket.put(moved, await gzip("[2]"));
+  await db.sql`update observations set r2_key = ${moved}, obs_ts = '2026-10-04T00:00:00Z' where digest = 'o2'`;
+  assert.deepEqual([(await get(`/raw/${gz}`)).status, (await get(`/raw/${moved}`)).status, await bucket.head(gz) !== null], [404, 200, true]);
+  for (const path of ["obs/bioc/dt=2026-10-01/%00.json", "obs/bioc/dt=2026-10-01/..%2f..%2fx.json", "obs/cran/dt=2026-10-01/x.json"])
+    assert.equal((await get(`/raw/${path}`)).status, 400, path);
+  await db.sql`delete from observations where digest in ('o1', 'o2', 'o3')`;
 });
 
 test("a branch name is accepted wherever a version is", async () => {

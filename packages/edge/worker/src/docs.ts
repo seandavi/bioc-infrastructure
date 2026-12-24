@@ -10,7 +10,7 @@
  * the NEWS of a package that only has a NEWS.Rd.
  */
 import { listSource } from "./filestore.ts";
-import { isArchived } from "./keys.ts";
+import { contentType, isArchived } from "./keys.ts";
 import type { RegistryVersions } from "./registry.ts";
 
 export interface DocsTarget {
@@ -55,6 +55,16 @@ export function docsTarget(path: string, vs: RegistryVersions): DocsTarget | nul
 export async function docsKeys(bucket: R2Bucket, t: DocsTarget): Promise<string[]> {
   const sha256 = await listSource(bucket, t.repo, t.pkg);
   return sha256 ? t.files.map((f) => `docs/${sha256}/${f}`) : [];
+}
+
+/**
+ * The type to send for a vignette file. The registry names the types of
+ * documents only and stores the rest as octet-stream, but browsers refuse a
+ * stylesheet or an SVG image under that type.
+ */
+export function docType(path: string, stored: string | null): string {
+  const web = /\.(css|js|json|svg|png|jpe?g|gif|woff2)$/i.test(path);
+  return stored && !(web && stored === "application/octet-stream") ? stored : contentType(path);
 }
 
 /**

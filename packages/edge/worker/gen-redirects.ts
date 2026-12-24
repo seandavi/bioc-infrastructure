@@ -25,6 +25,10 @@
  * redirected to, so it becomes a key-mapping fallback in keys.ts
  * (archiveFallback()) instead of an entry here.
  *
+ * The status is upstream's: a rule it marks temporary carries `status: 302`,
+ * and one without a status is a 301. A 301 may be cached for good, so sending
+ * one for a temporary redirect means its target can never move (issue #139).
+ *
  * `%{ENV:proto}` and literal `http://` targets both become `https://` --
  * Cloudflare always terminates TLS, so there is no plaintext hop to
  * preserve, and perpetuating one repeats the downgrade bug MIGRATION.md
@@ -90,11 +94,16 @@ const SKIP = new Set([
 // Manual entries the parser can't derive: the PT collapse and the
 // container-binaries version expansion. `to` here is post-processing (no
 // further http->https rewrite applied), so write it exactly as intended.
-type Prefix = { from: string; to: string; keepSuffix: boolean };
-const overrideExact: Record<string, string> = {
+type Prefix = { from: string; to: string; keepSuffix: boolean; status?: 302 };
+type Exact = string | { to: string; status: 302 };
+const overrideExact: Record<string, Exact> = {
   // Two upstream hops (PT rewrite, then the git-mirrors* prefix rule)
   // collapsed into the one the client would have landed on anyway.
   "/developers/how-to/git-mirror/": "/about/mirrors/mirror-how-to.html",
+  // Not in the captured .htaccess. Measured on master 2026-12-23: /packages/
+  // 302s here, and /packages 301s to /packages/ first (issue #140).
+  "/packages/": { to: "/packages/release/BiocViews.html#___Software", status: 302 },
+  "/packages": { to: "/packages/release/BiocViews.html#___Software", status: 302 },
 };
 const overridePrefix: Prefix[] = [];
 // Upstream targets that rotted after the snapshot, swapped for their
@@ -117,11 +126,13 @@ const RETARGET: Record<string, string> = {
       from: `/packages/${ver}/container-binaries/src/`,
       to: `https://storage.googleapis.com/bioconductor-packages/${ver}/container-binaries/bioconductor_docker/src/`,
       keepSuffix: true,
+      status: 302,
     });
     overridePrefix.push({
       from: `/packages/${ver}/container-binaries/`,
       to: `https://storage.googleapis.com/bioconductor-packages/${ver}/container-binaries/`,
       keepSuffix: true,
+      status: 302,
     });
   }
 }
@@ -130,12 +141,21 @@ function httpsify(target: string): string {
   return target.replace(/^%\{ENV:proto\}:/, "https:").replace(/^http:\/\//, "https://");
 }
 
+// The `status` field for a directive's status, given Apache's default of 302
+// for one that names none (`[R]`, a bare `Redirect`). Absent for a 301.
+function temporary(status: string | undefined, line: string): { status?: 302 } {
+  if (status === "301") return {};
+  if (status === undefined || status === "302") return { status: 302 };
+  console.error(`unhandled redirect status ${status}: ${line}`);
+  process.exit(1);
+}
+
 // Strip a leading "^" and a trailing "$", the only anchors this file uses.
 function unanchor(pattern: string): string {
   return pattern.replace(/^\^/, "").replace(/\$$/, "");
 }
 
-const exact: Record<string, string> = { ...overrideExact };
+const exact: Record<string, Exact> = { ...overrideExact };
 const prefix: Prefix[] = [...overridePrefix];
 let osnSkipped = 0;
 let explicitSkipped = 0;
@@ -150,18 +170,18 @@ for (const raw of lines) {
     continue;
   }
 
-  let pattern: string, target: string;
+  let status: string | undefined, pattern: string, target: string;
 
-  const rw = line.match(/^RewriteRule\s+(\S+)\s+(\S+)/);
-  const rm = line.match(/^RedirectMatch\s+\d+\s+(\S+)\s+(\S+)/);
-  const rd = line.match(/^Redirect\s+(?:\d+\s+)?(\S+)\s+(\S+)/);
-  if (rw) [, pattern, target] = rw;
-  else if (rm) [, pattern, target] = rm;
+  const rw = line.match(/^RewriteRule\s+(\S+)\s+(\S+)(?:.*\bR=(\d+))?/);
+  const rm = line.match(/^RedirectMatch\s+(?:(\d+)\s+)?(\S+)\s+(\S+)/);
+  const rd = line.match(/^Redirect\s+(?:(\d+)\s+)?(\S+)\s+(\S+)/);
+  if (rw) [, pattern, target, status] = rw;
+  else if (rm) [, status, pattern, target] = rm;
   else if (rd) {
     // mod_alias `Redirect` is always a prefix match with the remainder
     // appended -- that's the directive's own semantics, no wildcard needed.
-    [, pattern, target] = rd;
-    prefix.push({ from: `/${pattern.replace(/^\//, "")}`, to: httpsify(target), keepSuffix: true });
+    [, status, pattern, target] = rd;
+    prefix.push({ from: `/${pattern.replace(/^\//, "")}`, to: httpsify(target), keepSuffix: true, ...temporary(status, line) });
     continue;
   } else continue; // not a directive line (comment body, RewriteCond, etc.)
 
@@ -190,16 +210,18 @@ for (const raw of lines) {
     target = target.replace(/\$1|\$2/g, "");
   }
 
+  const temp = temporary(status, line);
   if (!hasWildcard) {
+    const to: Exact = temp.status ? { to: target, status: temp.status } : target;
     // mod_rewrite's trailing `?` (optional last char, e.g. "docs/workflows/?")
     // matches both with and without the slash -- not a wildcard we track,
     // but not literal either. Expand to both concrete paths.
     if (from.endsWith("/?")) {
       const bare = from.slice(0, -2);
-      exact[bare] = target;
-      exact[bare + "/"] = target;
+      exact[bare] = to;
+      exact[bare + "/"] = to;
     } else {
-      exact[from] = target;
+      exact[from] = to;
     }
     continue;
   }
@@ -211,7 +233,7 @@ for (const raw of lines) {
     console.error(`unhandled mid-target backreference, add to SKIP: ${line}`);
     process.exit(1);
   }
-  prefix.push({ from, to: keepSuffix ? target.slice(0, -2) : target, keepSuffix });
+  prefix.push({ from, to: keepSuffix ? target.slice(0, -2) : target, keepSuffix, ...temp });
 }
 
 // Longest `from` first. redirectFor() in keys.ts finds the longest match

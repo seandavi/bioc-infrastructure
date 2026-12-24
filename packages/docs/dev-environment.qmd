@@ -55,7 +55,7 @@ credential can write `bioc-web` and nothing else.
 
 | What | How | Who |
 |---|---|---|
-| `bioc-site-dev` | Cloudflare Workers Builds, on every merge to `main` | automatic |
+| `bioc-site-dev` | Cloudflare Workers Builds, on a merge to `main` that changes the Worker. Once it sees that deploy succeed, [edge / dev check](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-dev-check.yml) requests known URLs and installs a package | automatic |
 | `bioc-site` (production) | `wrangler deploy` from a clean checkout of `main` | by hand, until production follows dev ([#309](https://github.com/seandavi/bioc-infrastructure/issues/309)) |
 | Site content and pages | merging to `astro` in `seandavi/bioconductor.org` | content editors and the maintainer |
 | Scheduled jobs | units on the operations host, running from a clone of `main` | follows `main` |
@@ -71,6 +71,7 @@ data still need the maintainer.
 | How pages are rendered | the same repository | `track:dev` if it is for the standalone site |
 | Routing, redirects, which bucket answers | this repo, `packages/edge/worker` | `track:prod`, `track:dev`, or both |
 | Package data, the propagation gate | this repo, `packages/registry-next` | `track:dev` |
+| The registry's command-line client | this repo, `packages/registry-client` | `track:dev` |
 | Check result pages | this repo, `packages/checks` | `track:dev` |
 | Sync, logs, statistics, health | this repo, `packages/edge`, `packages/traffic`, `packages/health` | `track:prod` or `track:ops` |
 
