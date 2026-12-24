@@ -185,6 +185,7 @@ Measured, not projected.
 | `gen-manifest.sh` | Publishes `/api/v1/manifest/` |
 | `cutover-diff.sh` | Diffs bioc-dev against production |
 | `test-biocmanager.R` | Acceptance test for the R install path |
+| `dev-check.sh` | After a deploy to dev: waits for it, then requests the URLs in `dev-check-urls.tsv` |
 | `inventory/` | Snapshots of upstream and R2, plus a DuckDB query layer over both |
 | `inventory/db.sh` | One command for reconciliation queries — see `inventory/views.sql` |
 | `systemd/` | Sync, reconcile and failure-notice units; installed on onclappc02 from the ops clone (see `systemd/README.md`) |

@@ -55,7 +55,7 @@ credential can write `bioc-web` and nothing else.
 
 | What | How | Who |
 |---|---|---|
-| `bioc-site-dev` | Cloudflare Workers Builds, on every merge to `main` | automatic |
+| `bioc-site-dev` | Cloudflare Workers Builds, on a merge to `main` that changes the Worker; then [edge / dev check](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-dev-check.yml) requests known URLs and installs a package | automatic |
 | `bioc-site` (production) | `wrangler deploy` from a clean checkout of `main` | by hand, until production follows dev ([#309](https://github.com/seandavi/bioc-infrastructure/issues/309)) |
 | Site content and pages | merging to `astro` in `seandavi/bioconductor.org` | content editors and the maintainer |
 | Scheduled jobs | units on the operations host, running from a clone of `main` | follows `main` |
