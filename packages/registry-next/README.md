@@ -986,8 +986,8 @@ and these are its limits:
 - **Checked by the registry itself:** the branch, the commit against git.bioconductor.org, the package,
   the version, and what every published file is.
 - **Never filled in.** A job every build must have (`source`, Linux and Windows x86_64, and macOS arm64 on a
-  released R) that is absent, twice there, without a verdict or an R version, with a verdict not known
-  here, or that says it passed when the job did not end in success, makes the build unpublishable. So does a
+  released R, that is, on the R line of the current release; the Bioconductor version decides which, never the
+  record) that is absent, twice there, without a verdict or an R version, with a verdict not known here, or that says it passed when the job did not end in success, makes the build unpublishable. So does a
   platform whose dependencies could not be installed, when its job ends before it says its R version.
 - **Archives** are refused when two programs could unpack them to two things: links and special files, a
   path twice (by case too, for Windows and macOS), a second DESCRIPTION, anything outside the package's
