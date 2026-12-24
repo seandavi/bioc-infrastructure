@@ -14,6 +14,9 @@ type Db = Sql | TransactionSql;
 // Bioconductor's repositories within a version. The publications table checks the same list.
 export const REPOS = ["bioc", "data/annotation", "data/experiment", "workflows", "books"] as const;
 
+// Where raw evidence is served (index.ts). Absolute, so a link in a saved document still works.
+const RAW_URL = "https://registry.bioconductor.org/raw";
+
 export type Binary = {
   os: string; r_minor: string; arch: string; distro: string;
   filename: string; sha256: string; md5: string | null; size_bytes: number;
@@ -235,6 +238,7 @@ export async function setKnownExternal(sql: Sql, bioc_version: string, names: st
     await tx`insert into known_external_deps (bioc_version, name)
       select ${bioc_version}, n from jsonb_array_elements_text(${tx.json(names)}) as n
       on conflict do nothing`;
+    await tx`update bioc_versions set names_at = now() where bioc_version = ${bioc_version}`;
     await planAgain(tx, bioc_version);
   });
 }
@@ -716,6 +720,8 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
 // finished: a later attempt pushes the job again under another id (push.ts), and that is not a job before it.
 // A job id is one builder's; were another's record to claim it, r-universe's own stands.
 // Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
+// `raw` is where the job's evidence is served, whether or not any is stored: capture_queue tells how a capture
+// went, not which bytes the bucket holds (a log captured again is pending while its first copy is there).
 export async function jobDoc(sql: Db, job: number) {
   const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
       time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts, build_id
@@ -741,6 +747,7 @@ export async function jobDoc(sql: Db, job: number) {
   return {
     ...rest, ...(build_id ? { build_id } : {}), branch: build_id ? pushed?.branch ?? null : branchOf(universe, run.bioc_version),
     captured: { log: captured.log ?? null, check: captured.check ?? null },
+    raw: { log: `${RAW_URL}/logs/${run.job}`, check: `${RAW_URL}/checks/${run.job}`, build: `${RAW_URL}/builds/${run.job}` },
     siblings: [...siblings], last_pass: last_pass ?? null,
   };
 }
@@ -772,6 +779,21 @@ export async function latestObservation(sql: Db, universe: string): Promise<Obse
       (select replan from bioc_versions v where v.universe = o.universe) as replan
     from observations o where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
+}
+
+// Observations after `since`, oldest first: `limit` of them, and any more with the last one's obs_ts, so that
+// going on from that obs_ts skips none of them. A snapshot seen again is one row, at its newest obs_ts and key.
+// Not a change feed: poll() takes obs_ts before it stores the snapshot, so a row can appear behind a newer one.
+export async function observationsSince(sql: Db, o: { universe?: string; since: Date; limit: number }) {
+  const rows = await sql`select universe, obs_ts, digest, r2_key from observations
+    where obs_ts > ${o.since} ${o.universe ? sql`and universe = ${o.universe}` : sql``}
+    order by obs_ts fetch first ${o.limit} rows with ties`;
+  return rows.map(({ r2_key, ...r }) => ({ ...r, url: `${RAW_URL}/${r2_key}` })) as
+    { universe: string; obs_ts: Date; digest: string; url: string }[];
+}
+
+export async function isObservation(sql: Db, universe: string, r2_key: string): Promise<boolean> {
+  return (await sql`select 1 from observations where universe = ${universe} and r2_key = ${r2_key} limit 1`).length > 0;
 }
 
 // An observation's jobs, once (recorded_at is the marker), in one transaction: that universe's
@@ -905,6 +927,12 @@ export async function statusSnapshot(sql: Db) {
       from waiting_files x left join cas_objects c using (sha256)
       where (x.bioc_version, x.package, x.src_sha256) = (b.bioc_version, b.package, b.src_sha256)) f
     where b.waiting and v.universe is not null group by 1 order by min(string_to_array(bioc_version, '.')::int[])`;
+  // Published packages that cannot be installed (unresolvable.ts), counted from what the last check stored.
+  const unresolvable = await sql`select bioc_version, u.checked_at, case when u.packages is not null then
+      (select coalesce(jsonb_object_agg(origin, n), '{}') from (select x->>'origin' as origin, count(*)::int as n
+        from jsonb_array_elements(u.packages) x group by 1) o) end as by_origin
+    from unresolvable u join bioc_versions v using (bioc_version)
+    where v.universe is not null order by string_to_array(bioc_version, '.')::int[]`;
   // The cleanup's dry run (cleanup.ts): the newest whole report of each kind, without its examples.
   const reports = await sql`select distinct on (kind) kind, started_at, finished_at, report from retention_reports
     where finished_at is not null order by kind, id desc`;
@@ -925,6 +953,7 @@ export async function statusSnapshot(sql: Db) {
     },
     observations: [...observations],
     coverage: [...coverage],
+    unresolvable: [...unresolvable],
     origin_bioconductor: [...origin_bioconductor],
     pointers: [...pointers],
     unresolved_failures: [...unresolved_failures],

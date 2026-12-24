@@ -31,7 +31,7 @@ One Worker, two names:
 
 | Name | Serves |
 |---|---|
-| <https://registry.bioconductor.org> | the public data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/logs/…`, `/checks/…`, `/builds/…`; and the builders' routes, `/v1/builds…`. `/admin/*` and `/packages/*` answer 404. |
+| <https://registry.bioconductor.org> | the public data: the landing page, `/docs`, `/openapi.json`, `/status`, `/gate`, `/api/…`, `/raw/…`, `/v1/observations`, `/data/…`; and the builders' routes, `/v1/builds…`. `/admin/*` and `/packages/*` answer 404. |
 | <https://bioc-registry-next.seandavi.workers.dev> | everything, including `/admin/*` (maintenance) and `/packages/*`, which the edge reads to serve repository files on bioconductor.org |
 
 Packages are installed from bioconductor.org, never from either name here: one install URL is one
@@ -57,6 +57,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
 | `src/waiting.ts` | r-universe's builds blocked only by a dependency: which they are, and their files copied meanwhile ([below](#builds-that-wait-for-a-dependency)) |
+| `src/unresolvable.ts` | the published packages whose hard dependencies cannot be resolved, checked again when something changed; a report |
 | `src/record.ts` | build record v2, the allowlist of builders, which packages are assigned to which, and how far a record is trusted, pure |
 | `src/push.ts` | builds pushed by an allowlisted builder: the record, its files, the receipt, its jobs' logs and check output ([below](#pushing-a-build)) |
 | `src/builds.ts` | pushed builds of assigned packages decided and published ([below](#publishing-a-pushed-build)), and the preview of it |
@@ -84,7 +85,8 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 The OpenAPI document at `/openapi.json` is generated from the route definitions. Public routes
 send `access-control-allow-origin: *`. `{bioc_version}` is a number (`3.24`), `release` /
 `devel`, or a branch (`RELEASE_3_24`), resolved through the `bioc_versions` table. Readers see
-branches, never r-universe universes: those stay inside the poller and the bucket's capture keys.
+branches, not r-universe universes, which stay inside the poller and the bucket's capture keys. The exceptions
+are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, the package history and `/status`.
 
 | Route | What |
 |---|---|
@@ -93,13 +95,16 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `POST /gate` | Read-only, and a simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. It believes the body and looks at no build, so it does not say that a pushed build is eligible: `GET /v1/builds/{id}` does. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`, and `simulation: true`. A candidate's `origin` is `r-universe` (the default) or a builder's id; for a package [assigned](#publishing-a-pushed-build) to a builder, an `assignment` rule says that only that builder's build propagates. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
+| `GET /api/v1/unresolvable/{bioc_version}` | The version's current publications whose hard dependencies (`Depends`, `Imports`, `LinkingTo`) cannot be resolved, by the gate's `deps` rule: `{bioc_version, revision, checked_at, packages: [{package, version, origin, needs}]}`, `needs` being the first requirement that is not met. A report: they stay published and listed. `packages` is null, for not known, while the version has no external names ([#286](https://github.com/seandavi/bioc-infrastructure/issues/286)). A package that needs one of these, and nothing else that is missing, is not itself listed. `revision` is the one that was checked, at the cron's last tick after a change. 404 for a version r-universe does not build, or not checked yet. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
-| `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). A job of a [pushed build](#pushing-a-build) also has its `build_id`; `siblings` and `last_pass` are of the same builder, by when the jobs finished. Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
-| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise, under the same `ETag` made weak (`W/"…"`). 404 `{error}` until captured; 400 for a `job` that is not digits. |
-| `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules, gzip included. |
-| `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
+| `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null), `captured` (`{log, check}`: `pending`, `done`, `gone` or null) and `raw` (`{log, check, build}`: the absolute address of each under `/raw/`). The three addresses are always given, and one with nothing stored answers 404: not captured yet or never, a log since expired, a log that names no build environment. A job of a [pushed build](#pushing-a-build) also has its `build_id`; `siblings` and `last_pass` are of the same builder, by when the jobs finished. Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
+| `GET /raw/logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise, under the same `ETag` made weak (`W/"…"`). 404 `{error}` until captured; 400 for a `job` that is not digits. `/logs/{job}`, `/checks/{job}` and `/builds/{job}`, without `/raw`, are the same three routes and stay. |
+| `GET /raw/checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules, gzip included. |
+| `GET /raw/builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
+| `GET /v1/observations?universe=&since=&limit=100` | The [snapshots of r-universe](#observing-r-universe) in the `observations` table, oldest first: `{observations: [{universe, obs_ts, digest, url}], next}`. `digest` is the sha256 of the uncompressed JSON, `url` its address under `/raw/obs/`. Each filter is optional: `universe` is `bioc` or `bioc-release`; `since`, a UTC date or timestamp, takes only later ones. At most `limit` (1..1000), and any others with the last one's `obs_ts`. A full page has `next`, to pass as `since`; it is null otherwise. Only the table is read, so an object under `obs/` that has no row there is not listed. `since` filters by time and is not a change feed: a snapshot gets its time before it is stored and listed, so when two polls overlap the older one can be listed after the newer, and a reader already past its time never gets it. To keep up, ask again from well before the newest one you have, and leave out each `url` you have seen. 400 for a bad parameter. |
+| `GET /raw/obs/{universe}/dt={date}/{file}` | One of those snapshots, whole or by one byte range (206; 416 when it starts past the end), as stored: gzip (`application/gzip`, with no `Content-Encoding`) when the name ends in `.gz`, else JSON. 404 `{error}` for a key that is not in the table, whatever the bucket holds: so also for the earlier address of a snapshot that r-universe went back to, which is listed once, at its newest time. Sent `no-store`, so that no cached copy outlives its address. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
 | `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], outputs_missing: [{job_id, kind: "log"}], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt, whatever `outputs_missing` lists. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys or [the database](#lost-database-connections) cannot be reached: send the same again. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
@@ -148,6 +153,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "observations": [{"universe": "bioc", "obs_ts": "…", "processed_at": "…"}],
   "coverage": [{"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300}, "blocked": 12,
                 "blocked_by_rule": {"families": 9, "deps": 4}}],
+  "unresolvable": [{"bioc_version": "3.24", "checked_at": "…", "by_origin": {"r-universe": 4, "bioconductor": 4}}],
   "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}],
   "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}],
   "unresolved_failures": [{"universe": "bioc", "count": 0}],
@@ -164,7 +170,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `assignments`, `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds`, `retention`, `store-check` and `copy`. A step that stops running stays listed
+  `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds`, `unresolvable`, `retention`, `store-check` and `copy`. A step that stops running stays listed
   with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
@@ -189,7 +195,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   `observe` `{published, topped_up, failed, remaining}`, `dispatch/binary-check` `{pending, dispatched}`,
   `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
   `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files,
-  `retention` `{reported, due}` (`reported` 1 in the tick that made a report, and only then `due`, its objects), `store-check`
+  `unresolvable` `{checked}` versions (0 when nothing changed since the last check), `retention` `{reported, due}` (`reported` 1 in the tick that made a report, and only then `due`, its objects), `store-check`
   `{listed, orphans, missing}` so far, and `{listed: 0}` alone while none is due.
 - `capture.queue`: r-universe's `capture_queue` rows by `kind` and `status` (a pushed build's outputs are never queued), with `last_24h` the ones settled
   (`done_at`) in the last 24 hours. `oldest_pending_expires_at` is the soonest upstream expiry of a
@@ -202,6 +208,12 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   repository, and `blocked`, the packages whose latest gate decision in that version does not
   propagate, also counted by each rule that failed (`blocked_by_rule`; one package can fail
   several).
+- `unresolvable`: per version r-universe builds, the current publications whose hard dependencies cannot be
+  resolved, by origin (`{}`: none), which `GET /api/v1/unresolvable/{bioc_version}` names. The gate judges a
+  package before it is published, so it does not see a dependency that CRAN archives later; nor does it judge copies
+  from bioconductor.org, or unknown names while a version has no external names. `by_origin` is null when the version has no external names to check
+  against: that is not a zero. `checked_at` is the last time something had changed, a publication or the daily
+  reading of those names, not the last tick ([#168](https://github.com/seandavi/bioc-infrastructure/issues/168)).
 - `origin_bioconductor`: current publications copied from bioconductor.org (`origin:
   "bioconductor"`) per version and repository, every version, a pair with none left out. The
   [annotation import](#temporary-annotation-import-from-masterbioconductororg) is deleted when the
@@ -988,8 +1000,8 @@ and these are its limits:
 - **Checked by the registry itself:** the branch, the commit against git.bioconductor.org, the package,
   the version, and what every published file is.
 - **Never filled in.** A job every build must have (`source`, Linux and Windows x86_64, and macOS arm64 on a
-  released R) that is absent, twice there, without a verdict or an R version, with a verdict not known
-  here, or that says it passed when the job did not end in success, makes the build unpublishable. So does a
+  released R, that is, on the R line of the current release; the Bioconductor version decides which, never the
+  record) that is absent, twice there, without a verdict or an R version, with a verdict not known here, or that says it passed when the job did not end in success, makes the build unpublishable. So does a
   platform whose dependencies could not be installed, when its job ends before it says its R version.
 - **Archives** are refused when two programs could unpack them to two things: links and special files, a
   path twice (by case too, for Windows and macOS), a second DESCRIPTION, anything outside the package's

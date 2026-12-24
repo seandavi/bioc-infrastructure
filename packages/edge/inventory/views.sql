@@ -49,7 +49,7 @@
 -- Where things live. getenv() returns '' (not NULL) for an unset variable --
 -- coalesce(default, ...) alone silently loses the default, so nullif() first.
 -- Override with INVENTORY_DIR / MIRROR_DIR / MANIFEST_HOST in the environment;
--- defaults match refresh.sh's $OUT and finish-load.sh's $DEST.
+-- defaults match refresh.sh's $OUT and the live mirror (DEST in .env).
 -- ============================================================================
 CREATE OR REPLACE MACRO inventory_dir() AS
   coalesce(nullif(getenv('INVENTORY_DIR'), ''), '/data/davsean/bioc-cloudflare/inventory');
@@ -218,7 +218,7 @@ CREATE OR REPLACE VIEW reconcile_local_not_r2 AS
   SELECT path, local_size FROM reconcile_docroot WHERE in_local AND NOT in_r2;
 
 -- In R2, in the docroot namespace, but not in the current upstream listing at
--- all: either the phase-1 wget crawl's leftovers that finish-load.sh's first
+-- all: either the phase-1 wget crawl's leftovers that the first load's
 -- `rclone sync` was supposed to clear (packages/plyranges is the documented
 -- case, MIGRATION.md "The first load is not a delta"), or a local file that
 -- was deleted and never purged from R2.

@@ -9,7 +9,7 @@ const base = import.meta.env.BASE_URL;
 <Base title="Build job" live>
   <div class="crumb"><a href={base}>checks</a> / <span id="crumb">job</span></div>
   <h1 id="title">Build job</h1>
-  <p id="sub" class="muted">Loading…</p>
+  <p id="sub" class="muted"><noscript>This page needs JavaScript to read the job from the registry.</noscript></p>
   <p class="muted small" id="otherslabel" hidden>Results for this version<Info text={HELP.siblings} /></p>
   <div id="others" class="others"></div>
   <details id="otherr" hidden><summary class="muted small"></summary><div class="others"></div></details>
@@ -29,7 +29,7 @@ const base = import.meta.env.BASE_URL;
     <h2>Reproduce locally<Info text="Runs the same container image r-universe used. Installing the dependencies listed above, at those versions, reproduces the build environment." /></h2>
     <pre class="card" id="repro"></pre>
   </section>
-  <p><a id="log" class="go" href="#">Full job log →</a></p>
+  <p id="logline" hidden><a id="log" class="go">Full job log →</a></p>
 </Base>
 <script>
   import { REGISTRY, checkSections, cls, depsDiff, onGatingR, parseConfig, siblingGroups, statusLine } from "../lib.ts";
@@ -47,6 +47,7 @@ const base = import.meta.env.BASE_URL;
   };
 
   async function main() {
+    $("sub").textContent = "Loading…";
     const id = new URLSearchParams(location.search).get("id") ?? "";
     if (!/^\d{1,15}$/.test(id)) { $("sub").textContent = "No job id in the address (?id=…)."; return; }
     // The version's R line comes from the Bioconductor version, never from the job or its config.
@@ -80,6 +81,7 @@ const base = import.meta.env.BASE_URL;
       box.querySelector("div")!.replaceChildren(...other.map((s) => chip(s, true)));
     }
     ($("log") as HTMLAnchorElement).href = `${REGISTRY}/logs/${id}`;
+    $("logline").hidden = false;
 
     // Only what the record says is captured: the build environment comes with the log.
     const done = (kind: string) => job.captured?.[kind] === "done";

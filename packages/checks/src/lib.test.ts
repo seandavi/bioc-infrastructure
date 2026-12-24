@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSections, depsDiff, firstFailure, jobName, legacyReport, note, onGatingR, onSite, problems, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, worst } from "./lib.ts";
+import { checkSections, depsDiff, firstFailure, jobName, landingPage, legacyReport, note, onGatingR, onSite, problems, searchPackages, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, withParams, worst } from "./lib.ts";
 import type { Job, Pkg } from "./lib.ts";
 
 const job = (config: string, check: string, o: Partial<Job> = {}): Job =>
@@ -102,6 +102,25 @@ test("onSite looks in every repository of the version, its own first, and knows 
   assert.equal(onSite(ix, "c", "bioc"), null);
   assert.equal(onSite([...ix, { repo: "books", live: null }], "c", "bioc"), undefined);
   assert.deepEqual(onSite([...ix, { repo: "books", live: null }], "a", "books"), { repo: "bioc", version: "1" });
+});
+
+test("searchPackages: exact name, then prefix, then the rest, with a package's branches together", () => {
+  const ix = [{ branch: "devel", repo: "bioc", packages: ["AffyRNA", "RNAseqData", "a4", "rna"] },
+    { branch: "RELEASE_3_24", repo: "workflows", packages: ["RNAseqData", "rna"] }];
+  assert.deepEqual(searchPackages(ix, " RNA ").map((h) => `${h.pkg} ${h.branch} ${h.repo}`), ["rna devel bioc", "rna RELEASE_3_24 workflows",
+    "RNAseqData devel bioc", "RNAseqData RELEASE_3_24 workflows", "AffyRNA devel bioc"]);
+  assert.deepEqual(searchPackages(ix, "a.").concat(searchPackages(ix, " "), searchPackages([], "a4")), []); // text, not a pattern
+});
+
+test("withParams sets, encodes and removes parameters, and keeps the others", () => {
+  assert.equal(withParams("?f=never", { f: "never", q: "a&b" }), "?f=never&q=a%26b");
+  assert.equal(withParams("?f=never&q=x&utm_source=mail", { f: "", q: "" }), "?utm_source=mail");
+  assert.equal(withParams("?q=x", { q: "" }), "");
+});
+
+test("landingPage follows bioconductor.org's paths; books have their own", () => {
+  assert.equal(landingPage("3.24", "data/experiment", "ALL"), "https://bioconductor.org/packages/3.24/data/experiment/html/ALL.html");
+  assert.equal(landingPage("3.24", "books", "OSCA"), "https://bioconductor.org/books/3.24/OSCA/");
 });
 
 test("sourceVersions reads a PACKAGES index and refuses one with no packages", () => {

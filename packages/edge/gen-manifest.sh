@@ -64,7 +64,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # data rather than a deploy, and hardcoding here would undo it.
 links=$work/links.json
 if ! rclone cat "r2:$BUCKET/_symlinks.json" > "$links" 2>/dev/null || ! jq -e . "$links" >/dev/null 2>&1; then
-  echo "no usable _symlinks.json in the bucket -- run sync.sh or finish-load.sh first" >&2
+  echo "no usable _symlinks.json in the bucket -- run sync.sh first" >&2
   exit 1
 fi
 release=$(jq -r '."packages/release" // empty' "$links")

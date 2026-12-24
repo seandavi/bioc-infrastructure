@@ -21,7 +21,9 @@
 mirror  <- Sys.getenv("MIRROR", "https://bioc-dev.cancerdatasci.org")
 version <- Sys.getenv("BIOC_VERSION", "")
 timeout <- as.integer(Sys.getenv("TIMEOUT", "60"))
-options(timeout = timeout, BioC_mirror = mirror, repos = c(CRAN = "https://cloud.r-project.org"))
+options(timeout = timeout, BioC_mirror = mirror, repos = c(CRAN = "https://cloud.r-project.org"),
+        # BiocManager reads bioconductor.org's config.yaml, whatever BioC_mirror says, without this.
+        BIOCONDUCTOR_CONFIG_FILE = paste0(mirror, "/config.yaml"))
 
 pass <- 0L; fail <- 0L; skip <- 0L
 ok   <- function(m) { cat(sprintf("  PASS  %s\n", m)); pass <<- pass + 1L }
@@ -59,7 +61,7 @@ for (alias in c("release", "devel")) {
   u <- sprintf("%s/packages/%s/bioc/src/contrib/PACKAGES.gz", mirror, alias)
   if (fetchable(u)) ok(sprintf("packages/%s alias resolves", alias)) else
     bad(sprintf("packages/%s alias resolves", alias),
-        "symlink map missing or unpublished -- see _symlinks.json and finish-load.sh")
+        "symlink map missing or unpublished -- see _symlinks.json and sync.sh")
 }
 
 # --- 3. PACKAGES metadata ----------------------------------------------------
@@ -122,12 +124,17 @@ if (!fetchable(meta)) {
                    version, rmaj))
     } else {
       lib <- tempfile("bioclib"); dir.create(lib)
+      # BiocManager::install() only installs for the version it is on; for any other, install.packages().
+      manager <- identical(version, tryCatch(as.character(BiocManager::version()), error = function(e) ""))
+      installer <- if (manager) "BiocManager::install" else "install.packages"
       inst <- tryCatch({
-        install.packages(pkg, lib = lib, repos = repo, type = "source", quiet = TRUE)
+        if (manager) BiocManager::install(pkg, lib = lib, type = "source", quiet = TRUE,
+                                          update = FALSE, ask = FALSE, force = TRUE)
+        else install.packages(pkg, lib = lib, repos = repo, type = "source", quiet = TRUE)
         requireNamespace(pkg, lib.loc = lib, quietly = TRUE)
       }, error = function(e) e)
-      if (isTRUE(inst)) ok(sprintf("install.packages(%s) into a temp library, loads", pkg))
-      else bad(sprintf("install.packages(%s)", pkg),
+      if (isTRUE(inst)) ok(sprintf("%s(%s) into a temp library, loads", installer, pkg))
+      else bad(sprintf("%s(%s)", installer, pkg),
                if (inherits(inst, "error")) conditionMessage(inst) else "installed but will not load")
     }
   }

@@ -231,8 +231,8 @@ worse than obviously-absent if it is mistaken for wired.
 ### 1. A delete count guard in `sync.sh` [not started]
 
 Independent of the pilot and cheaper: refuse to run `rclone delete` past a threshold without an
-explicit override, exactly as `finish-load.sh:36,83` already guards the initial load
-(`MAX_DELETES=2000`, refuses and exits) [V]. The pattern exists in this repo, it is nine lines of
+explicit override, as the script for the initial load did (`MAX_DELETES=2000`, refuse and exit; it
+was `finish-load.sh`, removed in #412 and still in the git history) [V]. It was nine lines of
 bash, and the only reason the hourly path lacks it is that nobody wrote it there. This is the
 smallest change on the page for the largest blast radius avoided, and it should probably land
 before anything Workflows-shaped is deployed.
