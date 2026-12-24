@@ -74,10 +74,17 @@ manual.pdf)
     { internals= && mkdir -p "$dir/man" && printf '\\name{none}\\title{none}\\keyword{internal}\n' >"$dir/man/none.Rd"; }
   render R CMD Rd2pdf --batch --no-preview $internals --output=/tmp/out/manual.pdf "$dir" ;;
 NEWS)
-  # A blank file is none, and does not hide another.
+  # The first that is not blank, in the order of TEXT_R. A blank file is none, and does not hide another; one that cannot
+  # be read may hold NEWS. R's readLines drops what follows a NUL in a line, so a NUL has to be found before R reads.
   found=
-  for file in "$dir"/NEWS "$dir"/NEWS.md "$dir"/inst/NEWS "$dir"/inst/NEWS.md "$dir"/inst/NEWS.Rd; do
-    if grep -qs '[^[:space:]]' "$file"; then found=1; else rm -rf "$file"; fi
+  [ ! -d "$dir/inst" ] || [ -x "$dir/inst" ] || { echo "inst cannot be read"; finish 1; }
+  for file in "$dir"/inst/NEWS.Rd "$dir"/NEWS.md "$dir"/inst/NEWS.md "$dir"/NEWS "$dir"/inst/NEWS; do
+    [ ! -d "$file" ] || rm -rf "$file"
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    LC_ALL=C grep -qaP '\0' "$file"
+    case $? in 0) echo "$file has a NUL in it"; finish 1 ;; 1) ;; *) finish 1 ;; esac
+    grep -q '[^[:space:]]' "$file"
+    case $? in 0) found=1; break ;; 1) rm -f "$file" ;; *) finish 1 ;; esac
   done
   [ "$found" ] || finish "$NO_NEWS" ;;
 esac

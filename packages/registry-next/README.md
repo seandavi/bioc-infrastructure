@@ -1259,7 +1259,7 @@ pages and `CITATION` files run the package's code. Before it writes a document i
 - `citation.html` and `NEWS` are valid UTF-8, are not blank and hold no NUL.
 
 `render.json` records what failed and why. Only NEWS can be recorded as absent (`none`): the package has no NEWS file, or
-only blank ones.
+only blank ones. When the file to use cannot be read, or has a NUL in it, that is a failure.
 
 These checks find a document that was cut short or is something else. They do not promise that:
 

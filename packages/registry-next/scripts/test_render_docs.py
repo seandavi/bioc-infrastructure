@@ -20,12 +20,15 @@ render = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(render)
 
 
-def tarball(files):
+def tarball(files, modes={}):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w:gz") as tar:
         for name, content in files.items():
             m = tarfile.TarInfo(name)
             m.size = len(content)
+            m.mode = modes.get(name, m.mode)
+            if name.endswith("/"):
+                m.type = tarfile.DIRTYPE
             tar.addfile(m, io.BytesIO(content))
     return out.getvalue()
 
@@ -182,6 +185,30 @@ class APackage(unittest.TestCase):
                 out = self.run_one({**files, **news})
                 self.assertEqual(out.get("NEWS", b"").decode(), text or "")
                 self.assertEqual(json.loads(out["render.json"])["NEWS"].get("none", False), text is None)
+
+    @mock.patch.object(render, "DOCS", ("NEWS",))
+    def test_news_that_cannot_be_read_or_has_a_nul_is_a_failure(self):
+        files = {k: v for k, v in self.FILES.items() if k != "probe/NEWS.md"}
+        for news, modes, said in [
+            ({"probe/NEWS": b"First.\n"}, {"probe/NEWS": 0}, "NEWS: Permission denied"),
+            ({"probe/inst/": b"", "probe/inst/NEWS": b"First.\n"}, {"probe/inst/": 0}, "inst cannot be read"),
+            ({"probe/NEWS": b"First\0More changes\nAnd next\n"}, {}, "NEWS has a NUL in it"),
+            ({"probe/NEWS": b"\0\n"}, {}, "NEWS has a NUL in it"),
+            ({"probe/NEWS.md": b"# probe 1.0.0\n\n* First\0More.\n"}, {}, "NEWS.md has a NUL in it"),
+        ]:
+            with self.subTest(news=news):
+                self.failed = None
+                out = self.run_one(tarball({**files, **news}, modes))
+                self.assertEqual(sorted(out), ["render.json"])
+                report = json.loads(out["render.json"])["NEWS"]
+                self.assertNotIn("none", report)
+                self.assertIn(said, report["log"])
+                self.assertIn("failed: NEWS", self.failed)
+
+    @mock.patch.object(render, "DOCS", ("NEWS",))
+    def test_a_news_file_that_is_not_used_does_not_matter(self):
+        out = self.run_one({**self.FILES, "probe/NEWS": b"Old\0\n"})
+        self.assertIn(b"First.", out["NEWS"])
 
     def test_no_news_and_no_package(self):
         out = self.run_one({k: v for k, v in self.FILES.items() if k != "probe/NEWS.md"})
