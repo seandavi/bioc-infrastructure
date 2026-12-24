@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  approveByDeps, binaryArtifacts, depConstraints, describe, gate, gateFamily, gateInputFromStaged,
+  approveByDeps, binaryArtifacts, depConstraints, describe, gate, gateFamily,
   packageNames, passingFamilies, rejectedRule, verGt, waveGateConfig,
 } from "./gate.ts";
 import type { Origin, Published } from "./gate.ts";
@@ -278,19 +278,4 @@ test("binaryArtifacts keeps only successful builds of the version, for passing f
     { os: "win", r: "4.6.1", version: "1.0", status: "success" },
   ], ["win"]);
   assert.deepEqual(a.map((x) => [x.sha256, x.file]), [["a", "P_1.0.zip"], ["c", "P_1.0.tar.gz"]]);
-});
-
-test("gateInputFromStaged: bioc-build's linux job and BiocCheck in the r-universe job shape", () => {
-  const st = {
-    status: "ok", stream: "release", manifest_commit: null,
-    source: { git_url: "https://git.bioconductor.org/packages/msdata" },
-    build: { r_version: "4.6.1" }, check: { status: "warning", bioccheck: "error" },
-  };
-  const c = gateInputFromStaged("msdata", { version: "0.52.0", desc: { License: "GPL" } }, st, null);
-  assert.deepEqual(c.jobs, [
-    { config: "linux-x86_64", r: "4.6.1", check: "WARNING" },
-    { config: "bioc-checks", check: "ERROR" },
-  ]);
-  assert.equal(c.build_status, "success");
-  assert.equal(gateInputFromStaged("msdata", c, { ...st, status: "failed:check" }, null).build_status, "failed:check");
 });

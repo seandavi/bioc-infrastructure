@@ -828,7 +828,7 @@ What the queries need, besides what was there:
 
 [ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html):
 a builder delivers its own build, and keeps trying until it has a receipt. What it sends is
-[build record v2](https://github.com/seandavi/bioc-infrastructure/issues/288): one record per run
+[build record v2](https://seandavi.github.io/bioc-infrastructure/build-record.html): one record per run
 attempt, failed builds too, naming every package file built with its sha256. The registry reads
 nothing from the builder's GitHub Actions run. bioc-package-builder (formerly bioc-builder-toy) pushes
 today.

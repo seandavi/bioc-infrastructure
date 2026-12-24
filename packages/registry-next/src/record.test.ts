@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUILDERS, RecordV2, judge } from "./record.ts";
+import { readFileSync } from "node:fs";
+import { BUILDERS, RecordV2, judge, parseRecord, recordFiles } from "./record.ts";
 import type { Builder } from "./record.ts";
 
 const toy = BUILDERS[0], COMMIT = "a".repeat(40);
@@ -31,4 +32,16 @@ test("RecordV2: an ok record names its tarball; a failed one may name nothing", 
   assert.equal(RecordV2.safeParse(record({ status: "failed:resolve", package: null, version: null, tarball: null,
     source: { git_url: "https://git.bioconductor.org/packages/Toy", commit: null } })).success, true);
   assert.equal(RecordV2.safeParse(record({ schema_version: "1" })).success, false);
+});
+
+// The docs site's build-record page includes these two files, and says this of them.
+test("the build-record page's examples are records v2: one that failed, one that passed", () => {
+  const example = (name: string) => {
+    const parsed = parseRecord(readFileSync(new URL(`./fixtures/record-${name}.json`, import.meta.url), "utf8"));
+    assert.ok("rec" in parsed, `${name}: ${"error" in parsed && parsed.error}`);
+    return parsed.rec;
+  };
+  const failed = example("chevreulPlot"), passed = example("gesel");
+  assert.deepEqual([failed.status, failed.tarball, recordFiles(failed).length], ["failed:source", null, 0]);
+  assert.deepEqual([passed.status, passed.tarball?.file, passed.binaries.length], ["ok", "gesel_1.1.1.tar.gz", 6]);
 });

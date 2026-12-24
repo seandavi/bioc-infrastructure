@@ -1,0 +1,75 @@
+{
+  "schema_version": "2",
+  "builder": {
+    "id": "bioc-package-builder",
+    "trust": "report",
+    "gh_repo": "seandavi/bioc-package-builder",
+    "workflow_ref": "seandavi/bioc-package-builder/.github/workflows/build-package.yml@refs/heads/main",
+    "run_id": 51411155729,
+    "run_attempt": 1,
+    "run_url": "https://github.com/seandavi/bioc-package-builder/actions/runs/51411155729",
+    "correlation_id": "chevreulPlot-1f2f192b-8c7fb909"
+  },
+  "package": "chevreulPlot",
+  "version": "1.7.2",
+  "status": "failed:source",
+  "source": {
+    "git_url": "https://git.bioconductor.org/packages/chevreulPlot",
+    "ref": "1f2f192b9d0e43dfd1b3edddb6a0a2b227072409",
+    "branch": "devel",
+    "commit": "1f2f192b9d0e43dfd1b3edddb6a0a2b227072409",
+    "subdir": null,
+    "branch_head": true
+  },
+  "bioc_branch": "devel",
+  "universe": "bioc",
+  "skip": null,
+  "tarball": null,
+  "jobs": [
+    {
+      "job_id": 158855389224,
+      "name": "resolve",
+      "conclusion": "success",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-23T18:49:35Z",
+      "completed_at": "2026-12-23T18:49:48Z",
+      "runner": "GitHub Actions 1000031767",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "image": null,
+      "config": null,
+      "r_version": null,
+      "verdict": null,
+      "artifact": null
+    },
+    {
+      "job_id": 158855734273,
+      "name": "build / source",
+      "conclusion": "failure",
+      "attempt": 1,
+      "inherited": false,
+      "started_at": "2026-12-23T18:49:55Z",
+      "completed_at": "2026-12-23T18:53:53Z",
+      "runner": "GitHub Actions 1000031768",
+      "labels": [
+        "ubuntu-26.04"
+      ],
+      "image": "ghcr.io/r-universe-org/base-image@sha256:0b63a8b894f552bde6c0628f8fbdf5065c45a2a1912a303cb9faad4269f492c6",
+      "config": "source",
+      "r_version": "4.7.0",
+      "verdict": "ERROR",
+      "artifact": {
+        "id": 17696711759,
+        "name": "package-source",
+        "digest": "sha256:41500c34607d0da8ae81a24059eaaa033c49f2fbd3282844f4531edbc52d2f84",
+        "attempt": 1,
+        "inherited": false,
+        "file": null,
+        "sha256": null
+      }
+    }
+  ],
+  "binaries": []
+}
