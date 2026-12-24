@@ -68,9 +68,11 @@ const passed = (rec: RecordV2, config: string, r_minor: string) =>
 
 // The jobs every build has: the source package's, and per platform the one the gate reads its family's
 // verdict from. The builder names its R versions `devel` and `release`, and builds for macOS on a released
-// R only. An arm64 job, there when the package has compiled code, decides about its own binary alone.
-function needed(rec: RecordV2): string[] {
-  const r = rec.jobs.map((j) => CONFIG.exec(str(j.config) ?? "")?.[2]).find(Boolean) ?? "devel";
+// R only: the release's R line, which every second devel version is on too. Never by what the record's jobs
+// are called: a build does not choose what it must show. An arm64 job, there when the package has compiled
+// code, decides about its own binary alone.
+function needed(version: BiocVersion, versions: BiocVersion[]): string[] {
+  const r = version.r_minor === versions.find((v) => v.universe === "bioc-release")?.r_minor ? "release" : "devel";
   return ["source", `linux-${r}-x86_64`, `windows-${r}-x86_64`, ...(r === "release" ? ["macos-release-arm64"] : [])];
 }
 
@@ -115,7 +117,7 @@ export function claims(b: BuildRow, versions: BiocVersion[], producerOf: Produce
     : `dependencies are not from ${version.universe}, this branch's own`);
   // A build that failed is not short of evidence; the gate's build-status turns it down.
   if (version && rec.status === "ok") {
-    const missing = needed(rec).flatMap((config) => {
+    const missing = needed(version, versions).flatMap((config) => {
       const why = doubt(rec, config, version.r_minor) ?? (config === "source" && !passed(rec, config, version.r_minor) ? "its job failed" : null);
       return why ? [`${config}: ${why}`] : [];
     });

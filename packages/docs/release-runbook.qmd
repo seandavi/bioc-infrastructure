@@ -1,7 +1,7 @@
 ---
 title: "Release runbook"
 date: 2026-11-24
-date-modified: 2026-11-25
+date-modified: 2026-12-23
 ---
 
 What a Bioconductor release roll asks of this platform, in the order it happens. Bioconductor
@@ -42,6 +42,9 @@ What does **not** move on its own:
   alerts when devel passes it.
 - **The versions the install canary tries**, with the R line and image of each, in the matrix of
   `.github/workflows/registry-next-install.yml`. It fails if the R it gets is not the version's.
+- **The branches our own builder builds**, with the R of each
+  ([step 2b](#builder-branches)). It matters only once packages are assigned to that builder;
+  none is yet.
 - **Getting a `devel` edit onto the site quickly.** `sync.yml`'s 30-minute schedule is
   throttled by GitHub to every few hours in practice (4–12 hours apart in November 2026).
   Dispatch it by hand ([below](#dispatch-sync)) whenever an edit is waiting.
@@ -95,6 +98,38 @@ Check the mix:
 ```sh
 curl -s https://bioc-release.r-universe.dev/api/packages | jq -r '.[].RemoteRef' | sort | uniq -c
 ```
+
+### 2b. Move our builder's branches {#builder-branches}
+
+**Skip this until packages are assigned to our builder.** As of 2026-12-23 `ASSIGNMENTS` in
+[registry-next's `src/record.ts`](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/registry-next/src/record.ts)
+is empty, so nothing the builder makes is published, and a mismatch here holds up nothing.
+
+Two places must then agree on R, and only one moves on its own:
+
+- The builder, [bioc-package-builder](https://github.com/seandavi/bioc-package-builder), has each
+  branch's R set by hand, in `BRANCHES` in `scripts/resolve.py`. Its `r` (`release` or `devel`) names
+  the jobs, and only `release` has macOS jobs.
+- registry-next, from its first deploy with
+  [#427](https://github.com/seandavi/bioc-infrastructure/pull/427), asks for the `release` jobs, macOS
+  included, from every version on the R line of the version `bioc-release` builds, and for the
+  `devel` jobs from the others. It reads that from `config.yaml` once a day, so it moves within a
+  day of step 2's edit.
+
+Every second roll puts `<next>` on the new release's R line. The next one does: 3.25 and 3.26 are both
+on R 4.7, so `devel` then needs `"r": "release"`. The roll after it, to 3.27, puts it back to `"devel"`.
+
+1. Pause the builder's
+   [scheduler](https://github.com/seandavi/bioc-package-builder/blob/main/scheduler/README.md), let the
+   runs that have started finish, and start none until 4. A build with the wrong jobs is rejected
+   under `evidence`, for good: only a new run can be published.
+2. In `BRANCHES`, add `RELEASE_<x_y>` and update `devel`: `r` by the rule above, `r_line`, and the
+   image of that R. Merge it, and give the scheduler the new pair (its `/admin/versions`).
+3. Have the registry read `config.yaml` now, with `POST /admin/refresh`
+   ([Operations](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/registry-next/README.md#operations)).
+4. Build one package per branch by hand, and look for it in the registry's
+   `GET /admin/builds/preview`: `failed` must not list `evidence`. Then unpause the scheduler. Assign
+   no package in `<next>` before this passes.
 
 ### 3. Add the next devel's package data {#add-next}
 
