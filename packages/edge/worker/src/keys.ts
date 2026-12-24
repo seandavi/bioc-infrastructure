@@ -442,12 +442,18 @@ export function statsKey(path: string): string | null {
 
 /** Shape of worker/src/redirects.json -- see worker/gen-redirects.ts. */
 export interface Redirects {
-  exact: Record<string, string>;
-  prefix: { from: string; to: string; keepSuffix: boolean }[];
+  /** A bare string is a 301; so is a prefix rule without a status. */
+  exact: Record<string, string | Redirect>;
+  prefix: { from: string; to: string; keepSuffix: boolean; status?: number }[];
+}
+
+export interface Redirect {
+  to: string;
+  status: number;
 }
 
 /**
- * Path -> redirect target, or null to fall through to R2.
+ * Path -> redirect target and status, or null to fall through to R2.
  *
  * `exact` first because it is O(1) and the common case (an old bookmark for
  * one specific URL). Among `prefix` entries, the longest `from` wins -- a
@@ -458,15 +464,16 @@ export interface Redirects {
  * longest-first for a readable diff, but correctness shouldn't depend on a
  * second file keeping that sort intact.
  */
-export function redirectFor(path: string, redirects: Redirects): string | null {
+export function redirectFor(path: string, redirects: Redirects): Redirect | null {
   const exact = redirects.exact[path];
-  if (exact) return exact;
+  if (exact) return typeof exact === "string" ? { to: exact, status: 301 } : exact;
   let best: Redirects["prefix"][number] | null = null;
   for (const rule of redirects.prefix) {
     if (path.startsWith(rule.from) && (!best || rule.from.length > best.from.length)) best = rule;
   }
   if (!best) return null;
-  return best.keepSuffix ? best.to + path.slice(best.from.length) : best.to;
+  const to = best.keepSuffix ? best.to + path.slice(best.from.length) : best.to;
+  return { to, status: best.status ?? 301 };
 }
 
 const TYPES: Record<string, string> = {
