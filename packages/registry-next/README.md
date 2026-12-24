@@ -366,7 +366,8 @@ the date, with CRAN as the only other repository. It fails when:
 - a package whose dependencies are all available does not install or load.
 
 A package that has no binary for the platform, or needs one that has none, is not a failure: the run
-summary counts them, and names each missing dependency that is in the registry. A package known not
+summary counts them, and names each missing dependency that is in the registry
+([#284](https://github.com/seandavi/bioc-infrastructure/issues/284)). A package known not
 to install for a reason of its own goes in the script's `KNOWN`, by version, so that its next
 version is tried again.
 

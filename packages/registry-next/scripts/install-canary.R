@@ -107,8 +107,8 @@ for (p in setdiff(FIXED, eligible)) {
 
 # Seeded by the date, so a rerun on the same day tries the same packages.
 set.seed(as.integer(Sys.Date()))
-sampled <- sample(setdiff(eligible, FIXED), min(if (type == "source") 3 else 10, length(eligible)))
-picks <- c(intersect(FIXED, eligible), sampled)
+pool <- setdiff(eligible, FIXED)
+picks <- c(intersect(FIXED, eligible), sample(pool, min(if (type == "source") 3 else 10, length(pool))))
 if (!length(picks)) stop("nothing to install")
 say("Installing: ", paste(picks, collapse = ", "))
 install.packages(picks, repos = repos, type = type)

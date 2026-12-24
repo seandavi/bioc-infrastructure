@@ -53,4 +53,7 @@ jobs:
         if: matrix.r
         with:
           r-version: ${{ matrix.r }}
+      # R's own tcltk loads only with XQuartz on macOS, and the runner has none.
+      - if: runner.os == 'macOS'
+        run: brew install --cask xquartz
       - run: Rscript scripts/install-canary.R
