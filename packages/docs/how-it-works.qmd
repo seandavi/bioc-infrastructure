@@ -154,7 +154,7 @@ flowchart LR
 |---|---|---|
 | Software, source tarballs | BBS | master, then the sync |
 | Software, Windows and macOS binaries | mostly r-universe, published to master by the core team's propagation | master, then the sync |
-| Annotation, experiment-data and workflow packages | the legacy side; no replacement is running ([bioc-build](https://github.com/seandavi/bioc-build) is a proof of concept) | master, then the sync |
+| Annotation, experiment-data and workflow packages | the legacy side; no replacement is running ([bioc-build](https://github.com/seandavi/bioc-build) is a proof of concept). Most annotation packages are [copied in by hand](annotation-packages.qmd) | master, then the sync |
 
 The sync (`bioc-sync`, bioc-edge) runs hourly with up to 10 minutes of random delay, on
 onclappc02 from the operations clone of `main`

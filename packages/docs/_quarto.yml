@@ -70,6 +70,8 @@ website:
             text: Astro Site Build
           - href: bucket-keys.qmd
             text: Bucket Key Contract
+          - href: annotation-packages.qmd
+            text: Where Annotation Packages Come From
           - href: propagation-gate.qmd
             text: Propagation Gate
           - href: build-system/index.html
