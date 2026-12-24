@@ -2,7 +2,7 @@ import {
   candidates,
   cacheControl,
   cacheUrl,
-  contentType,
+  servedType,
   previewElsewhere,
   decodePath,
   notModified,
@@ -434,12 +434,13 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     }
   }
 
-  if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
-
-  // Only write what a later lookup can read.
+  // Only write what a later lookup can read. Before the slash redirect, so
+  // repeating a slashless directory URL doesn't pay for its listing each time.
+  const slash = needsSlash(path, key);
   if (key && lookup.includes(key) && res.status === 200 && req.method === "GET" && !ranged) {
-    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), res.clone()));
+    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), slash ? res : res.clone()));
   }
+  if (slash) return slashRedirect(env, ctx, req, url, t0);
   // A final 404: nothing matched, no listing, no package redirect.
   if (!key && res.status === 404 && req.method === "GET" && !ranged) {
     res = new Response(res.body, res);
@@ -587,7 +588,7 @@ async function fromR2(
     obj.writeHttpMetadata(headers);
     // R2 returns no Content-Type at all when the object was stored without
     // one, so derive it rather than letting the browser sniff.
-    if (!headers.get("content-type")) headers.set("content-type", contentType(key));
+    headers.set("content-type", servedType(key, headers.get("content-type")));
     headers.set("etag", obj.httpEtag);
     // Same value under a non-standard name. If this survives on text/html
     // while `etag` does not, the header is being removed downstream rather

@@ -36,6 +36,7 @@ import {
   notFoundCacheKey,
   stagingPath,
   renderIndex,
+  servedType,
   accessRecord,
   withLiveVersions,
   linuxBinaryPath,
@@ -166,6 +167,18 @@ test("content type falls back rather than serving none", () => {
   assert.match(contentType("site/abc/BiocInstaller.dcf"), /^text\/plain/);
   assert.match(contentType("books/OSCA"), /^text\/html/); // extensionless
   assert.match(contentType("packages/3.24/bioc"), /^text\/html/); // dot is a dir
+});
+
+test("a known text extension beats a stored octet-stream; nothing else does (issue #142)", () => {
+  const raw = "application/octet-stream";
+  const dir = "checkResults/3.22/bioc-LATEST/limma/raw-results";
+  assert.equal(servedType(`${dir}/info.dcf`, raw), "text/plain; charset=utf-8");
+  assert.equal(servedType(`${dir}/nebbiolo2/checksrc-out.txt`, "text/plain"), "text/plain");
+  // Packages, and names whose type is only contentType()'s HTML guess, stay as stored.
+  for (const k of ["a_1.0.tar.gz", "a_1.0.tgz", "a_1.0.zip", "PACKAGES", "PACKAGES.rds", "x.bam"]) assert.equal(servedType(k, raw), raw, k);
+  // Stored without a type: contentType(), as before.
+  assert.equal(servedType("BiocInstaller.dcf", null), "text/plain; charset=utf-8");
+  assert.equal(servedType("books/OSCA", null), "text/html; charset=utf-8");
 });
 
 test("the live build's release/devel override the mirror's package aliases only", () => {
@@ -308,6 +321,28 @@ test("listablePrefix matches only the directories the origin autoindexes", () =>
     listablePrefix("packages/3.23/bioc/src/contrib/Archive/DelayedArray/DelayedArray_0.38.0.tar.gz"),
     null,
   );
+});
+
+test("raw-results/ and its builder directories list, in production and dev (issue #138)", () => {
+  const links = { ...LINKS, "checkResults/release": "3.23" };
+  const listed = (path: string, cfg = siteConfig()) => {
+    const { keys, lookup } = requestKeys(path, links, PROD_ROUTES, "abc123", cfg);
+    const key = keys.find((k) => listablePrefix(k));
+    // A listing outside the edge-cache lookup would cost an R2 LIST per request.
+    if (key) assert.ok(lookup.includes(key), key);
+    return key ? { prefix: listablePrefix(key), slash: needsSlash(path, key) } : null;
+  };
+  const dir = "checkResults/3.23/bioc-LATEST/limma/raw-results/";
+  assert.deepEqual(listed(`/${dir}`), { prefix: dir, slash: false });
+  assert.deepEqual(listed(`/${dir}nebbiolo1/`), { prefix: `${dir}nebbiolo1/`, slash: false });
+  assert.deepEqual(listed(`/${dir.slice(0, -1)}`), { prefix: dir, slash: true });
+  assert.deepEqual(listed("/checkResults/release/bioc-LATEST/limma/raw-results"), { prefix: dir, slash: true });
+  for (const p of ["/checkResults/", "/checkResults/3.23/", "/checkResults/3.23/bioc-LATEST/", "/checkResults/3.23/bioc-LATEST/limma/",
+    `/${dir}nebbiolo1/deeper/`, `/${dir}info.dcf`, "/checkResults/nope/bioc-LATEST/limma/raw-results/"]) assert.equal(listed(p), null, p);
+  // Dev has the archived releases' reports only.
+  const old = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
+  assert.deepEqual(listed(`/${old}`, siteConfig("dev")), { prefix: old, slash: false });
+  assert.equal(listed(`/${dir}`, siteConfig("dev")), null);
 });
 
 test("renderIndex links absolutely and sorts", () => {

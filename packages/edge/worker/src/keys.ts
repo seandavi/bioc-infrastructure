@@ -180,6 +180,10 @@ export function archiveFallback(key: string, links: Links = {}): string | null {
  *   packages/<ver>/<repo>/src/contrib/Archive/         172 package dirs in 3.23
  *   packages/<ver>/<repo>/src/contrib/Archive/<pkg>/   the archived tarballs
  *   rss/
+ *   checkResults/<ver>/<report>/<pkg>/raw-results/             linked from every report page
+ *   checkResults/<ver>/<report>/<pkg>/raw-results/<builder>/   its logs, at most 8 files
+ *
+ * checkResults/ needs a numeric version: links are resolved before this runs.
  *
  * The tarballs under Archive/ were always mirrored -- only the generated page
  * was missing, so the directory 404'd while the file under it served fine
@@ -192,6 +196,7 @@ export function archiveFallback(key: string, links: Links = {}): string | null {
 const LISTABLE = [
   /^(?:archive\.bioconductor\.org\/)?packages\/[^/]+\/[^/]+(?:\/[^/]+)?\/src\/contrib\/Archive\/(?:[^/]+\/)?$/,
   /^rss\/$/,
+  /^checkResults\/\d+\.\d+\/[^/]+\/[^/]+\/raw-results\/(?:[^/]+\/)?$/,
 ];
 
 export function listablePrefix(key: string): string | null {
@@ -508,6 +513,18 @@ export function contentType(key: string): string {
   const last = key.slice(key.lastIndexOf("/") + 1);
   const dot = last.lastIndexOf(".");
   return TYPES[dot > 0 ? last.slice(dot + 1).toLowerCase() : ""] ?? "text/html; charset=utf-8";
+}
+
+/**
+ * The type to send for an object stored as `stored`. rclone stores an
+ * extension it does not know (.dcf) as octet-stream, which browsers download
+ * (issue #142), so a text extension we know wins over that. HTML does not:
+ * it is also contentType()'s answer for an extension it has never heard of.
+ */
+export function servedType(key: string, stored: string | null): string {
+  if (stored && stored !== "application/octet-stream") return stored;
+  const known = contentType(key);
+  return stored && (!known.startsWith("text/") || known === TYPES.html) ? stored : known;
 }
 
 /**
