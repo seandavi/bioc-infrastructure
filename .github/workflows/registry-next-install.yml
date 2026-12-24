@@ -1,9 +1,10 @@
 name: registry-next / install
 # Daily install canary: installs and loads packages from the registry's software repositories, as
 # a user's R does. From source in r-universe's build image, and as binaries on Windows and macOS.
-# Red means one of two things: index.json lists a file that PACKAGES leaves out, or a package
-# whose dependencies are all available did not install or load. A package with no binary for a
-# platform is reported in the run summary, not failed. The rules are in scripts/install-canary.R.
+# Red means one of three things: a package that passed the gate for a platform has no binary for
+# it, index.json lists a file that PACKAGES leaves out, or a package whose dependencies are all
+# available did not install or load. A package that did not pass the gate for a platform is counted
+# in the run summary, not failed. The rules are in scripts/install-canary.R.
 on:
   schedule:
     - cron: "27 8 * * *"

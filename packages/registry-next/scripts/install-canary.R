@@ -1,9 +1,10 @@
 # The daily install canary (.github/workflows/registry-next-install.yml), for one Bioconductor
 # version on the platform it runs on: source packages on Linux, binaries on Windows and macOS.
 #   REPOSITORIES=https://…/packages BIOC_VERSION=3.24 Rscript scripts/install-canary.R
-# It fails when index.json lists a file for this platform that PACKAGES leaves out, or when a
-# package that has everything it needs does not install and load. A package that has no binary
-# here, or needs one that has none, is reported and not tried.
+# It fails when a package that passed the gate here has no binary, when index.json lists a file for
+# this platform that PACKAGES leaves out, or when a package that has everything it needs does not
+# install and load. A package that did not pass the gate here, or needs one that has no binary, is
+# reported and not tried.
 
 # Compiled packages tried every day, where they can be installed.
 FIXED <- c("limma", "edgeR", "SparseArray", "HDF5Array", "DropletUtils")
@@ -21,18 +22,34 @@ not_in_packages <- function(listed, db) {
   names(listed)[!paste(names(listed), listed) %in% paste(db[, "Package"], db[, "Version"])]
 }
 
+# Packages in `index` whose published version passed the gate for `os` and that are not in `listed`.
+passed_not_listed <- function(index, os, listed) {
+  setdiff(names(Filter(function(p) os %in% unlist(p$archs), index)), names(listed))
+}
+
+# Packages in `index` that declare OS_type: unix. R builds no Windows binary of one, though
+# r-universe's check on Windows, which is what the gate reads, can pass.
+unix_only <- function(index) names(Filter(function(p) identical(p$description$OS_type, "unix"), index))
+
 # For each package, what it needs, directly or not, that is neither in `db` nor part of R.
 unmet <- function(pkgs, db, which) {
   have <- c(rownames(db), rownames(installed.packages(priority = "high")), "R")
   lapply(tools::package_dependencies(pkgs, db, which, recursive = TRUE), setdiff, have)
 }
 
-local({  # the two rules above, checked at every start
+local({  # the rules above, checked at every start
   row <- function(p, v, i) c(Package = p, Version = v, Depends = NA, Imports = i, LinkingTo = NA)
   db <- rbind(a = row("a", "1.0", "b, stats"), b = row("b", "1.0", "gone"), c = row("c", "1.0", NA))
   stopifnot(
     identical(not_in_packages(c(a = "1.0", b = "1.1", d = "1.0"), db), c("b", "d")),
     identical(unmet(c("a", "c"), db, "Imports"), list(a = "gone", c = character())))
+  # Neither `lost` nor `failed` has a file here, and only `lost` passed the gate.
+  index <- list(ok = list(archs = list("linux", "win")), lost = list(archs = list("linux", "win")),
+                failed = list(archs = list("linux")),
+                unix = list(archs = list("win"), description = list(OS_type = "unix")))
+  stopifnot(
+    identical(passed_not_listed(index, "win", c(ok = "1.0")), c("lost", "unix")),
+    identical(unix_only(index), "unix"))
 })
 
 say <- function(...) {
@@ -45,6 +62,7 @@ root <- Sys.getenv("REPOSITORIES")
 bioc <- Sys.getenv("BIOC_VERSION")
 r_minor <- sub("[.][0-9]+$", "", as.character(getRversion()))
 platform <- switch(Sys.info()[["sysname"]], Linux = "source", Windows = "windows", Darwin = "macosx")
+os <- c(source = "linux", windows = "win", macosx = "mac")[[platform]]  # as index.json names it
 type <- if (platform == "source") "source" else "binary"
 # LinkingTo is needed only to compile.
 needs <- c("Depends", "Imports", if (type == "source") "LinkingTo")
@@ -60,7 +78,6 @@ say("## ", bioc, " ", platform, ", R ", r_minor)
 
 # The version of each package in `index` that has a file for this platform.
 list_here <- function(index) {
-  os <- c(windows = "win", macosx = "mac")[platform]
   arch <- c("", if (R.version$arch == "aarch64") "arm64" else R.version$arch)
   here <- function(b) b$os == os && b$r_minor == r_minor && b$arch %in% arch
   if (type == "binary") index <- Filter(function(p) any(vapply(p$binaries, here, NA)), index)
@@ -69,17 +86,28 @@ list_here <- function(index) {
 
 # The two files are written one after the other and cached for five minutes each, so a package
 # published just now can be in one and not yet in the other. Only a lasting difference counts.
+# Every source package is listed, so `absent` can only name binaries.
 for (try in 1:3) {
   index <- jsonlite::fromJSON(paste0(repos[["BIOC"]], "/index.json"), simplifyVector = FALSE)
   listed <- list_here(index)
   published <- available.packages(repos = repos["BIOC"], type = type, filters = list(), ignore_repo_cache = TRUE)
   missing <- not_in_packages(listed, published)
-  if (!length(missing) || try == 3) break
-  cat("not in PACKAGES yet:", missing, "\n")
+  absent <- passed_not_listed(index, os, listed)
+  unix <- if (os == "win") intersect(absent, unix_only(index))
+  lost <- setdiff(absent, unix)
+  if (!length(c(missing, lost)) || try == 3) break
+  cat("not in PACKAGES yet:", missing, "\nno binary yet:", lost, "\n")
   Sys.sleep(360)
 }
 if (length(missing)) {
   say("**In index.json but not in PACKAGES** (", length(missing), "): ", paste(missing, collapse = ", "))
+}
+if (length(lost)) {
+  say("**Passed the gate for this platform but has no binary here** (", length(lost), "): ", paste(lost, collapse = ", "))
+}
+if (length(unix)) {
+  say("Passed the gate for this platform, but R builds no Windows binary of a package with `OS_type: unix` (",
+      length(unix), "): ", paste(unix, collapse = ", "))
 }
 
 db <- available.packages(repos = repos, type = type, ignore_repo_cache = TRUE)
@@ -89,7 +117,8 @@ db <- db[!paste(db[, "Package"], db[, "Version"], sep = "_") %in% known, , drop 
 
 lacks <- unmet(intersect(names(listed), rownames(db)), db, needs)
 eligible <- names(lacks)[lengths(lacks) == 0]
-say(length(listed), " packages listed, ", length(eligible), " with every dependency available.")
+say(length(listed), " packages listed, ", length(eligible), " with every dependency available. ",
+    length(index) - length(listed) - length(absent), " more did not pass the gate for this platform.")
 blocking <- sort(table(unlist(lacks)), decreasing = TRUE)
 ours <- blocking[names(blocking) %in% names(index)]
 if (length(ours)) {
@@ -119,4 +148,4 @@ problems <- unlist(lapply(setNames(nm = picks), function(p) {
 }))
 for (p in names(problems)) say("**Failed:** ", p, ": ", problems[[p]])
 say(length(picks) - length(problems), " of ", length(picks), " installed and loaded.")
-if (length(missing) || length(problems)) quit(status = 1)
+if (length(missing) || length(lost) || length(problems)) quit(status = 1)

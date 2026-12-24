@@ -362,11 +362,14 @@ package from source.
 (r-universe builds none for R 4.7). It tries a fixed set of compiled packages and a sample seeded by
 the date, with CRAN as the only other repository. It fails when:
 
-- `index.json` lists a file for the platform that `PACKAGES` lacks, still so after 12 minutes; or
+- a package whose published version passed the gate for the platform (`archs`) has no binary there,
+  still so after 12 minutes. A package with `OS_type: unix` has none on Windows by R's own rule, and
+  is reported instead;
+- `index.json` lists a file for the platform that `PACKAGES` lacks, also after 12 minutes; or
 - a package whose dependencies are all available does not install or load.
 
-A package that has no binary for the platform, or needs one that has none, is not a failure: the run
-summary counts them, and names each missing dependency that is in the registry
+A package that did not pass the gate for the platform, or needs one that has no binary, is not a
+failure: the run summary counts them, and names each missing dependency that is in the registry
 ([#284](https://github.com/seandavi/bioc-infrastructure/issues/284)). A package known not
 to install for a reason of its own goes in the script's `KNOWN`, by version, so that its next
 version is tried again.
