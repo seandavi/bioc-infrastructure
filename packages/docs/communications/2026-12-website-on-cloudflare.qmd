@@ -3,15 +3,15 @@ title: "A new front door for bioconductor.org"
 subtitle: "Rebuilding Bioconductor's infrastructure, part 1"
 author: "Sean Davis"
 date: 2026-12-17
-description: "Draft blog post: how bioconductor.org moved from AWS CloudFront and a single web server to Cloudflare's network and R2 storage, and what changed for cost, speed and caching."
+description: "Published on the Bioconductor community blog: how bioconductor.org moved from AWS CloudFront and a single web server to Cloudflare's network and R2 storage, and what changed for cost, speed and caching."
 ---
 
 ::: {.callout-note}
-## Draft for the Bioconductor community blog
-This is a draft, kept here for review before it goes to
-[blog.bioconductor.org](https://blog.bioconductor.org) as a pull request to
-[Bioconductor/biocblog](https://github.com/Bioconductor/biocblog). Numbers were checked on
-2026-12-17; the sources are listed at the end.
+## Published on the Bioconductor community blog
+[A new front door for bioconductor.org](https://blog.bioconductor.org/posts/2027-01-06-bioconductor-org-on-cloudflare/?utm_source=bioc-infrastructure&utm_medium=docs&utm_campaign=website-cloudflare)
+was published on December 18, 2026. Read and cite it there; the copy below is the version
+kept for review and lacks later edits, such as the Acknowledgements section. Numbers were
+checked on 2026-12-17; the sources are listed at the end.
 :::
 
 If you have installed a Bioconductor package or opened a page on bioconductor.org since the
