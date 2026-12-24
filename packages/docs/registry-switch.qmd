@@ -86,8 +86,8 @@ were archived). A user asking for one gets a confusing failure instead of "not a
 dependencies aren't resolvable.
 
 **3. Versions that fail in r-universe lag.** 153 release and 124 devel entries were seeded
-once from Bioconductor's own builds for packages that fail in r-universe's environment. A
-seed is replaced only when r-universe builds its version, or a newer one, and that build passes the
+once from Bioconductor's own builds for packages that fail in r-universe's environment. An
+r-universe build can replace a seed when it has the seed's version, or a newer one, and passes the
 gate (until 2026-10-25, only a newer one). Today 3
 release and 8 devel packages are behind `bioconductor.org`, including `biomaRt`, `DOSE` and
 `CNVRanger`. Asked through the registry's own `POST /gate`, every one of them is blocked
