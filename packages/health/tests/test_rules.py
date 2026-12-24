@@ -1,4 +1,6 @@
+import tomllib
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -203,3 +205,51 @@ def test_endpoint_status_network_error(th):
 @pytest.mark.parametrize("free,want", [(4.9, FAIL), (5, WARN), (15, OK)])
 def test_disk_status(free, want, th):
     assert rules.disk_status(free, th) == want
+
+
+@pytest.mark.parametrize("text,want", [
+    ("<I>Data as of Wed. 23 Dec 2026.</I>", date(2026, 12, 23)), ("<i>Data as of Fri. 1 Jan 2027</i>", date(2027, 1, 1)),
+    ("<html></html>", None),
+])
+def test_parse_stats_page_date(text, want):
+    assert rules.parse_stats_page_date(text) == want
+
+
+@pytest.mark.parametrize("served,age,want", [
+    (date(2026, 12, 23), 9, OK), (date(2026, 12, 22), 1.9, INFO), (date(2026, 12, 22), 2, FAIL), (None, 9, FAIL),
+])
+def test_stats_served_status(served, age, want, th):
+    assert rules.stats_served_status(served, date(2026, 12, 23), age, th)[0] == want
+
+
+@pytest.mark.parametrize("missing,stale,age,want", [
+    (0, 0, 9, OK), (1, 0, 1.9, INFO), (1, 0, 2, FAIL), (0, 1, 2, FAIL),
+])
+def test_stats_upload_status(missing, stale, age, want, th):
+    assert rules.stats_upload_status(100, missing, stale, age, th)[0] == want
+
+
+@pytest.mark.parametrize("published,want", [
+    (900, OK), (1000, OK), (950, OK),  # anywhere in the day the stats end in
+    (1019, OK), (1020, WARN), (1100, FAIL), (881, OK), (880, WARN), (800, FAIL),
+])
+def test_stats_rollup_status_boundaries(published, want, th):
+    day = date(2026, 12, 23)
+    assert rules.stats_rollup_status(published, day, 900, 1000, day, th)[0] == want
+
+
+def test_stats_rollup_status_waits_for_the_rollup(th):
+    # 2 December, before the daily rollup: it still ends partway through the 1st.
+    assert rules.stats_rollup_status(500, date(2026, 12, 1), 200, 200, date(2026, 12, 2), th)[0] == INFO
+    assert rules.stats_rollup_status(500, None, 0, 0, date(2026, 12, 1), th)[0] == INFO
+
+
+@pytest.mark.parametrize("name", ["download stats back to 2009", "package download stats for 2019"])
+def test_stats_history_endpoints(name, th):
+    cfg = tomllib.loads((Path(__file__).parents[1] / "config.toml").read_text())
+    ep = next(e for e in cfg["endpoints"] if e["name"] == name)
+    body = f"Year\tMonth\tNb_of_distinct_IPs\tNb_of_downloads\n{ep['expect_body_contains']}"
+    assert rules.endpoint_status(ep, 200, body.encode(), 100, None, th)[0] == OK
+    truncated = b"Year\tMonth\tNb_of_distinct_IPs\tNb_of_downloads\n2020\tall\t1\t1"
+    assert rules.endpoint_status(ep, 200, truncated, 100, None, th)[0] == FAIL
+    assert rules.endpoint_status(ep, 404, b"", 100, None, th)[0] == FAIL

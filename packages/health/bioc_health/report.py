@@ -162,6 +162,11 @@ def _per_day(base: dict | None) -> dict | None:
     return scaled | {"p95": base.get("p95")}
 
 
+def _download_stats(d: dict) -> str:
+    return f"Generated {d['generated_h_ago']} h ago, data as of **{d['as_of']}**\n\n" + _table(
+        ["check", "status", "result"], [[c["check"], c["status"], c["result"]] for c in d["checks"]])
+
+
 def _registry_next(d: dict) -> str:
     if not d:
         return "_no status_\n"
@@ -184,6 +189,7 @@ SECTIONS = {
     "registry_next": _registry_next,
     "host": _host, "endpoints": _endpoints, "systemd": _systemd, "checkouts": _checkouts,
     "issues": _issues, "actions": _actions, "access_logs": _access_logs,
+    "download_stats": _download_stats,
 }
 
 

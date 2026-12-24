@@ -33,6 +33,14 @@ log_globs = ["/data/davsean/bioc-ops/bioc-infrastructure/packages/edge/sync-*.lo
 [published_stats]
 url = "https://bioconductor.org/packages/stats/bioc/bioc_{year}_stats.tab"
 
+# The served stats, and their upload, against the tree packages/traffic generates daily, and
+# that tree against the traffic rollups (#117).
+[download_stats]
+url = "https://bioconductor.org/packages/stats/"
+tree = "/data/davsean/bioc-traffic-stats/stats"
+r2 = "r2:bioc-site/packages/stats"
+rollup = "/data/davsean/bioc-traffic-rollups/day.parquet"
+
 # bioc-registry-next's public status (its README, "GET /status").
 [registry_next]
 url = "https://bioc-registry-next.seandavi.workers.dev/status"
@@ -91,6 +99,20 @@ url = "https://bioc-registry.seandavi.workers.dev/repo/bioc-release/src/contrib/
 expect_status = 200
 expect_body_prefix = "Package:"
 
+# The stats before 2020 come from a frozen snapshot, so these year totals never change. A tree
+# generated without the snapshot starts at 2020 (#117).
+[[endpoints]]
+name = "download stats back to 2009"
+url = "https://bioconductor.org/packages/stats/bioc/bioc_stats.tab"
+expect_status = 200
+expect_body_contains = "2009\tall\t64417\t2748225"
+
+[[endpoints]]
+name = "package download stats for 2019"
+url = "https://bioconductor.org/packages/stats/bioc/DeMixT/DeMixT_2019_stats.tab"
+expect_status = 200
+expect_body_contains = "2019\tall\t318\t1006"
+
 [[endpoints]]
 name = "404 page"
 url = "https://bioconductor.org/no-such-page-health-probe"
@@ -119,6 +141,9 @@ stats_as_of_fail_days = 2
 stats_month_min_days = 2       # complete days of the month before the comparison runs
 stats_month_ratio_warn = 0.75  # this month / last month pro-rated
 stats_month_ratio_fail = 0.5
+stats_upload_grace_hours = 2   # after generation: the upload takes minutes, the edge caches for an hour
+stats_rollup_drift_warn = 0.02 # of the month's downloads; within 0.0002 for October to December 2026
+stats_rollup_drift_fail = 0.1
 disk_free_warn_pct = 15
 disk_free_fail_pct = 5
 log_files_warn = 2000           # sync.sh keeps 14 days, about 1,050 files at steady state
