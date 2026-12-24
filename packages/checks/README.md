@@ -6,10 +6,15 @@ static Astro site served from its own Worker, apart from the bioconductor.org bu
 
 | Page | Path | From |
 |---|---|---|
-| Branches and repositories | `/` | every `checks.json` |
-| Repository report: counts, per-platform verdicts, every package × config, with filters | `/{branch}/{repo}/` (`bioc`, `data-annotation`, `data-experiment`, `workflows`, `books`) | `packages/{version}/{repo}/checks.json` |
-| Package: why the gate turned the version down and the failed job to open first, what bioconductor.org has, what the registry published, the gate's decision, the check matrix | `/{branch}/package/{pkg}/` | the same `checks.json`, and bioconductor.org's source `PACKAGES` |
+| Package search over every branch and repository, and the list of repositories | `/` | every `checks.json`; the search reads `packages.json`, below, in the browser |
+| Repository report: counts, per-platform verdicts, every package × config, with filters kept in the address (`?f=never&q=affy`) | `/{branch}/{repo}/` (`bioc`, `data-annotation`, `data-experiment`, `workflows`, `books`) | `packages/{version}/{repo}/checks.json` |
+| Package: why the gate turned the version down and the failed job to open first, what bioconductor.org has and its page there, what the registry published, the gate's decision, the check matrix | `/{branch}/package/{pkg}/` | the same `checks.json`, and bioconductor.org's source `PACKAGES` |
 | One build job: check output by section, build environment against the last passing job, log | `/job/?id={job}` | `/api/v1/jobs/{job}`, `/checks/{job}`, `/builds/{job}`, read in the browser |
+
+`/packages.json` is the search index the build writes: the name of every package the registry has a
+record of, by branch and repository (about 110 KB, 41 KB compressed). It is fetched on the first
+search. Without JavaScript the search and the filters are hidden; the repository pages still list
+every package.
 
 `{branch}` is `devel` or `RELEASE_x_y`, from `packages/versions.json`. Package names are unique
 across a version's repositories, so a package path needs no repository. The package and
@@ -28,9 +33,9 @@ fails the build, and the pages published before it stay up.
 
 | path | what |
 |---|---|
-| `src/lib.ts` | pure helpers: config order and labels, a package's standing, its problems and the failed job to open first, the R CMD check log parser, dependency diff |
+| `src/lib.ts` | pure helpers: config order and labels, a package's standing, its problems and the failed job to open first, the package search, the R CMD check log parser, dependency diff |
 | `src/data.ts` | build-time reads of `versions.json`, every `checks.json` and bioconductor.org's `PACKAGES` |
-| `src/pages/` | the pages above, plus a 404 |
+| `src/pages/` | the pages above, `packages.json`, and a 404 |
 | `src/lib.test.ts` | `node:test` for `lib.ts` |
 | `publish.sh`, `check-base.sh` | build for `/checks/` and publish to a site bucket ([below](#publishing-to-the-site-bucket)) |
 

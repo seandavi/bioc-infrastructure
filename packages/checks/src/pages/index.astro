@@ -17,6 +17,14 @@ const base = import.meta.env.BASE_URL;
 <Base title="Build and check results">
   <h1>Bioconductor build and check results</h1>
   <p class="muted">What r-universe built for each Bioconductor branch, what the propagation gate decided, and what the new registry published. One page per repository, package and build job.</p>
+  <form class="find" id="find" role="search">
+    <label for="q">Find a package</label>
+    <input id="q" name="q" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="hint" />
+    <p id="hint" class="muted small">By any part of its name, in every branch and repository below.</p>
+    <p id="count" role="status"></p>
+    <ul id="results"></ul>
+  </form>
+  <noscript><p>To find a package, open a repository below: its page lists every package.</p></noscript>
   <p class="muted">The new registry is a pilot. <code>BiocManager::install()</code> still uses bioconductor.org, whose packages come from the legacy build system. Builds arrive as they finish, not once a day.</p>
   {branches.map((b) => {
     const ts = all.filter((t) => t.branch === b);
@@ -39,7 +47,77 @@ const base = import.meta.env.BASE_URL;
   <h2>Historical and other reports</h2>
   <p>The <a href={`${SITE}/checkResults/`}>legacy build reports</a> on bioconductor.org cover what these pages do not: older releases, GPU builds, long tests and the downloadable report files.</p>
 </Base>
+<script>
+  import { REPO_TITLE, SITE, searchPackages, withParams } from "../lib.ts";
+  import type { PackageIndex } from "../lib.ts";
+
+  const MAX = 50;
+  const base = import.meta.env.BASE_URL;
+  const q = document.getElementById("q") as HTMLInputElement;
+  const count = document.getElementById("count")!, results = document.getElementById("results")!;
+  const link = (href: string, ...kids: (Node | string)[]) => {
+    const a = document.createElement("a");
+    a.href = href;
+    a.append(...kids);
+    return a;
+  };
+
+  // Fetched on the first search, once. A failed fetch is forgotten, so typing again retries.
+  let index: PackageIndex = [], loading: Promise<void> | undefined;
+  const load = () => loading ??= (async () => {
+    const r = await fetch(`${base}packages.json`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    index = await r.json();
+  })().catch((e) => { loading = undefined; throw e; });
+
+  async function render() {
+    if (q.value.trim() && !index.length) {
+      count.textContent = "Loading the package list…";
+      try { await load(); } catch {
+        count.textContent = "The package list could not be loaded. Type again to retry, or open a repository below.";
+        return;
+      }
+    }
+    const s = q.value.trim(); // read now: it may have changed while the list loaded
+    const hits = s ? searchPackages(index, s) : [];
+    results.replaceChildren(...hits.slice(0, MAX).map((h) => {
+      const li = document.createElement("li"), where = document.createElement("span");
+      where.className = "muted";
+      where.textContent = `${h.branch} · ${REPO_TITLE[h.repo]}`;
+      li.append(link(`${base}${h.branch}/package/${h.pkg}/`, h.pkg, " ", where));
+      return li;
+    }));
+    if (!s) count.textContent = "";
+    else if (!hits.length) count.replaceChildren(`The new registry has no record of a package named like “${s}”. That says nothing about the package: see `,
+      link(`${SITE}/packages/`, "the packages on bioconductor.org"), " and the ", link(`${SITE}/checkResults/`, "legacy build reports"), ".");
+    else count.textContent = hits.length > MAX ? `First ${MAX} of ${hits.length.toLocaleString("en-US")} results. Type more of the name to narrow them.`
+      : `${hits.length} result${hits.length === 1 ? "" : "s"}`;
+  }
+
+  q.addEventListener("input", () => {
+    render();
+    history.replaceState(null, "", location.pathname + withParams(location.search, { q: q.value.trim() }) + location.hash);
+  });
+  // Results show as you type; Enter moves to the first one.
+  document.getElementById("find")!.addEventListener("submit", (e) => {
+    e.preventDefault();
+    results.querySelector("a")?.focus();
+  });
+  // Text typed before this ran wins over the address.
+  q.value ||= new URLSearchParams(location.search).get("q") ?? "";
+  render();
+</script>
 <style>
+  .find { max-width: 640px; margin: 20px 0; }
+  .find label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .find input { width: 100%; padding: 10px 12px; border: 1px solid var(--muted); border-radius: 6px; font: inherit; font-size: 16px; background: var(--card); color: var(--fg); }
+  .find p { margin: 6px 0; }
+  .small { font-size: 12.5px; }
+  #results { list-style: none; margin: 0; padding: 0; }
+  #results :global(a) { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }
+  #results :global(a:hover) { text-decoration: underline; }
+  #results :global(span) { font-size: 13px; font-weight: 400; }
+  @media (scripting: none) { .find { display: none; } }
   .idx { width: 100%; max-width: 960px; background: var(--card); border: 1px solid var(--line); }
   .idx th, .idx td { padding: 8px 12px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
   .idx th:first-child { text-align: left; }
