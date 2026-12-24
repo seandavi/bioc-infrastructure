@@ -45,6 +45,7 @@ test("RecordV2 takes any branch, config and image, and jobs of any shape; not a 
   assert.equal(ok({ source: { ...source, branch: "any" }, binaries: [{ ...binary, image: "a tag", source_sha256: null }] }), true);
   assert.equal(ok({ source: { commit: null } }), false);
   assert.equal(ok({ binaries: [{ ...binary, size_bytes: -1 }] }), false);
+  assert.deepEqual([2 ** 53 - 1, 2 ** 53].map((size_bytes) => ok({ binaries: [{ ...binary, size_bytes }] })), [true, false]);
   assert.equal(ok({ binaries: [{ ...binary, source_sha256: "?" }] }), false);
   assert.equal(ok({ binaries: [{ ...binary, config: undefined }] }), false);
 });

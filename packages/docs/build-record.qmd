@@ -17,18 +17,29 @@ also served as `BuildRecordV2` in the registry's
 [OpenAPI document](https://registry.bioconductor.org/openapi.json). A change to it changes this page
 in the same pull request.
 
+::: {.callout-important}
+## What is marked † starts with the next deploy of registry-next
+
+As of 2026-12-23 the registry at registry.bioconductor.org runs a version from before
+[#392](https://github.com/seandavi/bioc-infrastructure/pull/392). It stores the whole record, the fields marked †
+included, but does not file a build under a Bioconductor version, makes no row for a job, and takes no
+logs or check output. It runs the newer version once its answers about a build have `outputs_missing`.
+Nothing else on this page waits for that deploy.
+:::
+
 ## Where it comes from {#artifact}
 
 [bioc-package-builder](https://github.com/seandavi/bioc-package-builder) writes these records today. The
 `summary` job of a run writes `record.json` and uploads it as the GitHub Actions artifact **`record`**; a
-later attempt of the run replaces it. The `push` job sends that same file to the registry, which does not
-read the artifact itself.
+later attempt of the run replaces it. The `push` job sends the registry the copy of that file in another
+artifact, `delivery`, which also holds the package files. The registry reads neither artifact itself.
 
 - **Not every job is in it.** Skipped jobs are left out, and so are `summary` and `push`.
 - **Not every run has one.** When something a job left behind does not fit, such as an artifact with another
   file than it should hold, or a binary built from another source package, `summary` fails and writes no
   record. Then the registry hears nothing of that attempt.
-- **Not every record is sent.** Only runs on the builder's `main` branch push.
+- **Not every record is sent.** Only runs on the builder's `main` branch push, and none do while its repository
+  variable `REGISTRY_PUSH` is `off`, as a fork sets it.
 
 ## How to read the tables
 
@@ -36,7 +47,7 @@ Three things are kept apart here, because they differ:
 
 - **Accepted** is what the registry takes when the record arrives. Anything else is refused with a 422, and so is
   a record without the field, unless it says *optional*. *Anything* means that the field is not looked at then:
-  it may have any value or be left out.
+  it may have any value or be left out. An *integer* is one between -(2^53^ - 1) and 2^53^ - 1.
 - **Meaning** is what the field says, and what bioc-package-builder writes in it. The registry does not enforce
   that on arrival.
 - **What publishing needs** is more than either, and is decided later: see [Publishing](#publishing).
@@ -53,7 +64,7 @@ The registry keeps every field, also those not named here.
 | `version` | two or more numbers joined by `.` or `-`, or null | its version |
 | `status` | any string | `ok`, or `failed:` and the step that failed, [below](#status) |
 | `source` | an object, [below](#source) | what was built |
-| `bioc_branch` | anything | the Bioconductor branch. The registry reads it only when `source.branch` is missing or null, and only to file the build under a Bioconductor version |
+| `bioc_branch` | anything | the Bioconductor branch. † The registry files the build under the version of `source.branch`, or of this when that is missing or null |
 | `universe` | anything | the r-universe the dependencies came from: `bioc` for devel and `bioc-release` for the release, unless the run was given another |
 | `skip` | anything | the platforms the run was told to skip, such as `"macos docker"`; null or `""` for none |
 | `tarball` | a file, [below](#files), or null | the source package, or null when none was built |
@@ -67,9 +78,7 @@ The registry keeps every field, also those not named here.
   `package`, `version`, `source.commit` or `tarball` is refused.
 - **Any other value is a failed build**, whose record may have null for all four.
   bioc-package-builder writes `failed:resolve` when its `resolve` job, which works out what to build, did not
-  succeed, and `failed:source` when the job that builds the source package failed. The registry repeats a status
-  in its public reasons only when it is `failed:` and up to 40 lowercase letters or hyphens; any other is
-  shown as `failed`.
+  succeed, and `failed:source` when the job that builds the source package failed.
 
 ### `builder` {#builder}
 
@@ -77,8 +86,8 @@ The registry keeps every field, also those not named here.
 |---|---|---|
 | `id` | any string | the builder's name. The registry goes by its own list of builders, not by this |
 | `gh_repo` | a string | its GitHub repository, `owner/name` |
-| `run_id` | a whole number | the GitHub Actions run |
-| `run_attempt` | a whole number | the run's attempt |
+| `run_id` | an integer | the GitHub Actions run |
+| `run_attempt` | an integer | the run's attempt |
 | `trust` | anything | ignored: the registry's own list decides |
 | `workflow_ref`, `run_url` | anything | the workflow and the run's page |
 | `correlation_id` | anything | the id the run was started with |
@@ -95,7 +104,7 @@ the answer is 403. The build's public id is `<run_id>-<run_attempt>`.
 | `branch` | any string, or null; optional | `devel` or `RELEASE_x_y` |
 | `subdir` | anything | the package's directory in the repository; null or `""` when it is the top |
 | `ref` | anything | the branch or commit the run was asked to build |
-| `branch_head` | anything | whether the commit was the branch's head when the run started. The registry does not use it |
+| `branch_head` | anything | whether the commit was the branch's head when the `resolve` job looked. The registry does not use it |
 
 ### `tarball` and `binaries` {#files}
 
@@ -105,7 +114,7 @@ The tarball and each binary have these fields:
 |---|---|---|
 | `file` | a string of 1 to 255 characters | the file's name |
 | `sha256` | 64 lowercase hex digits | of the file |
-| `size_bytes` | a whole number, 0 or more | its size |
+| `size_bytes` | an integer, 0 or more | its size; there is [a limit](#limits) |
 | `artifact` | a string of 1 to 255 characters, another one for each file | the GitHub Actions artifact that holds it |
 | `inherited` | anything | true when it was taken over from an earlier attempt of the run, else false |
 | `artifact_id`, `attempt` | anything | the artifact's id, and the attempt that made it |
@@ -126,26 +135,24 @@ A binary has these too:
 
 ### `jobs` {#jobs}
 
-The registry accepts any object as a job, whatever its fields. It reads these, and takes a value it cannot
-use for a missing one:
+The registry accepts any object as a job, whatever its fields. It uses these:
 
 | Field | Meaning |
 |---|---|
-| `job_id` | GitHub's id of the job. The registry keeps a row for each job whose id is a positive whole number below 10^15^; the log and check output of any other cannot be sent |
+| `job_id` | GitHub's id of the job. † The registry makes a row for each job whose id is a positive integer below 10^15^, and takes the log and check output of those jobs only |
 | `config` | what the job did, [below](#config); null for a job that reports nothing about the package |
 | `r_version` | the full R version it ran, such as `4.7.0`, or null when it did not say |
 | `verdict` | `OK`, `NOTE`, `WARNING`, `ERROR`, `FAIL` or `FAILURE`, or null when it did not say. The last three are failures. It is the job's own claim |
 | `conclusion` | how GitHub says the job ended, such as `success` or `failure` |
 | `inherited` | as for files |
-| `started_at`, `completed_at` | when it ran, ISO 8601. `completed_at` becomes the time of the job's row, which decides which job is the newest, and the two together its duration |
+| `started_at`, `completed_at` | when it ran, ISO 8601. † The job's row gets its time from `completed_at`, and its duration from the two |
 
 What bioc-package-builder adds, and the registry only keeps: `name`; `attempt`, the one the job ran in;
 `runner` and `labels`; `image`, as for binaries; and `artifact`, null or an object with the artifact's
 `id`, `name`, `digest` (GitHub's, of the zip file), `attempt` and `inherited`, and the `file` and `sha256`
 of the package file in it, both null when it holds none.
 
-The record does not list the dependencies a job installed. A registry that takes logs ([below](#limits))
-reads them from there.
+The dependencies a job installed are not in the record. † The registry reads them from the job's log.
 
 ### `config` {#config}
 
@@ -162,39 +169,36 @@ These are bioc-package-builder's. `<r>` is `devel` or `release`, and `<arch>` is
 ## Publishing {#publishing}
 
 An accepted record is not a published package. **As of 2026-12-23 nothing is published from these records**:
-the registry trusts no builder to publish, and no package is assigned to one. This section says what a record must
-hold for the day that changes. The README has
+the registry trusts no builder to publish, and no package is assigned to one. For the day that changes, this
+is what the record must say. It is necessary, not enough: the registry also looks at the branch's
+head on git.bioconductor.org, at other builds of the commit, at what is published already, and into the files. The README has
 [all the rules](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#the-rules), in
 order and with what follows when one fails.
 
-A build is published only when all of this is so:
-
-| What | Where it is read |
+| Field | For the build to be published |
 |---|---|
-| The builder is trusted to publish, now and when the build came in, and the package is assigned to it in that Bioconductor version | the registry's own lists, not the record |
-| The source is the package's repository on git.bioconductor.org | `source.git_url` |
-| The branch is that of a Bioconductor version being built | `source.branch`; `bioc_branch` does not stand in for it |
-| It is the run's first attempt, and nothing was taken over from another | `builder.run_attempt` is 1, and `inherited` is false in the tarball, every job and every binary |
-| Nothing was skipped, and the package is at the top of its repository | `skip` and `source.subdir`, each null or `""` |
-| The dependencies came from that version's own r-universe | `universe` |
-| There is one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and on a released R for `macos-release-arm64`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed | `jobs` |
-| The commit is the head of its branch **when the registry looks**, and again right before it publishes; and there is no newer build of the commit that could be published | git.bioconductor.org and the registry's builds. `source.branch_head`, about the time the run started, does not count |
-| The [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) lets it through, which also decides what a failed platform means | `status`, `version`, `jobs`, and the dependencies in the tarball |
-| The tarball is that package and version | the stored file |
+| `status` | `ok` |
+| `source.git_url` | the package's repository on git.bioconductor.org |
+| `source.branch` | `devel` or the `RELEASE_x_y` of a Bioconductor version being built; `bioc_branch` does not stand in for it |
+| `source.subdir`, `skip` | null or `""` |
+| `universe` | that version's own r-universe |
+| `builder.run_attempt` | 1 |
+| `inherited` | false in the tarball, every job and every binary |
+| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and on a released R for `macos-release-arm64`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) |
 
 A field that is left out fails its rule: it is never taken for a "no".
 
-Each binary is then decided on its own. One that fails is left out, and the build is published without it:
+Each binary is then decided on its own. The build is published without one whose record does not say this:
 
-- **Its `config`** must be a `linux-`, `windows-` or `macos-` one, with one job and one file in the record, and that
-  job must have passed. The `docker-` ones are kept as evidence and never published.
-- **`source_sha256`** must be the sha256 of the record's own tarball.
-- **The file itself** must hold that package and version, built for the operating system and architecture its `config`
-  names and for the version's R line. The registry reads that from the file. The binary's own `os`, `arch`,
-  `r_version` and `check` do not count.
-- **On Linux, `distro`** must be `resolute`. But **no Linux binary of a pushed build is published yet**, even one
-  that passes all this:
-  [what must be settled first](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#before-a-pushed-builds-linux-binaries).
+| Field | For the binary to be published |
+|---|---|
+| `config` | a `linux-`, `windows-` or `macos-` one, with one job and one file in the record, and that job passed by the rules for `jobs` above. The `docker-` ones are kept as evidence and never published |
+| `source_sha256` | the sha256 of the record's own tarball |
+| `distro` | on Linux, `resolute` |
+
+The binary's own `os`, `arch`, `r_version` and `check` do not count: the registry goes by its `config`, that job and
+the file itself. **No Linux binary of a pushed build is published yet**, even one that passes all this:
+[what must be settled first](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#before-a-pushed-builds-linux-binaries).
 
 ## Limits
 
@@ -203,7 +207,7 @@ Each binary is then decided on its own. One that fails is left out, and the buil
 | The record | 1,000,000 bytes | 422 |
 | Files named, the tarball included | 64 | 422 |
 | `package`, `version`, and each `file` and `artifact` | 255 characters | 422 |
-| One file | 100,000,000 bytes | 413 |
+| `size_bytes` of one file | 100,000,000 | 413, or 422 when it is not an integer as [above](#how-to-read-the-tables) |
 
 These are refused with a 422 too:
 
@@ -214,23 +218,24 @@ These are refused with a 422 too:
 
 A refused record is not recorded.
 
-**The same record may be sent again**, and a different one for the same run attempt is refused with a 409. The two are
-compared as PostgreSQL `jsonb` values, not as text. Key order, white space and the way a number is written
-(`1` or `1.0`) do not count; any other difference does, also in a field the registry does not know. The one
-exception is for builds from before ADR 0021, when the registry fetched runs itself: one it has as `failed` or
-`refused` is replaced by the record that is pushed.
+**The same record may be sent again.** A different one for the same run attempt is refused with a 409, once
+it has passed every check above: a record that is not valid gets its 422, 413 or 403 first. The two are compared
+as PostgreSQL `jsonb` values, not as text. Key order, white space, the way a number is written (`1` or `1.0`)
+and all but the last of a repeated key do not count; any other difference does, also in a field the
+registry does not know. The one exception is for builds from before ADR 0021, when the registry fetched runs
+itself: one it has as `failed` or `refused` is replaced by the record that is pushed.
 
-A job's log and check output are not in the record. They are sent after it, for each job by its
+A job's log and check output are not in the record. † They are sent after it, for each job by its
 `job_id`, with
 [limits of their own](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#logs-and-check-output).
-A registry whose answers have no `outputs_missing` does not take them yet.
 
 ## Example: a failed build {#example-failed}
 
 chevreulPlot 1.7.2 on devel,
 [run 51411155729](https://github.com/seandavi/bioc-package-builder/actions/runs/51411155729). The source
 package could not be built, so there is no tarball, none of the jobs that need one ran, and the record names
-no files. The registry had nothing to wait for and [stored it at once](https://registry.bioconductor.org/v1/builds/51411155729-1).
+no files. The registry had nothing to wait for and stored it at once. It answers with
+[its receipt and what became of the build](https://registry.bioconductor.org/v1/builds/51411155729-1), not with the record.
 
 ```json
 {{< include ../registry-next/src/fixtures/record-chevreulPlot.json >}}
@@ -239,8 +244,8 @@ no files. The registry had nothing to wait for and [stored it at once](https://r
 ## Example: a passing build {#example-passing}
 
 gesel 1.1.1 on devel,
-[run 50965836137](https://github.com/seandavi/bioc-package-builder/actions/runs/50965836137), as
-[the registry has it](https://registry.bioconductor.org/v1/builds/50965836137-1). It has compiled code, so
+[run 50965836137](https://github.com/seandavi/bioc-package-builder/actions/runs/50965836137), with
+[its receipt](https://registry.bioconductor.org/v1/builds/50965836137-1). The package has compiled code, so
 Linux and Windows have an `arm64` job besides the `x86_64` one. There is no macOS job, because there are no
 R-devel package binaries for macOS to build against. `bioc-builder-toy` is bioc-package-builder's
 earlier name.
