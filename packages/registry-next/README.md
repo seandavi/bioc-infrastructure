@@ -1119,7 +1119,8 @@ obs_ts` in row groups of 4,096, so a reader after one package reads only its par
 `scripts/package_changes.py` rebuilds it from the `obs/` snapshots in this bucket, `.json` and
 `.json.gz` alike (the workflow
 `registry-next / package changes`, daily at 05:41 UTC, needing an R2 token that can write
-`bioc-registry`). Each run takes only snapshots newer than the file's newest row. The file it
+`bioc-registry`). Each run takes only snapshots newer than the file's newest row. A run that cannot read
+the whole file, or does not find it, fails and writes nothing: it never starts the history over. The file it
 started from is the current registry's, copied in on 2026-11-26; both registries archive the same
 fields (`FIELDS` in `src/poll.ts`), so continuing it from this bucket's snapshots should add no
 rows that the change itself did not cause.

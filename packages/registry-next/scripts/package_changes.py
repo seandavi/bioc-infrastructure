@@ -20,6 +20,10 @@ newest obs_ts it holds, and rewrites the file. Rerunning over the same snapshots
 nothing. The bucket starts from the current registry's file, copied in on 2026-11-26, so the
 first run catches up from there.
 
+The file holds changes that the snapshots left in obs/ may no longer show, so a run that cannot read
+all of it fails and leaves it as it was. Only a --root without the file starts from the first snapshot;
+in R2 a missing file is an error too, to be put right by copying one in.
+
 Every run then writes the file's entry in the data catalog, OUT_KEY's name with .resource.json: one
 resource of /data/datapackage.json (README, "Data catalog"), described from the file as stored, so a
 run that finds nothing new writes the same entry again, and one after a failed write puts it right.
@@ -33,6 +37,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import duckdb
 
@@ -139,11 +144,11 @@ def run(root: str | None, limit: int | None) -> None:
     db, base = connect(root)
     out = f"{base}/{OUT_KEY}"
     db.execute(SCHEMA)
-    exists = True
-    try:
+    # Never decided from a failed read: DuckDB raises IOException for a missing file and for an outage alike.
+    exists = not root or Path(out).exists()
+    if exists:
         db.execute(f"INSERT INTO changes SELECT * FROM read_parquet('{out}')")
-    except duckdb.IOException:
-        exists = False
+    else:
         print(f"no {out} yet: starting from the first snapshot", file=sys.stderr)
 
     added = 0
@@ -168,6 +173,11 @@ def run(root: str | None, limit: int | None) -> None:
             print(f"{u} {TS.search(batch[0]).group(1)}: {len(batch)} snapshots, {n} rows", file=sys.stderr)
 
     if added:
+        # Counted again from the stored file: a short read, or another run's write since, must not lose rows.
+        stored = db.execute(f"SELECT count(*) FROM read_parquet('{out}')").fetchone()[0] if exists else 0
+        total = db.execute("SELECT count(*) FROM changes").fetchone()[0]
+        if total < stored + added:
+            sys.exit(f"not writing {out}: it holds {stored} rows and this run adds {added}, but only {total} would be written")
         if root:
             Path(out).parent.mkdir(parents=True, exist_ok=True)
         # Sorted so a reader after one package touches only that package's row groups;
@@ -232,6 +242,31 @@ def selftest(root: Path) -> None:
     run(str(root), limit=None)  # nothing new: must add nothing, and still describe the file
     assert described() == before
     snap("2026-08-10T00:00:00.000Z", [a2, b, c])  # B back
+
+    # With that snapshot to add, a run that cannot read the whole file must fail and change nothing.
+    def refused(error: type[BaseException], edit, as_root: str | None = str(root)) -> None:
+        stored = {p: p.read_bytes() for p in (out, entry) if p.exists()}
+        real, _ = connect(str(root))
+        db = mock.Mock(execute=lambda sql, *args: real.execute(edit(sql), *args))
+        with mock.patch.dict(globals(), connect=lambda _: (db, str(root))):
+            try:
+                run(as_root, limit=None)
+            except error:
+                pass
+            else:
+                raise AssertionError("the run did not fail")
+        assert {p: p.read_bytes() for p in (out, entry) if p.exists()} == stored
+
+    def unreadable(sql: str) -> str:
+        if sql.startswith("INSERT INTO changes SELECT * FROM read_parquet"):
+            raise duckdb.IOException("injected")
+        return sql
+
+    refused(duckdb.IOException, unreadable)
+    refused(SystemExit, lambda sql: sql + " LIMIT 1" if sql.startswith("INSERT INTO changes SELECT * FROM read_parquet") else sql)
+    aside = out.rename(out.with_suffix(".aside"))
+    refused(duckdb.IOException, lambda sql: sql, as_root=None)  # no file in the bucket
+    aside.rename(out)
     run(str(root), limit=None)
     assert described()["hash"] != before["hash"]
 
