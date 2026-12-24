@@ -2,6 +2,14 @@
 
 - **Status:** Accepted
 - **Date:** 2026-09-04
+- **Amended:** 2026-12-23 ([#125](https://github.com/seandavi/bioc-infrastructure/issues/125)): the
+  r-universe waves gate with `replace_seed: true` since 2026-10-25
+  ([bioc-registry #78](https://github.com/seandavi/bioc-registry/issues/78)). It was `false`, on the
+  premise that r-universe never rebuilds a version it has published, and it does. The decision, one
+  gate for every producer, is unchanged. The registry's successor, `packages/registry-next`, uses the
+  same gate and the same setting for r-universe, but there a build pushed by one of our own builders
+  ([ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html))
+  doesn't replace a seed at its own version: it needs a newer one
 
 ## Context
 
@@ -38,10 +46,10 @@ config: { gating_r, bioccheck: advisory|blocking, replace_seed }
 
 Three callers, no other gating anywhere:
 
-- `evaluate()` gates each r-universe wave with `replace_seed: false` and the
-  gating R from bioconductor.org `config.yaml`.
-- `POST /publish` gates each bioc-build candidate with `replace_seed: true`
-  (SPEC-014: a seed is not a verdict; our build of that version is) and the R the
+- `evaluate()` gates each r-universe wave with `replace_seed: true` and the
+  gating R from bioconductor.org `config.yaml`. The setting is in `waveGateConfig`
+  in `src/repo.ts`, which the package page reads too.
+- `POST /publish` gates each bioc-build candidate with `replace_seed: true` and the R the
   policy's image ships (bioc-build #32: drift is accepted, not gated on). The
   publisher sends `staged.json` verbatim; the route fetches the manifest facts at
   `manifest_commit`, records `rejected:<rule>` itself, and answers with the
@@ -49,6 +57,10 @@ Three callers, no other gating anywhere:
   re-POST of the already-accepted record (the self-heal path).
 - `POST /gate` is the same function, read-only, against the live index, for
   anyone asking "would this propagate, and why not".
+
+`replace_seed: true` lets a build replace a `bioconductor` seed at the same version, once. The
+reason is SPEC-014's, and it holds for both producers: a seed is not a verdict; a passing build of
+that version is.
 
 Integrity stays with the producer's bytes: sha256 and `gh attestation verify`
 remain in `publish.sh`. They prove the tarball is bioc-build's; they are not
