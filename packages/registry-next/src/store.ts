@@ -14,6 +14,9 @@ type Db = Sql | TransactionSql;
 // Bioconductor's repositories within a version. The publications table checks the same list.
 export const REPOS = ["bioc", "data/annotation", "data/experiment", "workflows", "books"] as const;
 
+// Where raw evidence is served (index.ts). Absolute, so a link in a saved document still works.
+const RAW_URL = "https://registry.bioconductor.org/raw";
+
 export type Binary = {
   os: string; r_minor: string; arch: string; distro: string;
   filename: string; sha256: string; md5: string | null; size_bytes: number;
@@ -732,8 +735,12 @@ export async function jobDoc(sql: Db, job: number) {
     where ${same} and config = ${run.config} and job <> ${run.job} and ${before}
       and "check" in ('OK', 'NOTE', 'WARNING')
     order by ${at} desc, job desc limit 1`;
-  const captured = Object.fromEntries((await sql`select kind, status from capture_queue
-    where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`).map((c) => [c.kind, c.status]));
+  const queued = await sql`select kind, status, expired_at from capture_queue
+    where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`;
+  const captured = Object.fromEntries(queued.map((c) => [c.kind, c.status]));
+  // An expired log stays "done", and its build environment is kept.
+  const stored = (kind: string, expired = false) => queued.some((c) => c.kind === kind && c.status === "done" && (expired || !c.expired_at));
+  const link = (path: string, there: boolean) => (there ? `${RAW_URL}/${path}/${run.job}` : null);
   const { universe, build_id, ...rest } = run;
   // A pushed build's branch is its record's; r-universe's jobs have no build_id.
   const [pushed] = build_id ? await sql`select coalesce(record->'source'->>'branch', record->>'bioc_branch') as branch from build_runs
@@ -741,6 +748,7 @@ export async function jobDoc(sql: Db, job: number) {
   return {
     ...rest, ...(build_id ? { build_id } : {}), branch: build_id ? pushed?.branch ?? null : branchOf(universe, run.bioc_version),
     captured: { log: captured.log ?? null, check: captured.check ?? null },
+    raw: { log: link("logs", stored("log")), check: link("checks", stored("check")), build: link("builds", stored("log", true)) },
     siblings: [...siblings], last_pass: last_pass ?? null,
   };
 }
@@ -772,6 +780,20 @@ export async function latestObservation(sql: Db, universe: string): Promise<Obse
       (select replan from bioc_versions v where v.universe = o.universe) as replan
     from observations o where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
+}
+
+// Observations after `since`, oldest first: `limit` of them, and any more with the last one's obs_ts, so that a
+// reader who goes on from that obs_ts misses none. A snapshot seen again is one row, at its newest obs_ts and key.
+export async function observationsSince(sql: Db, o: { universe?: string; since: Date; limit: number }) {
+  const rows = await sql`select universe, obs_ts, digest, r2_key from observations
+    where obs_ts > ${o.since} ${o.universe ? sql`and universe = ${o.universe}` : sql``}
+    order by obs_ts fetch first ${o.limit} rows with ties`;
+  return rows.map(({ r2_key, ...r }) => ({ ...r, url: `${RAW_URL}/${r2_key}` })) as
+    { universe: string; obs_ts: Date; digest: string; url: string }[];
+}
+
+export async function isObservation(sql: Db, universe: string, r2_key: string): Promise<boolean> {
+  return (await sql`select 1 from observations where universe = ${universe} and r2_key = ${r2_key} limit 1`).length > 0;
 }
 
 // An observation's jobs, once (recorded_at is the marker), in one transaction: that universe's
