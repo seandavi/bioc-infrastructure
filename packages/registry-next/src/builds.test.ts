@@ -247,6 +247,19 @@ test("claims: each rule, by what the record says and by what it leaves out", () 
   // A job that failed is evidence, for the gate; so is a build that did. An arm64 one is not needed.
   for (const rec of [jobs(LX, { verdict: "ERROR", conclusion: "failure" }), jobs("linux-devel-arm64", null), jobs("windows-devel-arm64", { verdict: null }),
     { ...ok, status: "failed:source", jobs: [] }]) assert.deepEqual(failing(row(rec)), []);
+  // Which jobs a build needs is its Bioconductor version's to say (#422), not the names or the order of its jobs.
+  const renamed = (rec: Rec, from: string, to: string): Rec => ({ ...rec, jobs: rec.jobs.filter((j: Rec) => !(to === "devel" && /^macos/.test(j.config ?? "")))
+    .map((j: Rec) => ({ ...j, config: j.config?.replace(`-${from}-`, `-${to}-`) })) });
+  assert.deepEqual(failing(row(renamed(release, "release", "devel"))).map((r) => [r.rule, r.detail]), [["evidence",
+    ["linux-release-x86_64", "windows-release-x86_64", "macos-release-arm64"].map((c) => `${c}: the record has no job for it`).join("; ")]]);
+  for (const [rec, other] of [[release, "linux-devel-x86_64"], [ok, "linux-release-x86_64"]] as const)
+    assert.deepEqual(failing(row({ ...rec, jobs: [{ ...rec.jobs.find((j: Rec) => j.config === "source"), config: other }, ...rec.jobs] })), [], `${other} first`);
+  // A devel version on the release's R line is built with that released R, for macOS too.
+  const sameR = VERSIONS.map((v) => (v.bioc_version === "3.25" ? { ...v, r_minor: "4.6" } : v));
+  const onRelease: Rec = { ...release, source: { ...release.source, branch: "devel" }, universe: "bioc" };
+  const evidence = (rec: Rec) => claims(row(rec), sameR, all).reasons.find((r) => r.rule === "evidence")!;
+  assert.equal(evidence(onRelease).ok, true);
+  assert.match(evidence(jobs("macos-release-arm64", null, onRelease)).detail!, /^macos-release-arm64: .*no job/);
   // Reasons are public, a record's free text is not.
   const secret = failing(row({ ...jobs(LX, { verdict: "hunter2" }), skip: "hunter2", universe: "hunter2", source: { ...src, branch: "hunter2", subdir: "hunter2" } }));
   assert.doesNotMatch(JSON.stringify(secret), /hunter2/);
@@ -370,7 +383,7 @@ test("a build received while its builder only reported stays a report", async ()
 
 test("a devel commit labeled RELEASE_3_24 is not that branch's head", async () => {
   assign("gesel", "3.24");
-  await build(1, { edit: (r) => { r.source.branch = "RELEASE_3_24"; r.universe = "bioc-release"; for (const j of r.jobs) j.r_version = "4.6.2"; } });
+  await build(1, { from: real("DNABarcodes"), pkg: "gesel", version: "1.1.1", commit: HEAD });
   assert.equal((await step()).superseded, 1);
   assert.deepEqual(await fate(1), ["superseded", ["commit"]]);
   assert.match(await why(1, "commit"), /^RELEASE_3_24 is at b{40}, and this is a build of d897/);

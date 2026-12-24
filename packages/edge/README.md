@@ -181,7 +181,6 @@ Measured, not projected.
 | `worker/` | The Worker. `node --test worker/test.ts`, no build step |
 | `sync.sh` | Mirror → R2 + purge. `RSYNC_SRC=…` for the delta path, `RECONCILE=1` for drift |
 | `rsync-filter` | **What the mirror includes.** The scope decision, in one file |
-| `finish-load.sh` | Guarded initial load |
 | `gen-manifest.sh` | Publishes `/api/v1/manifest/` |
 | `cutover-diff.sh` | Diffs bioc-dev against production |
 | `test-biocmanager.R` | Acceptance test for the R install path |

@@ -20,6 +20,7 @@ import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, isObservation, jobDoc, knownExternal, observationsSince,
   packageDoc, pendingBinaryChecks, published, repoRows,
 } from "./store.ts";
+import { unresolvable } from "./unresolvable.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
@@ -154,6 +155,7 @@ app.doc("/openapi.json", {
     "  and `/api/v1/metadata/{version}/packages.json?repo=` (every package, in the shape bioconductor.org's pages use),",
     "  and `/api/v1/metadata/{version}/tree.json` (the biocViews category hierarchy).",
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
+    "- **Not installable:** `/api/v1/unresolvable/{version}`, the published packages whose hard dependencies cannot be resolved.",
     "- **Builds:** `/api/v1/jobs/{job}`, with links to the job's `/raw/logs/{job}`, `/raw/checks/{job}` and `/raw/builds/{job}`.",
     "- **Snapshots:** `/v1/observations?universe=&since=`, r-universe's package records as archived, each with its `/raw/obs/…` link.",
     "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021), and its jobs are at the same",
@@ -437,6 +439,32 @@ reads(createRoute({
   return c.json({ revision, since, packages }, 200);
 });
 
+reads(createRoute({
+  method: "get", path: "/api/v1/unresolvable/{bioc_version}",
+  summary: "The published packages whose hard dependencies (Depends, Imports, LinkingTo) cannot be resolved",
+  description: "The gate's dependency rule over what is published. A report: nothing is withdrawn or hidden for it. A package that needs one of these, "
+    + "itself published, is not listed for that. As of the last check, which the cron makes when something was published or the external names were read again.",
+  request: { params: z.object({ bioc_version: VERSION }) },
+  responses: {
+    200: json(z.object({
+      bioc_version: z.string(),
+      revision: z.number().openapi({ description: "the version's revision that was checked" }),
+      checked_at: z.string().openapi({ format: "date-time" }),
+      packages: z.array(z.object({
+        package: z.string(), version: z.string(), origin: z.string(),
+        needs: z.string().openapi({ description: "the first requirement that is not met; there can be more" }),
+      })).nullable().openapi({ description: "by name; null: not known, because the version has no list of external package names yet" }),
+    }), "What the last check found"),
+    404: json(Err, "A version r-universe does not build, or not checked yet"),
+  },
+}), async (c) => {
+  const sql = c.get("sql");
+  const v = await resolve(sql, c.req.valid("param").bioc_version);
+  const doc = v.bioc_version && await unresolvable(sql, v.bioc_version);
+  if (!doc) return c.json({ error: "not found" }, 404);
+  return c.json({ ...doc, checked_at: doc.checked_at.toISOString() }, 200);
+});
+
 // Under metadata/, not packages/: a package name can contain a dot, so packages.json there
 // would be ambiguous.
 reads(createRoute({
@@ -690,7 +718,7 @@ const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds, retention, store-check or copy" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds, unresolvable, retention, store-check or copy" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
@@ -712,6 +740,11 @@ const Status = z.object({
     blocked: z.number().openapi({ description: "packages whose latest gate decision does not propagate" }),
     blocked_by_rule: z.record(z.string(), z.number()).openapi({ description: "blocked packages by failing rule; one can fail several" }),
   })),
+  unresolvable: z.array(z.object({
+    bioc_version: z.string(), checked_at: TS,
+    by_origin: z.record(z.string(), z.number()).nullable()
+      .openapi({ description: "by who built it; an origin not listed has none. null: not known, the version has no external names to check against" }),
+  })).openapi({ description: "published packages whose hard dependencies cannot be resolved, per version r-universe builds; GET /api/v1/unresolvable/{bioc_version} names them" }),
   origin_bioconductor: z.array(z.object({
     bioc_version: z.string(), repo: z.string(), publications: z.number(),
   })).openapi({ description: "current publications copied from bioconductor.org (origin bioconductor), per version and repository; none listed is zero" }),
@@ -761,7 +794,7 @@ app.openapi(createRoute({
   return c.body(obj.body, 200, { "content-type": "application/json", "cache-control": "public, max-age=60" }) as never;
 });
 
-// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds, the retention reports and copy.
+// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds, the check of published dependencies, the retention reports and copy.
 export default Object.assign(app, {
   scheduled: (_e: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(cron(env)),
 });

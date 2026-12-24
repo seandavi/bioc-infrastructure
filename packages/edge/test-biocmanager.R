@@ -59,7 +59,7 @@ for (alias in c("release", "devel")) {
   u <- sprintf("%s/packages/%s/bioc/src/contrib/PACKAGES.gz", mirror, alias)
   if (fetchable(u)) ok(sprintf("packages/%s alias resolves", alias)) else
     bad(sprintf("packages/%s alias resolves", alias),
-        "symlink map missing or unpublished -- see _symlinks.json and finish-load.sh")
+        "symlink map missing or unpublished -- see _symlinks.json and sync.sh")
 }
 
 # --- 3. PACKAGES metadata ----------------------------------------------------
