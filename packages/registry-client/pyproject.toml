@@ -1,0 +1,28 @@
+[project]
+name = "bioc-registry-client"
+version = "0.1.0"
+description = "Ask the Bioconductor package registry what it published, what it blocked and why"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+bioc-registry = "bioc_registry_client:main"
+
+[project.urls]
+Repository = "https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-client"
+
+[dependency-groups]
+dev = ["pyright", "pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 110
+
+[tool.pyright]
+include = ["bioc_registry_client.py", "tests"]

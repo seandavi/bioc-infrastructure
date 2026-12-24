@@ -99,7 +99,7 @@ website:
       - section: Communications
         contents:
           - href: communications/2026-12-website-on-cloudflare.qmd
-            text: "Draft Post: A New Front Door"
+            text: "Blog Post: A New Front Door"
       - section: Records
         contents:
           - href: improvements.qmd

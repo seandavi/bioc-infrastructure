@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral, withoutLongLines } from "./capture.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
+import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
+import { PART_BYTES, putGzipStream } from "./compress.ts";
 
 const db = await testDb();
 after(() => db.close());
@@ -215,6 +217,43 @@ test("metered: every fetch, redirect hop and R2 call is counted, and the cap is 
   await assert.rejects(m.bucket.head("k"), /budget of 4 spent/);
   await assert.rejects(m.fetch(BLOB, { method: "HEAD" }), /budget of 4 spent/);
   assert.deepEqual(calls, [], "not made");
+});
+
+// `bucket`, with the names of the calls that reach it, those on its multipart uploads included.
+function recorded(bucket: R2Bucket) {
+  const made: string[] = [];
+  const on = <T extends object>(o: T): T => new Proxy(o, {
+    get(t, p) {
+      const v = Reflect.get(t, p);
+      return typeof v !== "function" ? v : async (...a: unknown[]) => {
+        made.push(String(p));
+        const r = await v.apply(t, a);
+        return p === "createMultipartUpload" ? on(r) : r;
+      };
+    },
+  });
+  return { made, bucket: on(bucket) };
+}
+
+test("metered: a log streamed in several parts is charged for every call its upload makes", async () => {
+  const { bucket, objects } = testBucket();
+  const r = recorded(bucket);
+  const whole = JOB_LOG + "\n" + randomBytes(18_000_000).toString("base64"); // 24 MB, 18 MB gzipped
+  const m = metered(r.bucket, (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch);
+  await captureLog(m.bucket, "bioc", "9", "t", m.fetch, m.left);
+  assert.deepEqual(r.made, ["createMultipartUpload", "uploadPart", "uploadPart", "uploadPart", "complete", "put"]);
+  assert.equal(m.used(), 2 + r.made.length, "the API, its redirect, and each R2 call");
+  assert.equal(stored(objects.get("logs/bioc/9.txt")!), whole);
+});
+
+test("metered: the budget running out part way through an upload still aborts it", async () => {
+  const { bucket, objects } = testBucket();
+  const r = recorded(bucket), m = metered(r.bucket, github, 3);
+  const body = new Blob([randomBytes(5_000)]).stream();
+  await assert.rejects(putGzipStream(m.bucket, "k", body, {}, 1024), OutOfSubrequests);
+  assert.deepEqual(r.made, ["createMultipartUpload", "uploadPart", "uploadPart", "abort"]);
+  assert.equal(m.used(), 4, "the abort is counted, past the cap");
+  assert.equal(objects.size, 0);
 });
 
 // A stored capture's text: gzip since #182.
@@ -474,5 +513,23 @@ test("drain: the subrequest budget running out releases what is left, without an
   assert.deepEqual((await queue()).filter((q) => q.kind === "check").map((q) => [q.status, q.attempts, q.wait_min]),
     [["pending", 0, 0]]);
   assert.equal((await db.sql`select count(*)::int as n from capture_queue where lease is not null`)[0].n, 0);
+  await db.sql`delete from capture_queue`;
+});
+
+test("drain: a log that grows gzipped is not saved without its manifest when the budget is one short", async () => {
+  const { bucket, objects } = testBucket();
+  // Three parts' worth exactly, of bytes gzip can only add to: stored, it takes four.
+  const install = Buffer.from(JOB_LOG + "\n"), whole = Buffer.concat([install, randomBytes(3 * PART_BYTES - install.length)]);
+  const f = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
+  const env = { BUCKET: bucket, GITHUB_TOKEN: "t" };
+  await enqueue(70, "log");
+  // R2 head, the API and its redirect, the upload's start, four parts and its end, and the manifest: 10.
+  assert.deepEqual(await drain(env, db.sql, { fetch: f, budget: 9 }),
+    { status: "out_of_subrequests", done: 0, gone: 0, present: 0, touched: [], released: 1 });
+  assert.deepEqual([...objects.keys()], [], "neither: the next drain would take the log for a finished capture");
+  assert.deepEqual(await drain(env, db.sql, { fetch: f, budget: 10 }), { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
+  assert.ok(objects.get("logs/bioc/70.txt")!.bytes.length > 3 * PART_BYTES, "it did grow");
+  const [row] = await db.sql`select status, env_bytes::int from capture_queue where job = 70`;
+  assert.deepEqual({ ...row }, { status: "done", env_bytes: objects.get("builds/bioc/70.json")!.bytes.length });
   await db.sql`delete from capture_queue`;
 });

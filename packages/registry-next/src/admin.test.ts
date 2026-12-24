@@ -214,7 +214,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
     ["assignments", "builds", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
-      "poll/bioc-release", "refresh", "retention", "store-check", "versions"]);
+      "poll/bioc-release", "refresh", "retention", "store-check", "unresolvable", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
   assert.deepEqual([by["poll/bioc-release"].ok, by["poll/bioc-release"].code, by["poll/bioc-release"].counts], [true, null, { archived: 1 }]);
@@ -224,6 +224,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.deepEqual([by.capture.ok, by.capture.code, by.capture.counts], [false, "no_token", {}]);
   assert.deepEqual([by.copy.ok, by.copy.counts], [true, { copied: 0, gone: 0, failed: 0 }]);
   assert.deepEqual([by.retention.counts, by["store-check"].counts], [{ reported: 1, due: 0 }, { listed: 1, orphans: 0, missing: 0 }]);
+  assert.deepEqual([by.unresolvable.ok, by.unresolvable.counts], [true, { checked: 2 }]);
   assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
   for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
@@ -336,9 +337,9 @@ test("POST /admin/retention-report and /admin/store-check: kept for /status, whi
 
 test("cron: takes ASSIGNMENTS over first, and plans the newest observations again when it changed", async () => {
   const long_ago = "2000-01-01T00:00:00.000Z";
-  await db.sql`update observations set processed_at = ${long_ago}`;
-  const untouched = async () => (await db.sql`select distinct on (universe) processed_at from observations order by universe, obs_ts desc`)
-    .every((r) => r.processed_at?.toISOString() === long_ago);
+  await db.sql`update observations set processed_at = ${long_ago}, waiting_at = ${long_ago}`;
+  const untouched = async () => (await db.sql`select distinct on (universe) waiting_at from observations order by universe, obs_ts desc`)
+    .every((r) => r.waiting_at?.toISOString() === long_ago);
   await quietCron();
   assert.equal(await untouched(), true, "the same list");
   ASSIGNMENTS.push({ package: "nosuch", bioc_version: "3.24", builder: "bioc-builder-toy" });

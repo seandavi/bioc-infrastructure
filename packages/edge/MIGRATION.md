@@ -299,11 +299,11 @@ when the snapshot is refreshed.
 
 The rules split into three kinds, and only two of them are redirects at all:
 
-- **36 exact matches** (`redirects.json.exact`) — one specific old URL, one target.
-- **115 prefix rules** (`redirects.json.prefix`) — an old path prefix, either collapsed
+- **38 exact matches** (`redirects.json.exact`) — one specific old URL, one target.
+- **116 prefix rules** (`redirects.json.prefix`) — an old path prefix, either collapsed
   onto one fixed target (`/docs/papers*` → `/help/publications/`) or rewritten with the
-  remainder kept (`/pub(.*)$` → `/help/publications$1`). 30 of the 115 are the
-  `container-binaries` rule expanded per BioC version (3.10–3.24) rather than parsed as a
+  remainder kept (`/pub(.*)$` → `/help/publications$1`). 32 of the 116 are the
+  `container-binaries` rule expanded per BioC version (3.10–3.25) rather than parsed as a
   backreference — see "Found wrong upstream" below for why 3.0–3.9 are absent.
   `redirectFor()` in `worker/src/keys.ts` checks `exact` first, then the longest matching
   `prefix.from` — the same result Apache's first-matching-`RewriteRule`-wins gave, since
@@ -322,8 +322,15 @@ The rules split into three kinds, and only two of them are redirects at all:
   after every other candidate has already missed costs one extra R2 op on a genuine 404
   and nothing on a hit. Simpler and more complete than replicating each subpath.
 
-All ported redirects answer 301 regardless of the original status (301 or 302) — the
-existing single-hop-301 decision below, applied uniformly, not something new.
+Each redirect keeps upstream's status: 302 where the rule says 302 or names no status (Apache's
+default), 301 where it says 301. Everything answered 301 until
+[#139](https://github.com/seandavi/bioc-infrastructure/issues/139), but a 301 may be cached for
+good, so the target of a temporary redirect could never have moved. The 302s are
+`container-binaries`, `/BioC2016/`, `/BioC2017/` and `/bioc2013`.
+
+`/packages/` and `/packages` are redirects master answers from outside this file, so they are
+written by hand in the generator: 302 to `/packages/release/BiocViews.html#___Software`
+([#140](https://github.com/seandavi/bioc-infrastructure/issues/140)).
 
 **Not ported**, each for a specific reason:
 
@@ -410,9 +417,12 @@ the byte-identity diff gate.
 
 ## Sync
 
-`rclone sync ./mirror r2:bioc-site` on the same cadence the site rebuilds (hourly).
-That is the phase-1 path and it is fine at ~500 objects. It does not survive contact with
-3.7M — see §Incremental sync below.
+**Phase 1 only, and finished.** It was `rclone sync ./mirror r2:bioc-site` on the same
+cadence the site rebuilds (hourly), which is fine at ~500 objects and does not survive
+contact with 3.7M — see §Incremental sync below. Never run it now: it would delete every key
+the mirror lacks, such as `packages/stats/`, `api/` and `archive.bioconductor.org/`. The
+`CRAWL=1` mode of `sync.sh` that ran it is gone
+([#146](https://github.com/seandavi/bioc-infrastructure/issues/146)). What phase 1 taught:
 
 - rclone compares size + modtime, falling back to MD5; R2 ETags are MD5 for single-part
   uploads, so unchanged objects are skipped. Do not use `--size-only` — HTML edits often
@@ -423,8 +433,8 @@ That is the phase-1 path and it is fine at ~500 objects. It does not survive con
 - rclone sets `Content-Type` from the file extension, so the 362 extensionless keys
   (flattened redirects — package landing pages, mostly) upload as
   `application/octet-stream` and download instead of rendering. Confirmed live on
-  `/packages/plyranges`. `sync.sh` uploads those with an explicit `text/html` **before**
-  the main sync, so rclone then treats them as current and never overwrites the type.
+  `/packages/plyranges`. Crawl mode uploaded those with an explicit `text/html` **before**
+  the main sync, so rclone then treated them as current and never overwrote the type.
   Note the Worker's `contentType()` fallback does not save you here — it only fires when
   the type is *missing*, not when it is wrong.
 - **Cache purge permission is required, not optional.** Now granted and verified: a
@@ -485,6 +495,14 @@ Weekly is the intent. It is the expensive full comparison — just not the hourl
 
 ### The first load is not a delta
 
+**Finished, and not to be repeated.** The bucket now holds the site builds (`site/`, `preview/`),
+`_routes.json`, `packages/stats/`, `api/` and the archive, none of which are in the mirror. A
+bucket-wide `rclone sync` would delete whichever of them it was not told to spare, so the script
+that ran it, `finish-load.sh`, was removed
+([#412](https://github.com/seandavi/bioc-infrastructure/issues/412)). To put back objects the bucket
+is missing, `RECONCILE=1 ./sync.sh` lists them and prints an `rclone copy` command, which never
+deletes. The rest of this section is the reasoning at the time.
+
 The delta path computes what changed *since the last pull*. On an empty or stale bucket
 there is no such baseline, and — more importantly — it can only ever add and update. It
 learns about deletions from rsync's `*deleting` lines, which describe changes to the
@@ -511,18 +529,12 @@ That is the same failure MIRRORS.md warns operators about, written into our own 
 `sync` is delete-by-default, and a prefix absent from the source is not "nothing to do",
 it is "delete everything on the other side".
 
-So the initial load is `finish-load.sh`, which encodes the guards rather than trusting
-anyone to remember them: it refuses while rsync is still running, refuses if the mirror is
-below 95% of the file count the dry run predicted, excludes everything R2 owns from the
-delete scope, dry-runs first and aborts if the deletion count exceeds what the phase-1
-crawl's orphans can explain, types extensionless keys before the sync, and publishes the
-symlink map last.
-
-```sh
-./finish-load.sh                            # dry run, changes nothing
-APPLY=1 ./finish-load.sh                    # once, after the first pull
-RSYNC_SRC=$RSYNC_SRC ./sync.sh   # every run after that
-```
+So the initial load was a script, which encoded the guards rather than trusting
+anyone to remember them: it refused while rsync was still running, refused if the mirror was
+below 95% of the file count the dry run predicted, excluded everything R2 owned from the
+delete scope, dry-ran first and aborted if the deletion count exceeded what the phase-1
+crawl's orphans could explain, typed extensionless keys before the sync, and published the
+symlink map last. Every run after it is `RSYNC_SRC=... ./sync.sh`.
 
 **Not yet settled:** whether the hourly pull should walk the whole docroot at all. rsync
 still stats 3.7M local files per run to build the delta, which is cheap per file but not
@@ -569,7 +581,7 @@ a replacement for any part of it.** Findings from reading the upstream repo, 202
   those failures and logs them rather than failing the build, so a degraded run emits a
   smaller, quietly incomplete site. Publishing that overwrites good content with bad.
   Any CI push needs a byte/file-count floor before it is allowed to touch the bucket —
-  the same gate `finish-load.sh` applies to the initial load.
+  as the first load had.
 - **Never `rclone sync` from a CI runner at the bucket root.** The runner's `output/` is a
   strict subset of the bucket *by construction, on every run* — it has no local
   counterpart for `packages/`, `checkResults/`, or `archive.bioconductor.org/`. That is

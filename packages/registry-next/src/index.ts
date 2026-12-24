@@ -17,9 +17,10 @@ import { BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
 import { captureResponse } from "./compress.ts";
 import {
-  CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
-  published, repoRows,
+  CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, isObservation, jobDoc, knownExternal, observationsSince,
+  packageDoc, pendingBinaryChecks, published, repoRows,
 } from "./store.ts";
+import { unresolvable } from "./unresolvable.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
@@ -70,11 +71,11 @@ app.use("/admin/*", async (c, next) => {
 });
 
 // The public routes are readable from any page.
-for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status"]) app.use(path, cors());
+for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status", "/v1/observations"]) app.use(path, cors());
 // A pushed build's state too; pushing one is not for browsers.
 app.use("/v1/builds/*", cors({ allowMethods: ["GET"] }));
 // Bulk files are read by range from the browser too (DuckDB-WASM), which needs these headers.
-app.use("/data/*", cors({ exposeHeaders: ["content-range", "content-length", "etag", "accept-ranges"] }));
+for (const path of ["/data/*", "/raw/*"]) app.use(path, cors({ exposeHeaders: ["content-range", "content-length", "etag", "accept-ranges"] }));
 
 // Every error is {error}, as a schema failure is (a malformed JSON body never reaches the
 // schema). A 500's message can name internals, so it goes to the log, not the caller.
@@ -107,6 +108,8 @@ const HOME = `<!doctype html>
     <h2>Start here</h2>
     <ul>
       <li><a href="/docs">API reference</a>: every route, with examples you can try (<a href="/openapi.json">OpenAPI</a>)</li>
+      <li><a href="/data/datapackage.json">Data catalog</a>: the bulk data files, with their columns and when each was last updated,
+        as a <a href="https://datapackage.org">Data Package</a></li>
       <li><a href="/status">Status</a>: is it running, is the build record keeping up, how many packages are published or blocked</li>
       <li><a href="/api/v1/packages/release/limma">One package</a>: its publication, history, gate decisions and checks (here, limma in the current release)</li>
       <li><a href="https://bioc-checks.seandavi.workers.dev">Build and check results</a>: pages built from this registry (pilot)</li>
@@ -154,9 +157,13 @@ app.doc("/openapi.json", {
     "  and `/api/v1/metadata/{version}/packages.json?repo=` (every package, in the shape bioconductor.org's pages use),",
     "  and `/api/v1/metadata/{version}/tree.json` (the biocViews category hierarchy).",
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
-    "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
+    "- **Not installable:** `/api/v1/unresolvable/{version}`, the published packages whose hard dependencies cannot be resolved.",
+    "- **Builds:** `/api/v1/jobs/{job}`, with links to the job's `/raw/logs/{job}`, `/raw/checks/{job}` and `/raw/builds/{job}`.",
+    "- **Snapshots:** `/v1/observations?universe=&since=`, r-universe's package records as archived, each with its `/raw/obs/…` link.",
     "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021), and its jobs are at the same",
     "  routes as r-universe's.",
+    "- **Bulk data:** [`/data/datapackage.json`](/data/datapackage.json), the catalog of the files under `/data/`: address, columns,",
+    "  refresh, size, sha256 and stability of each.",
     "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
@@ -170,6 +177,7 @@ app.doc("/openapi.json", {
 const VERSION = z.string().regex(/^(\d+\.\d+|release|devel|RELEASE_\d+_\d+)$/)
   .openapi({ description: "A Bioconductor version, release or devel, or a branch (RELEASE_3_24)", example: "3.24" });
 const Err = z.object({ error: z.string() });
+const TS = z.string().openapi({ format: "date-time" });
 const json = <T extends z.ZodType>(schema: T, description: string) =>
   ({ content: { "application/json": { schema } }, description });
 
@@ -436,6 +444,32 @@ reads(createRoute({
   return c.json({ revision, since, packages }, 200);
 });
 
+reads(createRoute({
+  method: "get", path: "/api/v1/unresolvable/{bioc_version}",
+  summary: "The published packages whose hard dependencies (Depends, Imports, LinkingTo) cannot be resolved",
+  description: "The gate's dependency rule over what is published. A report: nothing is withdrawn or hidden for it. A package that needs one of these, "
+    + "itself published, is not listed for that. As of the last check, which the cron makes when something was published or the external names were read again.",
+  request: { params: z.object({ bioc_version: VERSION }) },
+  responses: {
+    200: json(z.object({
+      bioc_version: z.string(),
+      revision: z.number().openapi({ description: "the version's revision that was checked" }),
+      checked_at: z.string().openapi({ format: "date-time" }),
+      packages: z.array(z.object({
+        package: z.string(), version: z.string(), origin: z.string(),
+        needs: z.string().openapi({ description: "the first requirement that is not met; there can be more" }),
+      })).nullable().openapi({ description: "by name; null: not known, because the version has no list of external package names yet" }),
+    }), "What the last check found"),
+    404: json(Err, "A version r-universe does not build, or not checked yet"),
+  },
+}), async (c) => {
+  const sql = c.get("sql");
+  const v = await resolve(sql, c.req.valid("param").bioc_version);
+  const doc = v.bioc_version && await unresolvable(sql, v.bioc_version);
+  if (!doc) return c.json({ error: "not found" }, 404);
+  return c.json({ ...doc, checked_at: doc.checked_at.toISOString() }, 200);
+});
+
 // Under metadata/, not packages/: a package name can contain a dot, so packages.json there
 // would be ambiguous.
 reads(createRoute({
@@ -561,9 +595,10 @@ const CAPTURES = [
   { path: "builds", ext: "json", type: "application/json", what: "One job's build environment: {image, repos, deps}" },
 ] as const;
 const JOB = z.string().regex(/^\d{1,15}$/).openapi({ description: "A GitHub Actions job id", example: "142412622371" });
-for (const k of CAPTURES)
+// The first is a route's address; the one without /raw is from before it, and stays (#346).
+for (const base of ["/raw", ""]) for (const k of CAPTURES)
   app.openapi(createRoute({
-    method: "get", path: `/${k.path}/{job}`, summary: k.what,
+    method: "get", path: `${base}/${k.path}/{job}`, summary: base ? k.what : `${k.what}: the same as /raw/${k.path}/{job}`,
     request: { params: z.object({ job: JOB }) },
     responses: {
       200: { content: { [k.type]: { schema: k.ext === "txt" ? z.string() : Doc } }, description: k.what },
@@ -575,12 +610,77 @@ for (const k of CAPTURES)
       const obj = await c.env.BUCKET.get(`${k.path}/${u}/${job}.${k.ext}`);
       // logs/ and checks/ are gzipped since #182, and sent so to a client that takes gzip.
       if (obj) return captureResponse(obj, c.req.header("accept-encoding"), {
-        "content-type": k.type, etag: obj.httpEtag, "cache-control": "public, max-age=31536000, immutable",
+        "content-type": k.type, "cache-control": "public, max-age=31536000, immutable",
         "x-content-type-options": "nosniff",
       }) as never;
     }
     return c.json({ error: "not found" }, 404);
   });
+
+// ---------- observations ----------
+
+const SNAPSHOT = Object.fromEntries(["application/gzip", "application/json"].map((t) => [t, { schema: z.string().openapi({ format: "binary" }) }]));
+app.openapi(createRoute({
+  method: "get", path: "/raw/obs/{universe}/{day}/{file}",
+  summary: "One archived r-universe snapshot, as stored: gzipped when the name ends in .gz, else JSON",
+  description: "Take the address from /v1/observations. No Content-Encoding is set for a .gz file: what arrives is a gzip file, also in a browser.",
+  request: { params: z.object({
+    universe: z.enum(UNIVERSES),
+    day: z.string().regex(/^dt=\d{4}-\d\d-\d\d$/).openapi({ example: "dt=2026-12-24" }),
+    file: z.string().regex(/^[\w:.-]+\.json(\.gz)?$/).openapi({ example: "2026-12-24T01:45:41.714Z-0123456789ab.json.gz" }),
+  }), headers: z.object({
+    range: z.string().optional().openapi({ description: "One byte range. Anything else is ignored, and the snapshot sent whole.", example: "bytes=0-1023" }),
+  }) },
+  responses: {
+    200: { content: SNAPSHOT, description: "The whole snapshot" },
+    206: { content: SNAPSHOT, description: "The byte range asked for, named in Content-Range" },
+    404: json(Err, "Not a snapshot that /v1/observations lists"),
+    416: { description: "The range starts past the end; Content-Range has the size. No body" },
+  },
+}), async (c) => {
+  const { universe, day, file } = c.req.valid("param"), key = `obs/${universe}/${day}/${file}`;
+  if (!await retry(c, (sql) => isObservation(sql, universe, key))) return c.json({ error: "not found" }, 404);
+  const res = await serveBytes(c.req.header("range"), c.env.BUCKET, key, {
+    // By name: the stored type of a .gz object is that of what is in it.
+    "content-type": file.endsWith(".gz") ? "application/gzip" : "application/json",
+    // The bytes never change, but the address is retired when poll() moves the row to a new key.
+    "cache-control": "no-store", "x-content-type-options": "nosniff",
+  });
+  return (res.status === 404 ? c.json({ error: "not found" }, 404) : res) as never;
+});
+
+reads(createRoute({
+  method: "get", path: "/v1/observations",
+  summary: "The archived r-universe snapshots, oldest first, each with where it is served",
+  description: "A snapshot is archived when a universe's package records changed. One identical to an earlier one replaces it here, under its new time and address. "
+    + "since filters by time and is not a change feed: a snapshot can be listed after a newer one, and a reader already past its time never gets it. "
+    + "To keep up, ask again from well before the newest one you have, and leave out each url you have seen.",
+  request: { query: z.object({
+    universe: z.enum(UNIVERSES).optional().openapi({ description: "Only this r-universe universe's" }),
+    since: z.union([z.iso.date(), z.iso.datetime()]).default("1970-01-01")
+      .openapi({ description: "Only those after this time (UTC, a date or a timestamp ending in Z)", example: "2026-12-01" }),
+    limit: z.string().regex(/^\d{1,4}$/).default("100").refine((v) => Number(v) >= 1 && Number(v) <= 1000, "limit must be 1..1000")
+      .openapi({ description: "1..1000", example: "100" }),
+  }) },
+  responses: {
+    200: json(z.object({
+      observations: z.array(z.object({
+        universe: z.string(), obs_ts: z.string().openapi({ format: "date-time" }),
+        digest: z.string().openapi({ description: "sha256 of the snapshot's JSON, uncompressed" }),
+        url: z.string().openapi({ format: "uri", description: "The snapshot; gzipped when it ends in .gz" }),
+      })),
+      next: z.string().nullable().openapi({ format: "date-time", description: "Pass as since for the next page; null when this page was not full" }),
+    }), "At most limit snapshots, and any others of the last one's time"),
+    400: json(Err, "A malformed parameter"),
+  },
+}), async (c) => {
+  const q = c.req.valid("query"), limit = Number(q.limit);
+  // Nothing is from before 1970, and PostgreSQL has no year 0.
+  const since = new Date(Math.max(0, Date.parse(q.since)));
+  const observations = (await observationsSince(c.get("sql"), { universe: q.universe, since, limit }))
+    .map((o) => ({ ...o, obs_ts: o.obs_ts.toISOString() }));
+  return c.json({ observations, next: observations.length < limit ? null : observations.at(-1)!.obs_ts }, 200);
+});
 
 // ---------- bulk data ----------
 
@@ -600,9 +700,45 @@ app.openapi(createRoute({
   "content-type": "application/vnd.apache.parquet", "cache-control": "public, max-age=300",
 }) as never);
 
+// The catalog (#345): each producer writes its product's entry beside its file, and this only puts them together.
+// A new product is a line here; the bucket is never listed.
+const ENTRIES = ["history/package_changes.resource.json"];
+const DataPackage = z.object({
+  $schema: z.string(), name: z.string(), title: z.string(), description: z.string(), homepage: z.string(),
+  resources: z.array(z.object({
+    name: z.string(), title: z.string(), description: z.string(),
+    path: z.string().openapi({ format: "uri", description: "The file's address" }),
+    format: z.string(), mediatype: z.string(),
+    grain: z.string().openapi({ description: "What one row is" }),
+    refresh: z.string(), last_updated: TS.openapi({ description: "When the file was last written" }),
+    bytes: z.number(), hash: z.string().openapi({ description: "sha256:<hex> of the file" }),
+    stability: z.string().openapi({ description: "transitional: will be replaced by another product" }),
+    schema_version: z.number().openapi({ description: "Raised when a column is renamed, removed, or changes its type or meaning" }),
+    schema: z.object({ fields: z.array(z.object({ name: z.string(), type: z.string(), description: z.string() })) })
+      .openapi({ description: "The columns, as a Table Schema" }),
+  }).passthrough()),
+}).openapi("DataPackage");
+app.openapi(createRoute({
+  method: "get", path: "/data/datapackage.json",
+  summary: "The catalog of the files under /data/, a Data Package 2.0 descriptor (datapackage.org)",
+  description: "A file is described right after it is written, so for a moment, or until the next run when that failed, an entry can be of the file before.",
+  responses: { 200: json(DataPackage, "One resource per data product"), 404: json(Err, "No product is described yet") },
+}), async (c) => {
+  const entries = await Promise.all(ENTRIES.map(async (key) => (await c.env.BUCKET.get(key))?.json<z.infer<typeof DataPackage>["resources"][number]>()));
+  const resources = entries.filter((e) => e !== undefined);
+  if (!resources.length) return c.json({ error: "not found" }, 404);   // a package without a resource is not a valid one
+  return c.json({
+    $schema: "https://datapackage.org/profiles/2.0/datapackage.json",
+    name: "bioconductor-registry", title: "Bioconductor package registry",
+    description: "Bulk data from the Bioconductor package registry.",
+    homepage: `https://${PUBLIC_HOST}/`, resources,
+  }, 200, { "cache-control": "public, max-age=300" });
+});
+
 reads(createRoute({
   method: "get", path: "/api/v1/jobs/{job}",
   summary: "One build job: its verdict, its branch, the other configs of the same version, the last passing job of its config, and what is captured",
+  description: "raw has the addresses of the job's log, check output and build environment. They are always given; one with nothing stored answers 404.",
   request: { params: z.object({ job: JOB }) },
   responses: { 200: json(Doc, "The job"), 404: json(Err, "Never seen") },
 }), async (c) => {
@@ -618,11 +754,10 @@ reads(createRoute({
 // fixed error codes only. The cron writes the snapshot to status.json once per tick, so a request
 // never queries the database. A contract, documented in README.md ("GET /status"); packages/health
 // reads it.
-const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds, retention, store-check or copy" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, dispatch/{workflow}, capture, builds, unresolvable, retention, store-check or copy" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
@@ -644,6 +779,11 @@ const Status = z.object({
     blocked: z.number().openapi({ description: "packages whose latest gate decision does not propagate" }),
     blocked_by_rule: z.record(z.string(), z.number()).openapi({ description: "blocked packages by failing rule; one can fail several" }),
   })),
+  unresolvable: z.array(z.object({
+    bioc_version: z.string(), checked_at: TS,
+    by_origin: z.record(z.string(), z.number()).nullable()
+      .openapi({ description: "by who built it; an origin not listed has none. null: not known, the version has no external names to check against" }),
+  })).openapi({ description: "published packages whose hard dependencies cannot be resolved, per version r-universe builds; GET /api/v1/unresolvable/{bioc_version} names them" }),
   origin_bioconductor: z.array(z.object({
     bioc_version: z.string(), repo: z.string(), publications: z.number(),
   })).openapi({ description: "current publications copied from bioconductor.org (origin bioconductor), per version and repository; none listed is zero" }),
@@ -693,7 +833,7 @@ app.openapi(createRoute({
   return c.body(obj.body, 200, { "content-type": "application/json", "cache-control": "public, max-age=60" }) as never;
 });
 
-// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds, the retention reports and copy.
+// The Worker's handlers: the app serves fetch, and the cron drives refresh, poll, observe, capture, builds, the check of published dependencies, the retention reports and copy.
 export default Object.assign(app, {
   scheduled: (_e: ScheduledController, env: Env, ctx: ExecutionContext) => ctx.waitUntil(cron(env)),
 });

@@ -55,9 +55,9 @@ Each link below is the page's Markdown version; the HTML page is the same path w
 
 - [Unified search](https://seandavi.github.io/bioc-infrastructure/proposal-unified-search.llms.md): how to deliver the unified search funded by CZI EOSS cycle 6 on the new stack. It treats the data plane as a logical contract (open, versioned files about many entities, linked by stable identifiers) that serves search, analytics, integration and agents. It covers how site search is used today (from the edge logs), personas, focused search experiences, possible measures, design invariants with sources, extensibility (skills, agentic SOPs), sustainability limits (no hosted search cluster) and a proposed sequence.
 
-## Communications: drafts of posts for the Bioconductor blog
+## Communications: posts for the Bioconductor blog
 
-- [A new front door for bioconductor.org](https://seandavi.github.io/bioc-infrastructure/communications/2026-12-website-on-cloudflare.llms.md): draft blog post for a general audience, part 1 of a series: the move from AWS CloudFront and one web server to Cloudflare and R2 on 2026-09-28, with measured caching, response times, costs (about $2,000 a month to about $220) and traffic.
+- [A new front door for bioconductor.org](https://seandavi.github.io/bioc-infrastructure/communications/2026-12-website-on-cloudflare.llms.md): blog post for a general audience, published 2026-12-18 at https://blog.bioconductor.org/posts/2027-01-06-bioconductor-org-on-cloudflare/?utm_source=bioc-infrastructure&utm_medium=docs&utm_campaign=website-cloudflare, part 1 of a series: the move from AWS CloudFront and one web server to Cloudflare and R2 on 2026-09-28, with measured caching, response times, costs (about $2,000 a month to about $220) and traffic.
 
 ## Historical: the legacy estate and the transition
 

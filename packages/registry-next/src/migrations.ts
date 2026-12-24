@@ -603,6 +603,32 @@ create table retention_reports (
 create unique index retention_reports_open on retention_reports (kind) where finished_at is null;
 `,
   },
+  {
+    id: "0026_replan",
+    sql: `
+-- Set, to a new value each time, when what the gate goes by changed in the registry itself (planAgain(),
+-- store.ts, #230): the newest observation of the version's universe is then planned again. observe() ends by
+-- setting it back to null, if it is still the value it read before it planned.
+alter table bioc_versions add column replan uuid;
+`,
+  },
+  {
+    id: "0027_unresolvable",
+    sql: `
+-- When setKnownExternal() last replaced a version's external names; null until it next does.
+alter table bioc_versions add column names_at timestamptz;
+-- The current publications whose hard dependencies cannot be resolved (unresolvable.ts, #168), per version
+-- r-universe builds: [{package, version, origin, needs}], null when the version had no external names to check
+-- against. revision and names_at are what was checked, so that nothing is checked twice.
+create table unresolvable (
+  bioc_version text primary key references bioc_versions,
+  revision     bigint not null,
+  names_at     timestamptz,
+  packages     jsonb,
+  checked_at   timestamptz not null default now()
+);
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so

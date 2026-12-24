@@ -30,6 +30,7 @@ done
 case $cmd in
   copy) cat "$from" >> "$OUT/copy"; [[ -z $plain ]] || cat "$from" >> "$OUT/plain" ;;
   delete) cat "$from" >> "$OUT/delete" ;;
+  sync) echo "whole bucket" >> "$OUT/sync" ;;
   rcat) cat > /dev/null ;;
 esac
 STUB
@@ -89,5 +90,11 @@ expect "run after a failed one" delete old.txt tmp.txt
 run
 expect "steady state" copy
 expect "steady state" delete
+
+# 5. Without RSYNC_SRC there is nothing safe to do. The old CRAWL=1 mode ran
+#    `rclone sync` on the whole bucket, which deletes every key the docroot
+#    lacks, packages/stats/ and api/ among them (#146).
+if run RSYNC_SRC= CRAWL=1; then echo "FAIL no RSYNC_SRC must fail the run"; cat "$t/stdout"; exit 1; fi
+for which in sync copy delete; do expect "no RSYNC_SRC" "$which"; done
 
 echo "ok"

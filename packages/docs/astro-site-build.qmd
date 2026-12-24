@@ -248,8 +248,10 @@ Checked 2026-11-16 against build `6865ded4`:
   other prose page renders, with no ERB left unresolved.
 - **Files nanoc's `Rakefile` wrote:** the build emits them
   ([#446](https://github.com/Bioconductor/bioconductor.org/issues/446)), and the edge serves
-  `/config.yaml` and `/js/versions.js` from it. `/bioc-version` and `/bioc-devel-version` still
-  come from the mirror, because the edge doesn't look up extensionless paths in the build. The
+  `/config.yaml` and `/js/versions.js` from it. In production `/bioc-version` and
+  `/bioc-devel-version` still come from the mirror, because the edge doesn't look up
+  extensionless paths in the build. Dev has no mirror behind it and serves the build's
+  ([#198](https://github.com/seandavi/bioc-infrastructure/issues/198)). The
   `packages/release` and `packages/devel` aliases follow the served build's own copies of those
   two files (since [#208](https://github.com/seandavi/bioc-infrastructure/pull/208),
   2026-11-24); the other aliases, such as `checkResults/release`, come from the edge's symlink
