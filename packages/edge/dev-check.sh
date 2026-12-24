@@ -21,16 +21,17 @@ SETTLE=${SETTLE:-60}
 # Cloudflare Workers Builds posts one on each commit it deploys. The Worker itself names no
 # version in its responses, so this is the public sign that a deploy happened.
 check_run() {
-  gh api "repos/$REPO/commits/$1/check-runs?check_name=Workers%20Builds%3A%20bioc-site-dev" --jq \
+  timeout 30 gh api "repos/$REPO/commits/$1/check-runs?check_name=Workers%20Builds%3A%20bioc-site-dev" --jq \
     '[.check_runs[] | select(.app.slug == "cloudflare-workers-and-pages")][0] // empty | "\(.status) \(.conclusion)"'
 }
 
-# wait_deploy <sha>: 0 only when that commit's deploy succeeded.
+# wait_deploy <sha>: 0 when that commit's deploy succeeded, 1 when it failed or GitHub shows none
+# finished in time, 3 when GitHub's API could not be read, which says nothing about the deploy.
 wait_deploy() {
-  local sha=$1 run='' last='no check run from Workers Builds appeared' waited=0
+  local sha=$1 run='' last='' start=$SECONDS
   while :; do
     if ! run=$(check_run "$sha"); then
-      last='the last read of the check runs failed'
+      last=''
     else
       case $run in
         'completed success')
@@ -44,15 +45,19 @@ wait_deploy() {
         *) last='no check run from Workers Builds appeared' ;;
       esac
     fi
-    ((waited >= WAIT_MAX)) && break
+    ((SECONDS - start >= WAIT_MAX)) && break
     sleep "$WAIT_STEP"
-    waited=$((waited + WAIT_STEP))
   done
+  if [[ -z $last ]]; then
+    echo "::warning::could not tell whether bioc-site-dev was deployed from $sha: GitHub's check runs could not be read when the ${WAIT_MAX}s wait ended. Dev was not checked."
+    return 3
+  fi
   echo "::error::no finished deploy of bioc-site-dev from $sha after ${WAIT_MAX}s: $last. Dev was not checked: it may not serve this commit."
   return 1
 }
 
-# probe <path> [curl args] -> "status|content type|redirect target|bytes"
+# probe <path> [curl args] -> "status|content type|redirect target|bytes", and curl's exit code:
+# a transfer cut short prints a good line too.
 # --retry repeats timeouts and 5xx, not a 404, which dev caches for 10 minutes.
 probe() {
   curl -s -o /dev/null --max-time 60 --retry 2 --retry-delay 5 -A "$UA" "${@:2}" \
@@ -80,13 +85,17 @@ verdict() {
 }
 
 check_urls() {
-  local status want path range v n=0 failed=0
+  local status want path range line v n=0 failed=0
   while IFS=$'\t' read -r status want path || [[ -n $status ]]; do
     [[ -z $status || $status == \#* ]] && continue
     n=$((n + 1))
     range=()
     [[ $status == 206 ]] && range=(-r 0-99)
-    v=$(verdict "$status" "$want" "$(probe "$path" "${range[@]}")")
+    if line=$(probe "$path" "${range[@]}"); then
+      v=$(verdict "$status" "$want" "$line")
+    else
+      v="the transfer failed, curl exit $? ($line)"
+    fi
     if [[ $v == ok ]]; then echo "ok       $status $path"; else echo "WRONG    $path: $v"; failed=$((failed + 1)); fi
   done <"$URLS"
   echo "$n URLs on $DEV, $failed wrong"

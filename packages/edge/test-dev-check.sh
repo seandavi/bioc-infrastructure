@@ -14,7 +14,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
 # --- the deploy --------------------------------------------------------------
 # check_run answers the lines of $T/runs in turn, then repeats the last one.
-sleep() { :; }
+sleep() { SECONDS=$((SECONDS + $1)); }
 check_run() {
   local line; line=$(head -1 "$T/runs")
   [[ $(wc -l <"$T/runs") -gt 1 ]] && sed -i 1d "$T/runs"
@@ -29,7 +29,10 @@ check "deploy failed"          1 "ended as 'failure'" deploy "in_progress null" 
 check "deploy cancelled"       1 "ended as 'cancelled'" deploy "completed cancelled"
 check "never appears"          1 "no check run from Workers Builds appeared" deploy ""
 check "never finishes"         1 "still 'in_progress'" deploy "in_progress null"
-check "API unreadable"         1 "last read of the check runs failed" deploy error
+# Not being able to ask is not a broken deploy: its own exit code, which the workflow does not make red.
+check "API unreadable"         3 "::warning::could not tell" deploy error
+check "API lost while waiting" 3 "::warning::could not tell" deploy "in_progress null" error
+check "API back, no deploy"    1 "no check run from Workers Builds appeared" deploy error ""
 
 # --- the URLs ----------------------------------------------------------------
 check "type, charset ignored"  0 ok verdict 200 text/html "200|text/html; charset=utf-8||12"
@@ -44,8 +47,16 @@ check "range too long"         0 "9999 bytes" verdict 206 application/gzip "206|
 check "redirect"               0 ok verdict 301 /help/ "301||https://dev.example/help/|0"
 check "redirect elsewhere"     0 "redirects to" verdict 301 /help/ "301||https://other.example/help/|0"
 
-probe() { [[ $1 == /good || "$*" == "/part -r 0-99" ]] && echo "$([[ $1 == /part ]] && echo 206 || echo 200)|text/html||100" || echo "404|text/html||9"; }
+# A body cut short still has the right status and type; only curl's exit code tells.
 URLS=$T/urls
+printf '200\ttext/html\t/cut\n' >"$URLS"
+curl() { printf '200|text/html||1'; return "$curl_exit"; }
+curl_exit=18
+check "a cut transfer fails"   1 "curl exit 18" check_urls
+curl_exit=0
+check "a whole one does not"   0 "1 URLs on https://dev.example, 0 wrong" check_urls
+
+probe() { [[ $1 == /good || "$*" == "/part -r 0-99" ]] && echo "$([[ $1 == /part ]] && echo 206 || echo 200)|text/html||100" || echo "404|text/html||9"; }
 printf '# comment\n\n200\ttext/html\t/good\n206\ttext/html\t/part\n404\ttext/html\t/gone\n' >"$URLS"
 check "all right"              0 "3 URLs on https://dev.example, 0 wrong" check_urls
 printf '200\ttext/html\t/gone\n200\ttext/html\t/good\n' >"$URLS"

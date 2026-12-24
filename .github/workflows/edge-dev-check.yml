@@ -2,7 +2,9 @@
 # changes the Worker is deployed there by Cloudflare Workers Builds. This waits for that deploy, then
 # requests the URLs in packages/edge/dev-check-urls.tsv and installs a package with BiocManager.
 # Red in "deploy" means that commit's deploy failed or was not seen within 15 minutes, and dev was
-# not checked. Red in "check" means dev answered wrongly. Nothing here touches production.
+# not checked. Red in "check" means dev answered wrongly. If GitHub's API could not be read, the run
+# is green with a warning and "check" is skipped: nothing was verified, and nothing is known broken.
+# Nothing here touches production.
 name: edge / dev check
 on:
   push:
@@ -33,19 +35,29 @@ jobs:
     permissions:
       contents: read
       checks: read
+    outputs:
+      deployed: ${{ steps.wait.outputs.deployed }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Wait for this commit's deploy
+        id: wait
         env:
           GH_TOKEN: ${{ github.token }}
-        run: ./dev-check.sh deploy "$GITHUB_SHA"
+        run: |
+          rc=0
+          ./dev-check.sh deploy "$GITHUB_SHA" || rc=$?
+          case $rc in
+            0) echo "deployed=true" >>"$GITHUB_OUTPUT" ;;
+            3) echo "**Not verified:** GitHub's API could not be read, so whether \`$GITHUB_SHA\` was deployed is unknown. Dev was not checked. Run this workflow by hand to check what dev serves now." >>"$GITHUB_STEP_SUMMARY" ;;
+            *) exit "$rc" ;;
+          esac
 
   check:
     needs: deploy
-    # Skipped means there was no deploy to wait for (not a push). Failed means don't check.
-    if: ${{ !cancelled() && (needs.deploy.result == 'success' || needs.deploy.result == 'skipped') }}
+    # Skipped means there was no deploy to wait for (not a push). Otherwise only a deploy that was seen.
+    if: ${{ !cancelled() && (needs.deploy.outputs.deployed == 'true' || needs.deploy.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
