@@ -79,7 +79,8 @@ rollup_limits := "SET memory_limit = '32GB'; SET threads = 16; SET temp_director
 # sql/rollup_tier.sql, or from yesterday with --since-yesterday, which the daily run uses after
 # the re-seal) and keep the rest, in the stored tier's rule_version. --full rebuilds the tier
 # in the version rollup_rule_version names (day v1, the others v0): after a classifier version
-# bump or a fix. A v1 tier ends at the last UTC midnight, a v0 one now.
+# bump or a fix. A v1 tier ends at the last UTC midnight, a v0 one now. day --full stops before it
+# writes anything if no complete UTC day has a request: the empty tier would count as v0.
 # `day` also runs rollup-overall and rollup-clients.
 # Dashboard rollups (#10, #19): just rollup minute|hour|day [--full|--since-yesterday]
 rollup tier mode="":
@@ -93,7 +94,13 @@ rollup tier mode="":
         ti="NULL"; version="rollup_rule_version('minute')" ;;
       "hour --full" | "day --full")
         rows="FROM rollup_tier('{{tier}}', getvariable('t0'), getvariable('t1'), per_bucket := true)"
-        ti="NULL"; version="rollup_rule_version('{{tier}}')" ;;
+        ti="NULL"; version="rollup_rule_version('{{tier}}')"
+        # A full run has no ti; setting it is the last thing before the first file is written.
+        [ {{tier}} = hour ] || ti="CASE WHEN NOT EXISTS (FROM access WHERE production
+            AND access_in_days_(year, month, date, CAST(getvariable('t0') AS DATE),
+                                CAST(getvariable('t1') AS DATE) - 1))
+          THEN error('no requests in any complete UTC day from ' || getvariable('t0') || ' to '
+                     || getvariable('t1') || ': day tier not rebuilt') END" ;;
       "hour " | "day " | "hour --since-yesterday" | "day --since-yesterday")
         [ -f "$out.parquet" ] || { echo "no $out.parquet: run with --full first" >&2; exit 1; }
         rows="FROM rollup_merge('{{tier}}', '$out.parquet', getvariable('t0'), getvariable('ti'),

@@ -7,7 +7,7 @@
 -- agent. Addresses are the ones the v1 check looks up. The ranges go to ipref/, and are read from
 -- CHECK_IPREF, so that a test can run without them.
 .read sql/ipref.sql
-SET VARIABLE ipref_root = getenv('CHECK_IPREF');  -- CHECK_EMPTY=1: no requests at all
+SET VARIABLE ipref_root = getenv('CHECK_IPREF');  -- CHECK_EMPTY=1: no requests at all; today: only today's
 
 -- Ranges run to the next row's start, as ipref.py's do; NULL where nobody is known.
 COPY (
@@ -55,4 +55,5 @@ SELECT ts, CAST(ts AS DATE) AS date, year(ts) AS year, month(ts) AS month, 'clou
        c_ip, sha256(c_ip) AS client_id, cs_user_agent, cs_uri_stem, 'GET' AS cs_method,
        '200' AS sc_status, '1000' AS sc_bytes, NULL::VARCHAR AS cs_referer, 'HIT' AS x_edge_result_type,
        true AS production, CAST(cf_asn AS BIGINT) AS cf_asn, NULL::VARCHAR AS bot_category, 'US' AS cf_country
-FROM rows WHERE ts < now() AT TIME ZONE 'UTC' AND coalesce(getenv('CHECK_EMPTY'), '') = '';
+FROM rows WHERE ts < now() AT TIME ZONE 'UTC' AND CASE coalesce(getenv('CHECK_EMPTY'), '')
+    WHEN '' THEN true WHEN 'today' THEN ts >= CAST(now() AT TIME ZONE 'UTC' AS DATE) ELSE false END;

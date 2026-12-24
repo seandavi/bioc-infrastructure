@@ -47,6 +47,15 @@ just rollup day --since-yesterday
 is "no requests, no rows" "SELECT count(*) FROM (SELECT requests FROM read_parquet(['out/minute.parquet', 'out/hour.parquet',
    'out/day.parquet', 'out/window_clients.parquet']))" 0
 for tier in minute hour day; do is "an empty $tier.json is v0" "SELECT rule_version FROM 'out/$tier.json'" v0; done
+
+# No complete UTC day, so --full cannot start a v1 day tier: it says so and writes nothing.
+before=$(sha256sum out/*)
+for CHECK_EMPTY in 1 today; do
+  if CHECK_IPREF=ipref just rollup day --full 2> err; then fail "--full built a day tier without a complete day"; fi
+  grep -q 'no requests in any complete UTC day' err || fail "wrong error: $(cat err)"
+  [ "$before" = "$(sha256sum out/*)" ] || fail "a refused --full wrote a file"
+done
+echo "ok: --full without a complete UTC day is refused"
 unset CHECK_EMPTY
 just rollup hour --since-yesterday
 just rollup day --since-yesterday
