@@ -74,7 +74,8 @@ const base = import.meta.env.BASE_URL;
     if (q.value.trim() && !index.length) {
       count.textContent = "Loading the package list…";
       try { await load(); } catch {
-        count.textContent = "The package list could not be loaded. Type again to retry, or open a repository below.";
+        // The search may have been cleared while the list loaded.
+        if (q.value.trim()) count.textContent = "The package list could not be loaded. Type again to retry, or open a repository below.";
         return;
       }
     }
@@ -112,6 +113,8 @@ const base = import.meta.env.BASE_URL;
   .find label { display: block; font-weight: 600; margin-bottom: 6px; }
   .find input { width: 100%; padding: 10px 12px; border: 1px solid var(--muted); border-radius: 6px; font: inherit; font-size: 16px; background: var(--card); color: var(--fg); }
   .find p { margin: 6px 0; }
+  /* It repeats the search text, which may be one long word. */
+  #count { overflow-wrap: anywhere; }
   .small { font-size: 12.5px; }
   #results { list-style: none; margin: 0; padding: 0; }
   #results :global(a) { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--card); font-weight: 600; text-decoration: none; overflow-wrap: anywhere; }

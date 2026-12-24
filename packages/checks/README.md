@@ -37,13 +37,14 @@ fails the build, and the pages published before it stay up.
 | `src/data.ts` | build-time reads of `versions.json`, every `checks.json` and bioconductor.org's `PACKAGES` |
 | `src/pages/` | the pages above, `packages.json`, and a 404 |
 | `src/lib.test.ts` | `node:test` for `lib.ts` |
+| `src/index-page.test.ts` | `node:test` for the front page's search script, run against a stub of the page |
 | `publish.sh`, `check-base.sh` | build for `/checks/` and publish to a site bucket ([below](#publishing-to-the-site-bucket)) |
 
 ## Development
 
 ```bash
 npm ci
-npm test            # lib.ts, no network
+npm test            # lib.ts, the search script, publish.sh; no network
 npm run build       # fetches checks.json for release and devel: ~7,000 pages in ~10 s
 npx astro preview
 ```
