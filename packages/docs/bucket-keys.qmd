@@ -116,8 +116,13 @@ be renamed.
 The rules a reader may rely on:
 
 - A rewrite writes a repository's new pointers, then its index files, then deletes the pointers of
-  files it no longer serves. No pointer is deleted before the indexes that replace the ones naming
-  its file are written, even when a rewrite stops partway.
+  files it no longer serves. As long as a repository's rewrites do not overlap, no pointer is deleted
+  before the indexes that replace the ones naming its file are written, even when a rewrite stops
+  partway.
+- Nothing stops two rewrites of a repository from overlapping yet
+  ([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). One can then delete a pointer
+  that the other's indexes need, and `pending` can say 0. The next rewrite of the repository that
+  overlaps no other puts it back, budget permitting.
 - An index can name a file that has no pointer yet, or whose pointer still names the bytes it
   replaced: a rewrite changes at most a budget of pointers, and writes the index files even when that
   ran out. Later rewrites write the rest. This can happen to a new publication after the backfill
