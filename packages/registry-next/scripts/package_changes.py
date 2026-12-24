@@ -11,7 +11,6 @@ rather than shared, so neither package names the other's source; that copy goes 
 
     uv run scripts/package_changes.py                 # R2: needs R2_ACCOUNT_ID,
                                                       # R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
-    uv run scripts/package_changes.py --limit 500     # at most 500 snapshots per universe this run
     uv run scripts/package_changes.py --root DIR      # local tree laid out like the bucket
     uv run scripts/package_changes.py --selftest [DIR]   # leaves its small bucket in DIR (new or empty)
 
@@ -19,6 +18,10 @@ Incremental: each run reads the current file, takes the snapshots newer than the
 newest obs_ts it holds, and rewrites the file. Rerunning over the same snapshots adds
 nothing. The bucket starts from the current registry's file, copied in on 2026-11-26, so the
 first run catches up from there.
+
+A snapshot with no packages is r-universe's fault, not the removal of every package: it is left out, with a
+warning that names it, and the next snapshot is compared with the one before it. It gets no row, so while
+nothing newer has one, each run reads it, and warns, again.
 
 The file holds changes that the snapshots left in obs/ may no longer show, so a run that cannot read
 all of it fails and leaves it as it was. Only a --root without the file starts from the first snapshot;
@@ -29,8 +32,10 @@ resource of /data/datapackage.json (README, "Data catalog"), described from the 
 run that finds nothing new writes the same entry again, and one after a failed write puts it right.
 """
 import argparse
+import contextlib
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
@@ -96,7 +101,7 @@ DIFF = """
 CREATE OR REPLACE TEMP TABLE snaps AS
 SELECT strptime(regexp_extract(filename, '(\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z)-[0-9a-f]+\\.json(\\.gz)?$', 1),
                 '%Y-%m-%dT%H:%M:%S.%gZ')::TIMESTAMPTZ AS obs_ts,
-       json->>'Package' AS package, md5(json::VARCHAR) AS record_md5, json AS record
+       filename, json->>'Package' AS package, md5(json::VARCHAR) AS record_md5, json AS record
 FROM read_json_objects($files, format = 'array', filename = true);
 
 CREATE OR REPLACE TEMP TABLE seqs AS
@@ -140,7 +145,7 @@ def connect(root: str | None) -> tuple[duckdb.DuckDBPyConnection, str]:
     return db, "r2://bioc-registry"
 
 
-def run(root: str | None, limit: int | None) -> None:
+def run(root: str | None) -> None:
     db, base = connect(root)
     out = f"{base}/{OUT_KEY}"
     db.execute(SCHEMA)
@@ -161,13 +166,17 @@ def run(root: str | None, limit: int | None) -> None:
             f for (f,) in db.execute(f"SELECT file FROM glob('{base}/obs/{u}/dt=*/*.json*')").fetchall()
             if (m := TS.search(f)) and (last is None or m.group(1) > last)
         )
-        keys = keys[:limit]
         for i in range(0, len(keys), BATCH):
             batch = keys[i : i + BATCH]
             before = db.execute("SELECT count(*) FROM changes").fetchone()[0]
             params = {"files": batch, "u": u}
             for stmt in filter(str.strip, DIFF.split(";\n")):
                 db.execute(stmt, {k: v for k, v in params.items() if f"${k}" in stmt})
+            read = {TS.search(f).group(1) for (f,) in db.execute("SELECT DISTINCT filename FROM snaps").fetchall()}
+            for f in batch:
+                if TS.search(f).group(1) not in read:
+                    # A workflow command: GitHub shows it on the run's page.
+                    print(f"::warning title=Empty snapshot left out::{f} holds no packages", flush=True)
             n = db.execute("SELECT count(*) FROM changes").fetchone()[0] - before
             added += n
             print(f"{u} {TS.search(batch[0]).group(1)}: {len(batch)} snapshots, {n} rows", file=sys.stderr)
@@ -230,18 +239,25 @@ def selftest(root: Path) -> None:
     a2 = {"Package": "A", "Version": "1.0", "_jobs": [{"job": 2, "check": "OK"}]}  # a rerun
     b = {"Package": "B", "Version": "2.0"}
     c = {"Package": "C", "_type": "failure", "_failure": {"job": None}}  # never built
-    run(str(root), limit=None)  # an empty bucket: no file, so no entry
+    run(str(root))  # an empty bucket: no file, so no entry
     assert not out.exists() and not entry.exists()
     snap("2026-08-08T00:00:00.000Z", [a1, b], gz=False)
     snap("2026-08-08T00:15:00.000Z", [a1, b, c])  # one batch, both forms
+    run(str(root))  # two runs, so state has to carry across them
     snap("2026-08-09T00:00:00.000Z", [a2, c])  # B gone
-    run(str(root), limit=2)  # two runs, so state has to carry across them
-    run(str(root), limit=None)
+    run(str(root))
     before = described()
     entry.unlink()  # as before the first run that writes one, or after a run that died between the two
-    run(str(root), limit=None)  # nothing new: must add nothing, and still describe the file
+    run(str(root))  # nothing new: must add nothing, and still describe the file
     assert described() == before
-    snap("2026-08-10T00:00:00.000Z", [a2, b, c])  # B back
+    # Empty, and the newest: named, and nobody is removed.
+    empty = "2026-08-09T12:00:00.000Z"
+    snap(empty, [])
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        run(str(root))
+    assert said.getvalue().startswith("::warning ") and empty in said.getvalue(), said.getvalue()
+    assert described() == before
+    snap("2026-08-10T00:00:00.000Z", [a2, b, c])  # B back; the next run gets past the empty one
 
     # With that snapshot to add, a run that cannot read the whole file must fail and change nothing.
     def refused(error: type[BaseException], edit, as_root: str | None = str(root)) -> None:
@@ -250,7 +266,7 @@ def selftest(root: Path) -> None:
         db = mock.Mock(execute=lambda sql, *args: real.execute(edit(sql), *args))
         with mock.patch.dict(globals(), connect=lambda _: (db, str(root))):
             try:
-                run(as_root, limit=None)
+                run(as_root)
             except error:
                 pass
             else:
@@ -267,7 +283,7 @@ def selftest(root: Path) -> None:
     aside = out.rename(out.with_suffix(".aside"))
     refused(duckdb.IOException, lambda sql: sql, as_root=None)  # no file in the bucket
     aside.rename(out)
-    run(str(root), limit=None)
+    run(str(root))
     assert described()["hash"] != before["hash"]
 
     db = duckdb.connect()
@@ -293,10 +309,11 @@ def selftest(root: Path) -> None:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", help="local directory laid out like the bucket")
-    ap.add_argument("--limit", type=int, help="at most this many snapshots per universe")
     ap.add_argument("--selftest", nargs="?", const="", metavar="DIR", help="test on a small bucket, left in DIR if given")
     a = ap.parse_args()
     if a.selftest is None:
-        run(a.root, a.limit)
+        run(a.root)
     else:
-        selftest(Path(a.selftest or tempfile.mkdtemp()))
+        # The daily workflow runs this too: a warning about a made-up snapshot must not reach its page.
+        with contextlib.redirect_stdout(io.StringIO()):
+            selftest(Path(a.selftest or tempfile.mkdtemp()))
