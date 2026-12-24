@@ -17,15 +17,12 @@ also served as `BuildRecordV2` in the registry's
 [OpenAPI document](https://registry.bioconductor.org/openapi.json). A change to it changes this page
 in the same pull request.
 
-::: {.callout-important}
-## What is marked † starts with the next deploy of registry-next
+::: {.callout-note}
+## What is marked † began on 2026-12-24
 
-As of 2026-12-23 the registry at registry.bioconductor.org runs a version from before
-[#392](https://github.com/seandavi/bioc-infrastructure/pull/392). It stores the whole record, the fields marked †
-included, but does not file a build under a Bioconductor version, makes no row for a job, and takes no
-logs or check output. Which jobs publishing needs, it still reads from the names of the record's own jobs
-([#427](https://github.com/seandavi/bioc-infrastructure/pull/427) changes that). It runs the newer version
-once its answers about a build have `outputs_missing`. Nothing else on this page waits for that deploy.
+That day's deploy brought [#392](https://github.com/seandavi/bioc-infrastructure/pull/392) and
+[#427](https://github.com/seandavi/bioc-infrastructure/pull/427) to registry.bioconductor.org. The records of
+builds pushed before it are stored whole, but those builds have no job rows, logs or check output.
 :::
 
 ## Where it comes from {#artifact}
@@ -185,7 +182,7 @@ order and with what follows when one fails.
 | `universe` | that version's own r-universe |
 | `builder.run_attempt` | 1 |
 | `inherited` | false in the tarball, every job and every binary |
-| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and for `macos-release-arm64` when `<r>` is `release`. † The Bioconductor version decides `<r>`, never the record: `release` when the version is on the R line of the current release, as every second devel version is, else `devel`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) |
+| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and for `macos-release-arm64` when `<r>` is `release`. † The Bioconductor version decides `<r>`, never the record: `release` when the version is on the R line of the version that `bioc-release` builds, as every second devel version is, else `devel`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) |
 
 A field that is left out fails its rule: it is never taken for a "no".
 
