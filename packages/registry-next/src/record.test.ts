@@ -34,6 +34,21 @@ test("RecordV2: an ok record names its tarball; a failed one may name nothing", 
   assert.equal(RecordV2.safeParse(record({ schema_version: "1" })).success, false);
 });
 
+// What the docs site's build-record page says is accepted on arrival, though a builder writes less and publishing
+// needs more. Change the page with this.
+test("RecordV2 takes any branch, config and image, and jobs of any shape; not a negative size or a missing git_url", () => {
+  const file = { sha256: "c".repeat(64), size_bytes: 0 };
+  const binary = { ...file, file: "x", artifact: "x", config: "no such job", os: "", distro: null, arch: "sparc", r_version: "?", check: "?" };
+  const source = { git_url: "not a URL", commit: null };
+  const ok = (over: object) => RecordV2.safeParse(record({ status: "?", source, tarball: null, binaries: [binary], jobs: [{}], ...over })).success;
+  assert.equal(ok({}), true);
+  assert.equal(ok({ source: { ...source, branch: "any" }, binaries: [{ ...binary, image: "a tag", source_sha256: null }] }), true);
+  assert.equal(ok({ source: { commit: null } }), false);
+  assert.equal(ok({ binaries: [{ ...binary, size_bytes: -1 }] }), false);
+  assert.equal(ok({ binaries: [{ ...binary, source_sha256: "?" }] }), false);
+  assert.equal(ok({ binaries: [{ ...binary, config: undefined }] }), false);
+});
+
 // The docs site's build-record page includes these two files, and says this of them.
 test("the build-record page's examples are records v2: one that failed, one that passed", () => {
   const example = (name: string) => {
