@@ -86,7 +86,7 @@ bytes. A reader can serve a repository's files with no index to parse and no dat
 |---|---|---|
 | `pkg/{bioc_version}/{repo}/{path}` | registry-next, when it rewrites the repository (`materialize`) | The pointer of the file served at `/packages/{bioc_version}/{repo}/{path}`. An empty object; its custom metadata says which bytes to serve and how (below). |
 | `cas/{sha256}` | registry-next, when an artifact enters the store, or an archived release's `VIEWS` file is imported | The bytes. Never changes once written; `etag` is its md5. |
-| `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the new pointers and before stale ones are deleted | Served as stored. Rewritten in place, so never immutable. |
+| `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the new pointers; the rules below say when stale ones are deleted | Served as stored. Rewritten in place, so never immutable. |
 | `packages/versions.json` | registry-next, when `config.yaml` changes | `{release, devel, versions}`: which numbered version `release` and `devel` stand for. |
 
 `{bioc_version}` is always a number (`3.24`); `release` and `devel` are resolved through
@@ -115,10 +115,16 @@ be renamed.
 
 The rules a reader may rely on:
 
-- A rewrite writes a repository's new pointers, then its index files, then deletes the pointers of
-  files it no longer serves. As long as a repository's rewrites do not overlap, no pointer is deleted
-  before the indexes that replace the ones naming its file are written, even when a rewrite stops
-  partway.
+- A rewrite writes a repository's new pointers before its index files. When it deletes the pointers
+  of files it no longer serves depends on the registry-next that is deployed:
+  - **Until the registry-next deploy that contains both
+    [#368](https://github.com/seandavi/bioc-infrastructure/issues/368) and
+    [#369](https://github.com/seandavi/bioc-infrastructure/issues/369)**, it deletes them before it
+    writes the index files. The old index files can name a file whose pointer is gone until the
+    rewrite replaces them or, if it stops partway, until a later rewrite does.
+  - **From that deploy on**, it deletes them last, after the index files. As long as a repository's
+    rewrites do not overlap, no pointer is deleted before the indexes that replace the ones naming
+    its file are written, even when a rewrite stops partway.
 - Nothing stops two rewrites of a repository from overlapping yet
   ([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). One can then delete a pointer
   that the other's indexes need, and `pending` can say 0. The next rewrite of the repository that
