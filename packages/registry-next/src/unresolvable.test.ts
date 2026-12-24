@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import app from "./index.ts";
 import type { Origin } from "./gate.ts";
-import { publish, putCasObject, putPackageVersion, setBiocVersions, setKnownExternal, statusSnapshot } from "./store.ts";
+import { changedSince, publish, putCasObject, putPackageVersion, setBiocVersions, setKnownExternal, statusSnapshot } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { checkUnresolvable } from "./unresolvable.ts";
 
@@ -25,6 +25,7 @@ const get = async (v: string) => {
 };
 const listed = async (v: string) => (await get(v)).body.packages?.map((p: any) => `${p.package} ${p.origin}`) ?? null;
 const counts = async () => Object.fromEntries((await statusSnapshot(db.sql)).unresolvable.map((u) => [u.bioc_version, u.by_origin]));
+const changes = () => changedSince(db.sql, "3.24", 0);
 const NEEDS = (dep: string) => `${dep}, which is not in this repository, CRAN or Bioconductor's data repositories`;
 
 test("published packages whose hard dependencies cannot be resolved, by version and origin; null without external names", async () => {
@@ -67,20 +68,54 @@ test("a version is checked again when its names are read again or something was 
   assert.deepEqual(await checkUnresolvable(db.sql), []);
 });
 
-test("a change during a check is seen by the next one", async () => {
-  // After the check has read what is due, before it reads the names.
+// The client, but `change` is made right after the first statement that has `text` in it, in a transaction or not.
+function changing(text: string, change: () => Promise<unknown>) {
   let changed = false;
-  const racing = new Proxy(db.sql, { apply(sql, self, args) {
-    const query = Reflect.apply(sql, self, args) as any;
-    if (changed || !args[0].raw?.join("").includes("known_external_deps")) return query;
-    changed = true;
-    return query.then(async (rows: unknown) => { await setKnownExternal(db.sql, "3.24", ["cranPkg"]); return rows; });
-  } });
+  const wrap = (client: any): any => new Proxy(client, {
+    apply(fn, self, args) {
+      const query = Reflect.apply(fn as any, self, args) as any;
+      if (changed || !args[0].raw?.join("").includes(text)) return query;
+      changed = true;
+      return query.then(async (rows: unknown) => { await change(); return rows; });
+    },
+    get: (c, key) => key === "begin" ? (mode: string, run: (tx: any) => unknown) => c.begin(mode, (tx: any) => run(wrap(tx))) : c[key],
+  });
+  return wrap(db.sql) as typeof db.sql;
+}
+
+test("a change during a check is seen by the next one", async () => {
   await add("3.24", "another", "1.0.0");
+  // After the check has read the names.
+  const racing = changing("known_external_deps", () => setKnownExternal(db.sql, "3.24", ["cranPkg"]));
   assert.deepEqual(await checkUnresolvable(racing), ["3.24"]);
   assert.deepEqual(await listed("3.24"), [], "of the names of before");
   assert.deepEqual(await checkUnresolvable(db.sql), ["3.24"]);
   assert.deepEqual(await listed("3.24"), ["ENmix r-universe"]);
+});
+
+test("a report lists what was published at its revision, whenever a publication is committed during the check", async () => {
+  // After the query for what is due, the one for the revision, and the one for the names.
+  for (const [i, [text, seen]] of ([["left join unresolvable", true], ["as names_at", false], ["known_external_deps", false]] as const).entries()) {
+    await add("3.24", `due${i}`, "1.0.0");
+    const before = (await changes()).revision, late = `late${i}`;
+    assert.deepEqual(await checkUnresolvable(changing(text, () => add("3.24", late, "1.0.0", { Imports: "nowhere" }))), ["3.24"]);
+    const { body } = await get("3.24");
+    assert.deepEqual([body.revision, body.packages.some((p: any) => p.package === late)], [before + (seen ? 1 : 0), seen], text);
+    assert.deepEqual(await checkUnresolvable(db.sql), seen ? [] : ["3.24"]);
+    assert.ok((await listed("3.24")).includes(`${late} r-universe`));
+  }
+});
+
+test("a delayed check does not replace the report of a newer one", async () => {
+  await add("3.24", "due", "1.0.0");
+  const delayed = changing("known_external_deps", async () => {
+    await add("3.24", "newer", "1.0.0", { Imports: "nowhere" });
+    assert.deepEqual(await checkUnresolvable(db.sql), ["3.24"]);
+  });
+  assert.deepEqual(await checkUnresolvable(delayed), []);
+  assert.equal((await get("3.24")).body.revision, (await changes()).revision);
+  assert.ok((await listed("3.24")).includes("newer r-universe"));
+  assert.deepEqual(await checkUnresolvable(db.sql), []);
 });
 
 test("a release roll: a version r-universe no longer builds is not reported, one with nothing published yet is", async () => {
