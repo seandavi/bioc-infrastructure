@@ -4,12 +4,13 @@ Read-only, and only the registry's documented public routes (its /openapi.json).
 """
 
 import argparse
+import http.client
 import json
 import os
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
@@ -28,21 +29,33 @@ class RegistryError(Exception):
     pass
 
 
-def fetch(base: str, path: str) -> bytes:
+def chunks(base: str, path: str) -> Iterator[bytes]:
     url = base.rstrip("/") + path
     try:
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(request, timeout=60) as response:
-            return response.read()
+            while chunk := response.read(1 << 16):
+                yield chunk
+            # read(n), unlike read(), does not raise when the connection closes early.
+            if response.length:
+                raise RegistryError(f"{url}: the connection closed with {response.length} bytes still to come")
     except urllib.error.HTTPError as e:
-        body = e.read().decode(errors="replace")
+        try:
+            body = e.read().decode(errors="replace")
+        except (OSError, http.client.HTTPException) as unread:
+            body = str(unread)
         try:
             detail = json.loads(body)["error"]
         except (ValueError, KeyError, TypeError):
             detail = body.strip()[:200]
         raise RegistryError(f"{url}: HTTP {e.code}: {detail}") from e
-    except (OSError, ValueError) as e:  # no connection, a timeout, or not a URL
+    # No connection, a timeout, a broken response, or not a URL.
+    except (OSError, http.client.HTTPException, ValueError) as e:
         raise RegistryError(f"{url}: {e}") from e
+
+
+def fetch(base: str, path: str) -> bytes:
+    return b"".join(chunks(base, path))
 
 
 def get(base: str, path: str) -> Doc:
@@ -196,9 +209,12 @@ def job(args: argparse.Namespace) -> tuple[Doc, list[str]]:
         "every config of this version",
         *table((s["job"], s["config"], s["check"], s["r"]) for s in j["siblings"]),
     ]
-    if args.log:
+    if args.log and args.json:
         j["log"] = fetch(args.url, f"/logs/{args.id}").decode(errors="replace")
-        out = [j["log"]]
+    elif args.log:  # written as it arrives: a log can be larger than memory
+        for chunk in chunks(args.url, f"/logs/{args.id}"):
+            sys.stdout.buffer.write(chunk)
+        out = []
     if args.check:
         j["check_output"] = get(args.url, f"/checks/{args.id}")
         out = [line for name, text in j["check_output"].items() for line in (f"==> {name} <==", text)]
@@ -212,8 +228,9 @@ def changes(args: argparse.Namespace) -> tuple[Doc, list[str]]:
 
 
 def natural(text: str) -> int:
-    if not (text.isascii() and text.isdigit()):
-        raise argparse.ArgumentTypeError(f"not a non-negative whole number: {text}")
+    # The registry's routes take at most 15 digits.
+    if not (text.isascii() and text.isdigit()) or int(text) >= 10**15:
+        raise argparse.ArgumentTypeError(f"not a whole number of at most 15 digits: {text}")
     return int(text)
 
 
@@ -259,7 +276,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         doc, lines = args.run(args)
-        print(json.dumps(doc, indent=2, ensure_ascii=False) if args.json else "\n".join(lines))
+        for line in [json.dumps(doc, indent=2, ensure_ascii=False)] if args.json else lines:
+            print(line)
         sys.stdout.flush()
     except RegistryError as e:
         print(f"bioc-registry: {e}", file=sys.stderr)

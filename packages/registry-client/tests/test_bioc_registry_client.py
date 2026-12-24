@@ -1,10 +1,17 @@
-"""Canned responses, trimmed from the live registry's. No test touches the network."""
+"""Canned responses, trimmed from the live registry's. No test leaves this machine."""
 
 import io
 import json
+import subprocess
+import sys
+import threading
+import tracemalloc
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -108,21 +115,25 @@ ROUTES: dict[str, Any] = {
     "/api/v1/packages/devel/adSplit": BLOCKED,
     "/api/v1/packages/devel/adductomicsR": NEVER_BUILT,
     "/api/v1/jobs/2": JOB,
-    "/logs/2": "a log\n",
+    "/logs/2": b"a log\n",
     "/checks/2": {"00check.log": "* checking"},
     "/api/v1/changes/devel?since=1564": CHANGES,
 }
 
 
+class Response(io.BytesIO):
+    length = 0  # of an HTTPResponse: the bytes still to come
+
+
 @pytest.fixture(autouse=True)
 def registry(monkeypatch: pytest.MonkeyPatch) -> None:
-    def urlopen(request: urllib.request.Request, timeout: float) -> io.BytesIO:
+    def urlopen(request: urllib.request.Request, timeout: float) -> Response:
         assert request.get_header("User-agent") == client.USER_AGENT
         path = request.full_url.removeprefix("https://registry.test")
         if path not in ROUTES:
             raise urllib.error.HTTPError(path, 404, "", Message(), io.BytesIO(b'{"error":"not found"}'))
         body = ROUTES[path]
-        return io.BytesIO((body if isinstance(body, str) else json.dumps(body)).encode())
+        return Response(body if isinstance(body, bytes) else json.dumps(body).encode())
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     monkeypatch.setenv("BIOC_REGISTRY_URL", "https://registry.test/")
@@ -198,3 +209,78 @@ def test_an_error_is_one_line_on_stderr_and_exit_1(capsys: pytest.CaptureFixture
     out, err = capsys.readouterr()
     assert out == ""
     assert err == "bioc-registry: https://registry.test/api/v1/packages/3.25/a%2Fb: HTTP 404: not found\n"
+
+
+@pytest.mark.parametrize("command", ["job 1000000000000000", "changes -v devel --since 1000000000000000"])
+def test_a_number_the_routes_do_not_take_is_a_bad_command_line(command: str) -> None:
+    with pytest.raises(SystemExit) as e:
+        client.main(command.split())
+    assert e.value.code == 2
+
+
+def test_a_log_is_not_held_in_memory(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    log = b"0123456789abcde\n" * (1 << 20)  # 16 MiB
+    monkeypatch.setitem(ROUTES, "/logs/2", log)
+    with (tmp_path / "log").open("w") as stdout:
+        monkeypatch.setattr("sys.stdout", stdout)
+        tracemalloc.start()
+        try:
+            assert client.main(["job", "2", "--log"]) == 0
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert (tmp_path / "log").read_bytes() == log
+    assert peak < 1 << 20
+
+
+class Truncating(BaseHTTPRequestHandler):
+    """Declares 100 bytes more than it sends, then closes the connection."""
+
+    def do_GET(self) -> None:
+        body = {"/api/v1/jobs/2": json.dumps(JOB).encode(), "/logs/2": b"a log\n" * 100_000}.get(self.path, b"{")
+        self.send_response(500 if "packages" in self.path else 200)
+        self.send_header("Content-Length", str(len(body) + (0 if "jobs" in self.path else 100)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def truncating() -> Iterator[str]:
+    with ThreadingHTTPServer(("127.0.0.1", 0), Truncating) as server:
+        threading.Thread(target=server.serve_forever).start()
+        yield f"http://127.0.0.1:{server.server_port}"
+        server.shutdown()
+
+
+def start(command: str, url: str) -> subprocess.Popen[bytes]:
+    argv = [sys.executable, client.__file__, *command.split(), "--url", url]
+    return subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+@pytest.mark.parametrize(
+    ("command", "out", "expected"),
+    [
+        ("status", b"", b"/status: the connection closed with 100 bytes still to come"),
+        ("pkg adSplit -v devel", b"", b"/adSplit: HTTP 500: IncompleteRead"),
+        ("job 2 --log", b"a log\n" * 100_000, b"/logs/2: the connection closed with 100 bytes"),
+        ("job 2 --log --json", b"", b"/logs/2: the connection closed with 100 bytes"),
+    ],
+)
+def test_a_response_cut_short_is_an_error(command: str, out: bytes, expected: bytes, truncating: str) -> None:
+    process = start(command, truncating)
+    stdout, stderr = process.communicate(timeout=30)
+    assert (process.returncode, stdout) == (1, out)
+    assert stderr.startswith(b"bioc-registry: ") and stderr.count(b"\n") == 1
+    assert expected in stderr
+
+
+def test_a_reader_that_stops_early_is_not_an_error(truncating: str) -> None:
+    process = start("job 2 --log", truncating)
+    assert process.stdout and process.stderr
+    assert process.stdout.readline() == b"a log\n"
+    process.stdout.close()
+    assert (process.wait(timeout=30), process.stderr.read()) == (0, b"")
+    process.stderr.close()
