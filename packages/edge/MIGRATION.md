@@ -495,6 +495,14 @@ Weekly is the intent. It is the expensive full comparison — just not the hourl
 
 ### The first load is not a delta
 
+**Finished, and not to be repeated.** The bucket now holds the site builds (`site/`, `preview/`),
+`_routes.json`, `packages/stats/`, `api/` and the archive, none of which are in the mirror. A
+bucket-wide `rclone sync` would delete whichever of them it was not told to spare, so the script
+that ran it, `finish-load.sh`, was removed
+([#412](https://github.com/seandavi/bioc-infrastructure/issues/412)). To put back objects the bucket
+is missing, `RECONCILE=1 ./sync.sh` lists them and prints an `rclone copy` command, which never
+deletes. The rest of this section is the reasoning at the time.
+
 The delta path computes what changed *since the last pull*. On an empty or stale bucket
 there is no such baseline, and — more importantly — it can only ever add and update. It
 learns about deletions from rsync's `*deleting` lines, which describe changes to the
@@ -521,18 +529,12 @@ That is the same failure MIRRORS.md warns operators about, written into our own 
 `sync` is delete-by-default, and a prefix absent from the source is not "nothing to do",
 it is "delete everything on the other side".
 
-So the initial load is `finish-load.sh`, which encodes the guards rather than trusting
-anyone to remember them: it refuses while rsync is still running, refuses if the mirror is
-below 95% of the file count the dry run predicted, excludes everything R2 owns from the
-delete scope, dry-runs first and aborts if the deletion count exceeds what the phase-1
-crawl's orphans can explain, types extensionless keys before the sync, and publishes the
-symlink map last.
-
-```sh
-./finish-load.sh                            # dry run, changes nothing
-APPLY=1 ./finish-load.sh                    # once, after the first pull
-RSYNC_SRC=$RSYNC_SRC ./sync.sh   # every run after that
-```
+So the initial load was a script, which encoded the guards rather than trusting
+anyone to remember them: it refused while rsync was still running, refused if the mirror was
+below 95% of the file count the dry run predicted, excluded everything R2 owned from the
+delete scope, dry-ran first and aborted if the deletion count exceeded what the phase-1
+crawl's orphans could explain, typed extensionless keys before the sync, and published the
+symlink map last. Every run after it is `RSYNC_SRC=... ./sync.sh`.
 
 **Not yet settled:** whether the hourly pull should walk the whole docroot at all. rsync
 still stats 3.7M local files per run to build the delta, which is cheap per file but not
@@ -579,7 +581,7 @@ a replacement for any part of it.** Findings from reading the upstream repo, 202
   those failures and logs them rather than failing the build, so a degraded run emits a
   smaller, quietly incomplete site. Publishing that overwrites good content with bad.
   Any CI push needs a byte/file-count floor before it is allowed to touch the bucket —
-  the same gate `finish-load.sh` applies to the initial load.
+  as the first load had.
 - **Never `rclone sync` from a CI runner at the bucket root.** The runner's `output/` is a
   strict subset of the bucket *by construction, on every run* — it has no local
   counterpart for `packages/`, `checkResults/`, or `archive.bioconductor.org/`. That is
