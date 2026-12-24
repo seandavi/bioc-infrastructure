@@ -8,6 +8,8 @@ import {
 } from "./dcf.ts";
 import { publishChanged, unpublishStale } from "./filestore.ts";
 import type { PackageFile } from "./filestore.ts";
+import { alone, settled } from "./lease.ts";
+import type { Hold } from "./lease.ts";
 import { packagesRds } from "./rds.ts";
 import { gateFamily } from "./gate.ts";
 import { archivedSources, biocVersion, biocVersions, branchOf, checkRows, repoRows, setPointersPending } from "./store.ts";
@@ -85,9 +87,15 @@ export function packageFiles(
 export const POINTERS_PER_CALL = 1000;
 
 // Returns the keys of the index files it wrote; pointer changes are counted in pointer_sync.
-// `budget` may be shared by several calls, each taking what it uses.
-export async function materialize(
+// `budget` may be shared by several calls, each taking what it uses. One rewrite of a repository at a
+// time (lease.ts): while another call has it, this writes nothing and leaves the rewrite to that call or
+// the cron. rewritesDue() has the repository until it is done.
+export const materialize = (
   bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string, budget = { pointers: POINTERS_PER_CALL },
+): Promise<string[]> => alone(sql, bioc_version, repo, true, (hold) => rewrite(bucket, sql, bioc_version, repo, budget, hold));
+
+async function rewrite(
+  bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string, budget: { pointers: number }, hold: Hold,
 ): Promise<string[]> {
   const rows = await repoRows(sql, bioc_version, repo);
   const base = `packages/${bioc_version}/${repo}/`;
@@ -97,7 +105,8 @@ export async function materialize(
   // Stale ones last, once no index names their files. Until then they count as pending, so a
   // rewrite that stops in between leaves that said.
   const files = packageFiles(bioc_version, repo, rows, await archivedSources(sql, bioc_version, repo));
-  const { left, stale } = await publishChanged(bucket, `${bioc_version}/${repo}/`, files, budget);
+  const { left, stale } = await publishChanged(bucket, `${bioc_version}/${repo}/`, files, budget, hold);
+  await hold();
   await setPointersPending(sql, bioc_version, repo, left + stale.length);
 
   // index.json before PACKAGES and VIEWS: serving falls back to it for a file the budget left
@@ -114,27 +123,36 @@ export async function materialize(
   }
   // ponytail: one list() page (1000 keys) is plenty for the three index files of a few dozen directories.
 
-  await Promise.all([...dirs].map(async (dir) => {
+  await hold();
+  await settled([...dirs].map(async (dir) => {
     // Not a directory the Worker serves (written by hand, or by an older layout): left alone.
     const sel = parseRepoDir(dir.split("/"));
     if (!sel) return;
-    const text = packagesDcf(rows, sel);
-    await Promise.all([
+    // All three made before the first is written, so that no write is under way that settled() does not know of.
+    const text = packagesDcf(rows, sel), gz = await gzip(enc.encode(text));
+    const rds = await packagesRds(packagesRecords(rows, sel), packagesFields);
+    await settled([
       put(bucket, `${base}${dir}/PACKAGES`, text, TEXT, written),
-      put(bucket, `${base}${dir}/PACKAGES.gz`, await gzip(enc.encode(text)), "application/gzip", written),
-      put(bucket, `${base}${dir}/PACKAGES.rds`, await packagesRds(packagesRecords(rows, sel), packagesFields),
-        "application/octet-stream", written),
+      put(bucket, `${base}${dir}/PACKAGES.gz`, gz, "application/gzip", written),
+      put(bucket, `${base}${dir}/PACKAGES.rds`, rds, "application/octet-stream", written),
     ]);
   }));
+  await hold();
   await put(bucket, `${base}VIEWS`, viewsDcf(rows, (await biocVersion(sql, bioc_version))?.r_minor ?? null), TEXT, written);
-  written.push(...await materializeChecks(bucket, sql, bioc_version, repo));
-  if (stale.length) await setPointersPending(sql, bioc_version, repo, left + await unpublishStale(bucket, stale, budget));
-  return written.sort();
+  written.push(...await writeChecks(bucket, sql, bioc_version, repo));
+  if (stale.length) {
+    await hold();
+    await setPointersPending(sql, bioc_version, repo, left + await unpublishStale(bucket, stale, budget));
+  }
+  return written;
 }
 
 // A repository's checks.json alone, for what changes only it: a failed build given its version
-// by capture.ts. Returns the key when written.
-export async function materializeChecks(bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string): Promise<string[]> {
+// by capture.ts. Returns the key when written. Under the same lease, and left to its holder in the same way.
+export const materializeChecks = (bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string): Promise<string[]> =>
+  alone(sql, bioc_version, repo, false, () => writeChecks(bucket, sql, bioc_version, repo));
+
+async function writeChecks(bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string): Promise<string[]> {
   const written: string[] = [];
   await put(bucket, `packages/${bioc_version}/${repo}/checks.json`,
     JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);

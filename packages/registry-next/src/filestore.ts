@@ -5,6 +5,7 @@
 // only code here that writes or reads pkg/.
 //
 // A `path` is the public path below /packages/: "3.24/bioc/src/contrib/limma_3.61.0.tar.gz".
+import { settled } from "./lease.ts";
 
 export type PackageFile = {
   sha256: string;
@@ -43,15 +44,16 @@ export async function resolveFile(bucket: R2Bucket, path: string): Promise<Packa
 // Making the pointers under `prefix` ("3.24/bioc/") exactly `files` takes two calls, with the index
 // files written between them: publishChanged() before, for what the new indexes name, and
 // unpublishStale() after, for what the old ones did. So an index never names a file already gone,
-// wherever a rewrite stops (#368), unless another rewrite of the repository overlaps it (#369).
+// wherever a rewrite stops (#368). Both are only for the holder of the repository's lease (lease.ts, #369).
 // Together they make at most `budget.pointers` changes (each may be one R2 call, and a Worker
 // invocation has a subrequest limit); the budget is decremented by what was done, so callers can
 // share one.
 
 // Publishes the pointers that are missing or differ. Returns how many the budget left undone, and
-// the paths with a pointer that are no longer in `files`.
+// the paths with a pointer that are no longer in `files`. `hold` renews the lease, or throws when it is lost.
 export async function publishChanged(
   bucket: R2Bucket, prefix: string, files: Map<string, PackageFile>, budget: { pointers: number },
+  hold: () => Promise<unknown> = async () => {},
 ): Promise<{ left: number; stale: string[] }> {
   const have = new Map<string, Record<string, string> | undefined>();
   let cursor: string | undefined;
@@ -68,8 +70,10 @@ export async function publishChanged(
   budget.pointers -= now.length;
   // ponytail: one put per pointer, four in flight (the database's idle sockets share the
   // request's six connections, db.ts); R2 has no batch put.
-  for (let i = 0; i < now.length; i += 4)
-    await Promise.all(now.slice(i, i + 4).map(([p, f]) => publishFile(bucket, p, f)));
+  for (let i = 0; i < now.length; i += 4) {
+    if (i % 400 === 0) await hold(); // thousands of them can take minutes
+    await settled(now.slice(i, i + 4).map(([p, f]) => publishFile(bucket, p, f)));
+  }
   return { left: publish.length - now.length, stale: [...have.keys()].filter((p) => !files.has(p)) };
 }
 

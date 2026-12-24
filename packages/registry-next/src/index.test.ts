@@ -638,7 +638,12 @@ test("GET /api/v1/binary-checks/pending, then POST /admin/binary-checks lists wh
   assert.equal(unknown.status, 400);
   assert.match((await body(unknown)).error, /not a published Linux binary: 0{64}/);
 
-  assert.deepEqual(await body(await post(ok)), { recorded: 2, materialized: ["3.25/bioc"] });
+  // While another call is rewriting the repository, it is recorded, and left to that one.
+  await db.sql`insert into repo_writes (bioc_version, repo, wanted, lease, leased_until)
+    values ('3.25', 'bioc', 1, gen_random_uuid(), now() + interval '1 minute')`;
+  assert.deepEqual(await body(await post(ok)), { recorded: 2, materialized: [], due: ["3.25/bioc"] });
+  await db.sql`update repo_writes set leased_until = now()`;
+  assert.deepEqual(await body(await post(ok)), { recorded: 2, materialized: ["3.25/bioc"], due: [] });
   const [row] = await db.sql`select arch, detail from binary_checks where sha256 = ${aa}`;
   assert.equal(row.arch, "arm64", "stored in CRAN's spelling");
   assert.equal(row.detail.length, 2000);

@@ -98,7 +98,8 @@ def main():
             failed += 1
             print(f"::error::batch {i // BATCH + 1} not confirmed: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
             continue
-        print(f"recorded {reply.get('recorded')}; materialized {', '.join(reply.get('materialized', []))}", flush=True)
+        due = f"; left to another call's rewrite: {', '.join(reply['due'])}" if reply.get("due") else ""
+        print(f"recorded {reply.get('recorded')}; materialized {', '.join(reply.get('materialized', []))}{due}", flush=True)
     if failed:
         sys.exit(f"{failed} batches not confirmed. What was not recorded is still pending. If a batch was recorded and "
                  f"the files were not rewritten, POST /admin/materialize does that, as does the repository's next change.")

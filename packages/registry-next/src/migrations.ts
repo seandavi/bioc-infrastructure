@@ -629,6 +629,23 @@ create table unresolvable (
 );
 `,
   },
+  {
+    id: "0028_repo_writes",
+    sql: `
+-- Who is rewriting a repository's files, and whether they are due another rewrite (lease.ts, #369). wanted counts
+-- the rewrites asked for; written is what it was when the last whole one began, so one is due while wanted is
+-- higher. lease is the holder's own token, and anybody may take it once leased_until has passed.
+create table repo_writes (
+  bioc_version text not null,
+  repo         text not null,
+  wanted       integer not null default 0,
+  written      integer not null default 0,
+  lease        uuid,
+  leased_until timestamptz,
+  primary key (bioc_version, repo)
+);
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so

@@ -14,6 +14,7 @@ import type { Env } from "./db.ts";
 import { PAGES_PER_TICK, checkStore, reportDue } from "./cleanup.ts";
 import { COPY_UNTIL_MS, FILES_PER_TICK, FILE_SUBREQUESTS, copyWaiting } from "./waiting.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
+import { rewritesDue } from "./lease.ts";
 import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
@@ -36,6 +37,20 @@ async function write(env: Env, sql: Sql, touched: [string, string][] = [], budge
   const written: string[] = [];
   for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo, budget));
   return written;
+}
+
+// The rewrites that were asked for and are not done, of repositories nobody is rewriting now: left by a call
+// that found another at it, or by one that failed or died. One that fails holds up no other.
+async function writeDue(env: Env, sql: Sql) {
+  const due = (await rewritesDue(sql)).filter((r) => !r.held), budget = { pointers: POINTERS_PER_CALL };
+  const failed: { repo: string; error: string }[] = [];
+  for (const { bioc_version, repo } of due)
+    try {
+      await materialize(env.BUCKET, sql, bioc_version, repo, budget);
+    } catch (e) {
+      failed.push({ repo: `${bioc_version}/${repo}`, error: e instanceof Error ? e.message : String(e) });
+    }
+  return { due: due.map((r) => `${r.bioc_version}/${r.repo}`), failed };
 }
 
 // A drain followed by the checks.json of each repository whose failed builds it gave a version:
@@ -203,7 +218,8 @@ admin.post("/import-archive", async (c) => {
 
 // Rewrite one repository's files from the database, e.g. after a change to how they are rendered,
 // making at most `pointers` pointer changes: the pointer backfill calls this until
-// pointers_pending is 0 (README).
+// pointers_pending is 0 (README). It is null, with a 202, while a rewrite is due that this call did not do:
+// another call has the repository, whose count in pointer_sync says nothing of what this one asked for.
 admin.post("/materialize", async (c) => {
   const sql = c.get("sql");
   const v = await biocVersion(sql, c.req.query("bioc_version") ?? "");
@@ -213,6 +229,8 @@ admin.post("/materialize", async (c) => {
   const pointers = count(c.req.query("pointers"), POINTERS_PER_CALL);
   if (pointers > 5000) return c.json({ error: "pointers must be 0..5000" }, 400);
   const written = await materialize(c.env.BUCKET, sql, v.bioc_version, repo, { pointers });
+  if ((await rewritesDue(sql)).some((r) => r.bioc_version === v.bioc_version && r.repo === repo))
+    return c.json({ written, pointers_pending: null }, 202);
   const [s] = await sql`select pending from pointer_sync where bioc_version = ${v.bioc_version} and repo = ${repo}`;
   return c.json({ written, pointers_pending: s.pending as number });
 });
@@ -242,7 +260,8 @@ admin.post("/binary-checks", async (c) => {
     throw e;
   }
   await write(c.env, sql, touched);
-  return c.json({ recorded: results.length, materialized: touched.map(([v, repo]) => `${v}/${repo}`) });
+  const due = new Set((await rewritesDue(sql)).map((r) => `${r.bioc_version}/${r.repo}`)), repos = touched.map((t) => t.join("/"));
+  return c.json({ recorded: results.length, materialized: repos.filter((r) => !due.has(r)), due: repos.filter((r) => due.has(r)) });
 });
 
 // What the cron would decide about pushed builds were their packages assigned to their builder, and
@@ -329,6 +348,12 @@ export async function cron(base: Env, limit = 25): Promise<void> {
         return r.failed?.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
       });
     }
+    // After observe, which may have done them, and before the drain, whose budget is what is left. What a later
+    // step leaves is for the next tick.
+    await step(sql, "rewrites", () => writeDue(env, sql), (r) => {
+      const counts = { due: r.due.length, failed: r.failed.length };
+      return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+    });
     // After observe, so a revision it moved is seen this tick. Skipped (no token) is not ok.
     const dispatched = (r: DispatchResult): Outcome =>
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);

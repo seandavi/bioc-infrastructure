@@ -214,7 +214,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
     ["assignments", "builds", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
-      "poll/bioc-release", "refresh", "retention", "store-check", "unresolvable", "versions"]);
+      "poll/bioc-release", "refresh", "retention", "rewrites", "store-check", "unresolvable", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
   assert.deepEqual([by["poll/bioc-release"].ok, by["poll/bioc-release"].code, by["poll/bioc-release"].counts], [true, null, { archived: 1 }]);
@@ -234,6 +234,31 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.ok(s.generated_at);
   assert.deepEqual(s.cron.map((c: any) => Object.keys(c)), steps.map(() => ["step", "at", "ok", "code", "counts"]));
   assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), steps.map((c) => [c.step, c.ok, c.code, c.counts]));
+});
+
+test("a repository that another call is rewriting: POST /admin/materialize says it is not done, and the cron does what is left", async () => {
+  const index = "packages/3.24/bioc/index.json", materialize = () => call("/admin/materialize?bioc_version=3.24&repo=bioc");
+  const rewrites = async () => (await db.sql`select ok, counts from cron_state where step = 'rewrites'`)[0];
+  await db.sql`update repo_writes set lease = gen_random_uuid(), leased_until = now() + interval '1 minute'`;
+  store.objects.delete(index);
+  const res = await materialize();
+  // Not the 0 that pointer_sync has from before: the backfill's loop would end on it.
+  assert.deepEqual([res.status, await body(res)], [202, { written: [], pointers_pending: null }]);
+  await quietCron();
+  assert.deepEqual([(await rewrites()).counts, store.objects.has(index)], [{ due: 0, failed: 0 }, false], "held: not the cron's yet");
+  // The holder died.
+  await db.sql`update repo_writes set leased_until = now()`;
+  await quietCron();
+  assert.deepEqual([(await rewrites()).counts, store.objects.has(index)], [{ due: 1, failed: 0 }, true]);
+  assert.deepEqual([(await materialize()).status, (await db.sql`select 1 from repo_writes where wanted > written or lease is not null`).length], [200, 0]);
+  // One that fails stays due, and says so.
+  await db.sql`update repo_writes set wanted = wanted + 1`;
+  store.objects.delete(index);
+  const put = async (k: string, ...a: unknown[]) => { if (k === index) throw new Error("HTTP 500"); return (store.bucket.put as Function)(k, ...a); };
+  await quietCron(undefined, undefined, { ...env, BUCKET: { ...store.bucket, put } as unknown as R2Bucket });
+  assert.deepEqual([(await rewrites()).ok, (await rewrites()).counts], [false, { due: 1, failed: 1 }]);
+  await quietCron();
+  assert.deepEqual([(await rewrites()).ok, (await rewrites()).counts, store.objects.has(index)], [true, { due: 1, failed: 0 }, true]);
 });
 
 // Runs the cron with console output silenced; with `fail`, any URL it matches throws `err`.

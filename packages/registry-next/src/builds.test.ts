@@ -164,7 +164,7 @@ async function published(pkg: string, version: string, o: { bioc_version?: strin
 
 beforeEach(async () => {
   store = testBucket();
-  await sql`truncate cas_objects, build_runs, gate_decisions, observations, jobs, job_runs, known_external_deps, assignments, pointer_sync cascade`;
+  await sql`truncate cas_objects, build_runs, gate_decisions, observations, jobs, job_runs, known_external_deps, assignments, pointer_sync, repo_writes cascade`;
   BUILDERS[0] = { ...toy, trust: "publish" };
   ASSIGNMENTS.length = 0;
   heads = { "gesel/devel": HEAD, "gesel/RELEASE_3_24": "b".repeat(40) };
@@ -633,7 +633,13 @@ test("files that a rewrite left for the next one are not written yet", async () 
   };
   await step({ write: pending(3) });
   assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]]);
-  await step({ write: pending(0) });
+  // Left to another call that is rewriting the repository, whose count of 0 is not about this build.
+  await sql`insert into repo_writes (bioc_version, repo, lease, leased_until) values ('3.25', 'bioc', gen_random_uuid(), now() + interval '1 minute')`;
+  await pending(0)();
+  await step({ write: files });
+  assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]]);
+  await sql`update repo_writes set leased_until = now()`;
+  await step({ write: files });
   assert.deepEqual(await fate(1), ["published", LINUX]);
 });
 

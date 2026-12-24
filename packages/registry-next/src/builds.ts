@@ -473,7 +473,8 @@ export async function publishBuilds(
   }
 
   // The files of what was published now, or by a call that stopped before this, on no build's budget.
-  // Written means every one of them: a rewrite can leave package files for the next (pointer_sync).
+  // Written means every one of them: a rewrite can leave package files for the next (pointer_sync), or be
+  // left to another call that has the repository (repo_writes).
   const unwritten = await sql`select p.bioc_version, p.repo, jsonb_agg(p.id) as ids from publications p
     join build_runs b on p.build_id = ${BUILD_ID(sql)} where b.outcome is distinct from 'published' group by 1, 2`;
   for (const u of unwritten) {
@@ -481,7 +482,8 @@ export async function publishBuilds(
       out.written.push(...await (opts.write ?? (async () => []))([[u.bioc_version, u.repo]]));
       await sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
         where p.build_id = ${BUILD_ID(sql)} and p.id in (select jsonb_array_elements(${sql.json(u.ids)})::bigint)
-          and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)`;
+          and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)
+          and not exists (select 1 from repo_writes w where (w.bioc_version, w.repo) = (${u.bioc_version}, ${u.repo}) and w.wanted > w.written)`;
     } catch (e) {
       fail(`${u.bioc_version}/${u.repo}`, e);
     }
