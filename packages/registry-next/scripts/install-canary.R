@@ -117,8 +117,8 @@ db <- db[!paste(db[, "Package"], db[, "Version"], sep = "_") %in% known, , drop 
 
 lacks <- unmet(intersect(names(listed), rownames(db)), db, needs)
 eligible <- names(lacks)[lengths(lacks) == 0]
-say(length(listed), " packages listed, ", length(eligible), " with every dependency available. ",
-    length(index) - length(listed) - length(absent), " more did not pass the gate for this platform.")
+say(length(listed), " packages listed, ", length(eligible), " with every dependency available.",
+    if (type == "binary") paste0(" ", length(index) - length(listed) - length(absent), " more did not pass the gate for this platform."))
 blocking <- sort(table(unlist(lacks)), decreasing = TRUE)
 ours <- blocking[names(blocking) %in% names(index)]
 if (length(ours)) {
