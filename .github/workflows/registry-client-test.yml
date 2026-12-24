@@ -1,0 +1,24 @@
+name: registry-client / test
+# The registry's command-line client: tests with canned responses, lint and types.
+
+on:
+  pull_request:
+    paths: ['packages/registry-client/**', '.github/workflows/registry-client-*.yml']
+  push:
+    paths: ['packages/registry-client/**', '.github/workflows/registry-client-*.yml']
+    branches: [main]
+
+defaults:
+  run:
+    working-directory: packages/registry-client
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      # 3.11 is the oldest Python the package allows.
+      - run: uv run --locked --python 3.11 pytest -q
+      - run: uv run --locked --python 3.11 ruff check
+      - run: uv run --locked --python 3.11 pyright
