@@ -155,11 +155,14 @@ export function acceptsGzip(header: string | null | undefined): boolean {
 }
 
 // A stored capture as a response: a gzipped one sent as gzip to a client that takes it, and
-// decompressed here for one that does not, so a plain curl still gets text.
+// decompressed here for one that does not, so a plain curl still gets text. R2's ETag names the
+// stored bytes, and a strong one may not be shared between codings (RFC 9110, 8.8.3), so the
+// decompressed text has it as a weak one.
 export function captureResponse(obj: R2ObjectBody, acceptEncoding: string | null | undefined, headers: Record<string, string>): Response {
-  if (!isGzip(obj)) return new Response(obj.body, { headers });
-  const h = { ...headers, vary: "accept-encoding" };
-  if (!acceptsGzip(acceptEncoding)) return new Response(gunzip(obj.body), { headers: h });
+  const h = { ...headers, etag: obj.httpEtag };
+  if (!isGzip(obj)) return new Response(obj.body, { headers: h });
+  const vary = "accept-encoding";
+  if (!acceptsGzip(acceptEncoding)) return new Response(gunzip(obj.body), { headers: { ...h, vary, etag: `W/${obj.httpEtag}` } });
   // encodeBody "manual": the bytes are already gzip, so the runtime must send them as they are.
-  return new Response(obj.body, { headers: { ...h, "content-encoding": "gzip" }, encodeBody: "manual" } as ResponseInit);
+  return new Response(obj.body, { headers: { ...h, vary, "content-encoding": "gzip" }, encodeBody: "manual" } as ResponseInit);
 }

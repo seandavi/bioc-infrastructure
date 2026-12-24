@@ -270,6 +270,16 @@ test("GET /logs and /checks: a capture stored gzipped is sent as gzip when accep
   const text = await get("/logs/125");
   assert.equal(text.headers.get("content-encoding"), null);
   assert.equal(await text.text(), "a gzipped log");
+  // A strong ETag may not be shared between content codings: the text's is weak.
+  for (const [path, key] of [["/logs/125", "logs/bioc/125.txt"], ["/checks/125", "checks/bioc/125.json"]]) {
+    const { httpEtag } = (await bucket.head(key))!;
+    assert.equal((await get(path, { "accept-encoding": "gzip" })).headers.get("etag"), httpEtag);
+    assert.equal((await get(path)).headers.get("etag"), `W/${httpEtag}`);
+  }
+  // One stored uncompressed has one form, and keeps its own.
+  await bucket.put("logs/bioc/126.txt", "a plain log");
+  for (const accept of ["gzip", "identity"])
+    assert.equal((await get("/logs/126", { "accept-encoding": accept })).headers.get("etag"), (await bucket.head("logs/bioc/126.txt"))!.httpEtag);
   assert.deepEqual(await (await get("/checks/125")).json(), { "00check.log": "Status: OK" });
 });
 
