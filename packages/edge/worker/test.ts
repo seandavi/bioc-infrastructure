@@ -1,6 +1,7 @@
 // node --test worker/test.ts
 import test from "node:test";
 import { execFileSync } from "node:child_process";
+import { registerHooks } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   candidates,
   cacheControl,
+  cacheUrl,
   contentType,
   decodePath,
   notModified,
@@ -36,6 +38,8 @@ import {
   notFoundCacheKey,
   stagingPath,
   renderIndex,
+  servedType,
+  withServedType,
   accessRecord,
   withLiveVersions,
   linuxBinaryPath,
@@ -166,6 +170,29 @@ test("content type falls back rather than serving none", () => {
   assert.match(contentType("site/abc/BiocInstaller.dcf"), /^text\/plain/);
   assert.match(contentType("books/OSCA"), /^text\/html/); // extensionless
   assert.match(contentType("packages/3.24/bioc"), /^text\/html/); // dot is a dir
+});
+
+test("a known text extension beats a stored octet-stream; nothing else does (issue #142)", () => {
+  const raw = "application/octet-stream";
+  const dir = "checkResults/3.22/bioc-LATEST/limma/raw-results";
+  assert.equal(servedType(`${dir}/info.dcf`, raw), "text/plain; charset=utf-8");
+  assert.equal(servedType(`${dir}/nebbiolo2/checksrc-out.txt`, "text/plain"), "text/plain");
+  // Packages, and names whose type is only contentType()'s HTML guess, stay as stored.
+  for (const k of ["a_1.0.tar.gz", "a_1.0.tgz", "a_1.0.zip", "PACKAGES", "PACKAGES.rds", "x.bam"]) assert.equal(servedType(k, raw), raw, k);
+  // Stored without a type: contentType(), as before.
+  assert.equal(servedType("BiocInstaller.dcf", null), "text/plain; charset=utf-8");
+  assert.equal(servedType("books/OSCA", null), "text/html; charset=utf-8");
+});
+
+test("a copy cached with the old type is corrected on a hit (issue #142)", async () => {
+  const cached = (type: string) => new Response("body", { headers: { "content-type": type, etag: '"x"' } });
+  const out = withServedType("checkResults/3.22/bioc-LATEST/limma/raw-results/info.dcf", cached("application/octet-stream"));
+  assert.equal(out.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(out.headers.get("etag"), '"x"');
+  assert.equal(await out.text(), "body");
+  // Nothing to correct: the cached response itself.
+  const pkg = cached("application/octet-stream");
+  assert.equal(withServedType("packages/3.22/bioc/src/contrib/a_1.0.tar.gz", pkg), pkg);
 });
 
 test("the live build's release/devel override the mirror's package aliases only", () => {
@@ -308,6 +335,105 @@ test("listablePrefix matches only the directories the origin autoindexes", () =>
     listablePrefix("packages/3.23/bioc/src/contrib/Archive/DelayedArray/DelayedArray_0.38.0.tar.gz"),
     null,
   );
+});
+
+test("raw-results/ and its builder directories list, in production and dev (issue #138)", () => {
+  const links = { ...LINKS, "checkResults/release": "3.23" };
+  const listed = (path: string, cfg = siteConfig()) => {
+    const { keys, lookup } = requestKeys(path, links, PROD_ROUTES, "abc123", cfg);
+    const key = keys.find((k) => listablePrefix(k));
+    // A listing outside the edge-cache lookup would cost an R2 LIST per request.
+    if (key) assert.ok(lookup.includes(key), key);
+    return key ? { prefix: listablePrefix(key), slash: needsSlash(path, key) } : null;
+  };
+  const dir = "checkResults/3.23/bioc-LATEST/limma/raw-results/";
+  assert.deepEqual(listed(`/${dir}`), { prefix: dir, slash: false });
+  assert.deepEqual(listed(`/${dir}nebbiolo1/`), { prefix: `${dir}nebbiolo1/`, slash: false });
+  assert.deepEqual(listed(`/${dir.slice(0, -1)}`), { prefix: dir, slash: true });
+  assert.deepEqual(listed("/checkResults/release/bioc-LATEST/limma/raw-results"), { prefix: dir, slash: true });
+  for (const p of ["/checkResults/", "/checkResults/3.23/", "/checkResults/3.23/bioc-LATEST/", "/checkResults/3.23/bioc-LATEST/limma/",
+    `/${dir}nebbiolo1/deeper/`, `/${dir}info.dcf`, "/checkResults/nope/bioc-LATEST/limma/raw-results/"]) assert.equal(listed(p), null, p);
+  // Dev has the archived releases' reports only.
+  const old = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
+  assert.deepEqual(listed(`/${old}`, siteConfig("dev")), { prefix: old, slash: false });
+  assert.equal(listed(`/${dir}`, siteConfig("dev")), null);
+  // The other listings stay out of it with "/" routed: a cached one could shadow a build's page.
+  for (const p of ["/rss/", "/packages/3.24/bioc/src/contrib/Archive/"]) {
+    const { keys, lookup } = requestKeys(p, links, PROD_ROUTES, "abc123", siteConfig());
+    const key = keys.find((k) => listablePrefix(k));
+    assert.ok(key && !lookup.includes(key), p);
+  }
+});
+
+/** The Worker itself, over a fake R2 bucket and edge cache. Node lacks `cloudflare:workers` and wants an attribute on JSON imports. */
+async function workerOver(objects: Record<string, string>) {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export class WorkflowEntrypoint {}", shortCircuit: true };
+      const found = next(specifier, context);
+      return specifier.endsWith(".json") ? { ...found, importAttributes: { type: "json" } } : found;
+    },
+  });
+  const { default: worker } = await import("./src/index.ts");
+  hooks.deregister();
+
+  const lists: string[] = [];
+  const BUCKET = {
+    get: async (key: string) => (key in objects ? { text: async () => objects[key], json: async () => JSON.parse(objects[key]) } : null),
+    head: async () => null,
+    list: async ({ prefix }: { prefix: string }) => {
+      lists.push(prefix);
+      const under = Object.keys(objects).filter((k) => k.startsWith(prefix));
+      return { delimitedPrefixes: [], objects: under.map((key) => ({ key, size: objects[key].length })), truncated: false };
+    },
+  };
+  const entries = new Map<string, Response>();
+  const cache = {
+    match: async (url: string) => entries.get(url)?.clone(),
+    put: async (url: string, res: Response) => void entries.set(url, res),
+  };
+  Object.assign(globalThis, { caches: { default: cache } });
+  const send = async (path: string, init?: RequestInit) => {
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) } as unknown as ExecutionContext;
+    const res = await worker.fetch(new Request(`https://bioconductor.org${path}`, init), { BUCKET } as never, ctx);
+    await Promise.all(pending);
+    return res;
+  };
+  return { send, cache, lists };
+}
+
+test("the Worker corrects a cached .dcf's type, and a slashless listing fills the cache (issues #138, #142)", async (t) => {
+  t.mock.method(console, "log", () => {}); // the access log
+  const dir = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
+  const { send, cache, lists } = await workerOver({
+    "_routes.json": JSON.stringify(PROD_ROUTES),
+    "site/latest": "abc123",
+    [`${dir}nebbiolo2/checksrc-out.txt`]: "log",
+  });
+
+  // Only in the cache, so anything but a hit is a 404.
+  await cache.put(cacheUrl("https://bioconductor.org", `${dir}info.dcf`),
+    new Response("Package: limma", { headers: { "content-type": "application/octet-stream", etag: '"x"' } }));
+  for (const [init, status, body] of [
+    [{}, 200, "Package: limma"],
+    [{ method: "HEAD" }, 200, ""],
+    [{ headers: { "if-none-match": '"x"' } }, 304, ""],
+  ] as const) {
+    const res = await send(`/${dir}info.dcf`, init);
+    assert.equal(res.status, status);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", JSON.stringify(init));
+    assert.equal(await res.text(), body);
+  }
+
+  const builder = `/${dir}nebbiolo2`;
+  const redirect = await send(builder);
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get("location"), `${builder}/`);
+  const page = await send(`${builder}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /checksrc-out\.txt/);
+  assert.deepEqual(lists, [`${dir}nebbiolo2/`], "one LIST, for the first request");
 });
 
 test("renderIndex links absolutely and sorts", () => {

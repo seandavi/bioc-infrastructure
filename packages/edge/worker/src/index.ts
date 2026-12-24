@@ -2,7 +2,8 @@ import {
   candidates,
   cacheControl,
   cacheUrl,
-  contentType,
+  servedType,
+  withServedType,
   previewElsewhere,
   decodePath,
   notModified,
@@ -396,8 +397,9 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // build lacks still skips the edge cache; package files don't (#35).
   if (!ranged) {
     for (const key of lookup) {
-      const hit = await cache.match(cacheUrl(url.origin, key));
-      if (hit) {
+      const cached = await cache.match(cacheUrl(url.origin, key));
+      if (cached) {
+        const hit = withServedType(key, cached);
         if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
         if (notModified(req, hit)) {
           log(env, ctx, req, 304, "HIT", null, t0);
@@ -434,12 +436,14 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     }
   }
 
-  if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
-
-  // Only write what a later lookup can read.
+  // Only write what a later lookup can read. Before the slash redirect, so
+  // repeating a slashless directory URL doesn't pay for its listing each time
+  // (where the lookup has the page's key: see listing()).
+  const slash = needsSlash(path, key);
   if (key && lookup.includes(key) && res.status === 200 && req.method === "GET" && !ranged) {
-    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), res.clone()));
+    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), slash ? res : res.clone()));
   }
+  if (slash) return slashRedirect(env, ctx, req, url, t0);
   // A final 404: nothing matched, no listing, no package redirect.
   if (!key && res.status === 404 && req.method === "GET" && !ranged) {
     res = new Response(res.body, res);
@@ -587,7 +591,7 @@ async function fromR2(
     obj.writeHttpMetadata(headers);
     // R2 returns no Content-Type at all when the object was stored without
     // one, so derive it rather than letting the browser sniff.
-    if (!headers.get("content-type")) headers.set("content-type", contentType(key));
+    headers.set("content-type", servedType(key, headers.get("content-type")));
     headers.set("etag", obj.httpEtag);
     // Same value under a non-standard name. If this survives on text/html
     // while `etag` does not, the header is being removed downstream rather
@@ -638,8 +642,10 @@ async function fromR2(
  * Runs only after every candidate key has missed, so the R2 LIST it costs
  * falls on requests that were going to 404 anyway -- and only on the few
  * prefixes `listablePrefix()` recognises. Returned under the `index.html`
- * candidate key, which is the key the cache lookup above already checks, so a
- * PoP that has served this page once does not list again until it expires.
+ * candidate key. Under checkResults/ the cache lookup above checks that key, so
+ * a location with a fresh copy does not list again. On a routed path the rss/
+ * and Archive/ pages are not cached and list every time: their keys are HTML
+ * a build could own (mirrorOnly), so a cached listing could shadow its page.
  */
 async function listing(env: Env, keys: string[]): Promise<{ res: Response; key: string } | null> {
   for (const key of keys) {
