@@ -106,11 +106,13 @@ def status(args: argparse.Namespace) -> tuple[Doc, list[str]]:
         (o["universe"], when(o["obs_ts"]), f"processed {when(o['processed_at'])}") for o in d["observations"]
     )
     pending = {q["kind"]: q["count"] for q in d["capture"]["queue"] if q["status"] == "pending"}
+    unmeasured = sum(p["pending"] is None for p in d["pointers"])  # not rewritten since pointers existed
     undecided = sum(b["count"] for b in d["pushed_builds"]["builds"] if b["outcome"] is None)
     out += [
         "queues",
         f"  captures pending: {counts(pending)}; lost in the last 7 days: {d['capture']['gone_last_7d']}",
-        f"  package-file pointers pending: {sum(p['pending'] or 0 for p in d['pointers'])}",
+        f"  package-file pointers pending: {sum(p['pending'] or 0 for p in d['pointers'])}"
+        + (f"; repositories not yet measured: {unmeasured}" if unmeasured else ""),
         f"  failed builds with no known Bioconductor version: {sum(u['count'] for u in d['unresolved_failures'])}",
         f"  pushed builds not decided: {undecided}",
         *(

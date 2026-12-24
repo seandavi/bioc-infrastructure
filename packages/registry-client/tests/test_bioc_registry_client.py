@@ -146,7 +146,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> None:
         (
             "status",
             [
-                "pointers pending: 4",
+                "pointers pending: 4; repositories not yet measured: 1",
                 "not decided: 84",
                 "114 (80 copied)",
                 "data/annotation  917",
