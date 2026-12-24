@@ -116,8 +116,13 @@ be renamed.
 The rules a reader may rely on:
 
 - A rewrite writes a repository's new pointers, then its index files, then deletes the pointers of
-  files it no longer serves, so an index never names a file without a pointer, even when a rewrite
-  stops partway.
+  files it no longer serves. No pointer is deleted before the indexes that replace the ones naming
+  its file are written, even when a rewrite stops partway.
+- An index can name a file that has no pointer yet, or whose pointer still names the bytes it
+  replaced: a rewrite changes at most a budget of pointers, and writes the index files even when that
+  ran out. Later rewrites write the rest. This can happen to a new publication after the backfill
+  too; [#330](https://github.com/seandavi/bioc-infrastructure/issues/330) decides whether the indexes
+  should wait.
 - A pointer changes only when its file does (a new build, or a seed replaced); the bytes it names
   never do.
 - **Until the backfill is done**, a file can still lack a pointer: registry-next writes at most a

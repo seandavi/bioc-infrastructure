@@ -235,9 +235,10 @@ listing rule allows ([Linux binaries](#linux-binaries)).
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
 md5 differs from the stored etag, so unchanged files keep their etag. The repository's
 new [pointers](#package-file-pointers) are written first, then `index.json`, then the other files, and
-the pointers of files no longer served are deleted last, so `PACKAGES` and `VIEWS` never name a
-file the Worker cannot resolve, even when a rewrite stops partway. The files are never edited by
-hand and never read back to decide anything.
+the pointers of files no longer served are deleted last, so a rewrite that stops partway has not
+deleted a pointer that `PACKAGES` or `VIEWS` still needs. They can name a file the budget left without
+a pointer, which the Worker resolves through `index.json`. The files are never edited by hand and
+never read back to decide anything.
 
 `index.json` is an object keyed by package name; each value is the package's current `RepoRow`
 (`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
