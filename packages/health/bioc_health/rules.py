@@ -349,17 +349,23 @@ def stats_upload_status(
     return (Status.INFO if missing or stale else Status.OK), reason
 
 
-def stats_rollup_status(published: int, before: int, through: int, behind: bool, th: dict) -> tuple[Status, str]:
+def stats_rollup_status(
+    published: int, days: int, before: int, through: int, behind: bool, th: dict
+) -> tuple[Status, str]:
     """This month's downloads in the stats against the traffic rollups' count of the same
     requests, so a changed definition shows. The stats end partway through their last day and
     the rollup later, so the total belongs between the rollup's sum `before` that day and
-    `through` it. `behind`: the rollup was written before the stats, so it can end earlier."""
+    `through` it. `days`: the month's days before that one that the rollup has any traffic for,
+    so it should have their downloads too, whatever its file's age. `behind`: the rollup was
+    written before the stats, so it can end earlier."""
     if not published:  # their last day is the last one with a download, so there is at least one
         return Status.FAIL, "no downloads this month"
+    if days and not before:
+        return Status.FAIL, f"{published:,} downloads this month, but none in the rollup's {days} complete days"
+    if not through:  # as on the 1st, before that day's rollup
+        return Status.INFO, "the rollup has no complete day of this month; not compared"
     if behind:  # a rollup that stays behind is access_logs' finding
         return Status.INFO, "the rollup is older than this tree; not compared"
-    if not through:
-        return Status.FAIL, f"{published:,} downloads this month, but none in the rollup"
     drift = max(before - published, published - through, 0) / through
     reason = f"{published:,} downloads this month, {before:,} to {through:,} in the rollup ({drift:.1%} outside)"
     if _ge(drift, th["stats_rollup_drift_fail"]):

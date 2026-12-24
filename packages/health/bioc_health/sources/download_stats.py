@@ -21,9 +21,11 @@ from .endpoints import _probe
 NAME = "download_stats"
 UPLOADED_SUFFIXES = {".tab", ".html", ".js"}  # stats-upload's include list; DATA_AS_OF stays local
 ROLLUP_SQL = """
-SELECT coalesce(sum(requests) FILTER (t < $as_of), 0), coalesce(sum(requests), 0)
-FROM read_parquet($path)
-WHERE dimension = 'package' AND client_class IS NULL AND t BETWEEN date_trunc('month', $as_of) AND $as_of
+SELECT count(DISTINCT t) FILTER (t < $as_of),
+       coalesce(sum(downloads) FILTER (t < $as_of), 0), coalesce(sum(downloads), 0)
+FROM (SELECT t, CASE WHEN dimension = 'package' AND client_class IS NULL THEN requests END AS downloads
+      FROM read_parquet($path)
+      WHERE t BETWEEN date_trunc('month', $as_of) AND $as_of)
 """
 
 
@@ -106,17 +108,18 @@ def _rollup(tree: Path, path: str, as_of: date, generated_at: float, th: dict) -
                     for p in tree.glob(f"*/*_{as_of.year}_stats.tab"))
     try:
         behind = Path(path).stat().st_mtime < generated_at
-        before, through = _rollup_sums(path, as_of)
+        days, before, through = _rollup_sums(path, as_of)
     except Exception as exc:  # duckdb has its own error classes; the other checks still count
         return Finding(fid, NAME, Status.ERROR, f"cannot read the rollup: {exc}")
-    st, reason = rules.stats_rollup_status(published, before, through, behind, th)
+    st, reason = rules.stats_rollup_status(published, days, before, through, behind, th)
     return Finding(fid, NAME, st, f"generated stats: {reason}",
-                   evidence={"published": published, "rollup_before": before, "rollup_through": through})
+                   evidence={"published": published, "rollup_days": days, "rollup_before": before, "rollup_through": through})
 
 
-def _rollup_sums(path: str, as_of: date) -> tuple[int, int]:
-    """The rollup's downloads in `as_of`'s month before that day, and through it."""
+def _rollup_sums(path: str, as_of: date) -> tuple[int, int, int]:
+    """In `as_of`'s month: the days before that one with any traffic in the rollup, then the
+    rollup's downloads before that day, and through it."""
     import duckdb  # here, so the tests do not need it
 
-    before, through = duckdb.connect().execute(ROLLUP_SQL, {"path": path, "as_of": as_of}).fetchone()
-    return int(before), int(through)
+    days, before, through = duckdb.connect().execute(ROLLUP_SQL, {"path": path, "as_of": as_of}).fetchone()
+    return days, int(before), int(through)

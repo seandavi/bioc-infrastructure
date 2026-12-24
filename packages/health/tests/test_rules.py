@@ -246,17 +246,19 @@ def test_stats_upload_status(generated, missing, stale, extra, age, want, th):
     (1019, OK), (1020, WARN), (1100, FAIL), (881, OK), (880, WARN), (800, FAIL),
 ])
 def test_stats_rollup_status_boundaries(published, want, th):
-    assert rules.stats_rollup_status(published, 900, 1000, False, th)[0] == want
+    assert rules.stats_rollup_status(published, 22, 900, 1000, False, th)[0] == want
 
 
-@pytest.mark.parametrize("published,before,through,behind,want", [
-    (500, 200, 200, True, INFO), (500, 0, 0, True, INFO),  # before the daily rollup, also on the 1st
-    (500, 0, 0, False, FAIL),  # a current rollup without its package counts
-    (500, 0, 600, False, OK),  # the 1st, after the rollup
-    (0, 0, 600, False, FAIL), (0, 0, 0, False, FAIL), (0, 200, 200, True, FAIL),
+@pytest.mark.parametrize("published,days,before,through,behind,want", [
+    (500, 2, 200, 200, True, INFO),  # before the daily rollup
+    (500, 0, 0, 0, True, INFO), (500, 0, 0, 0, False, INFO),  # the same on the 1st, whatever the file's age
+    (500, 2, 0, 0, True, FAIL), (500, 2, 0, 0, False, FAIL),  # complete days without their package counts
+    (500, 2, 0, 600, True, FAIL),  # only the last day has them
+    (500, 0, 0, 600, False, OK),  # the 1st, after the rollup
+    (0, 0, 0, 600, False, FAIL), (0, 2, 0, 0, False, FAIL), (0, 2, 200, 200, True, FAIL),
 ])
-def test_stats_rollup_status_zero_or_behind(published, before, through, behind, want, th):
-    assert rules.stats_rollup_status(published, before, through, behind, th)[0] == want
+def test_stats_rollup_status_zero_or_behind(published, days, before, through, behind, want, th):
+    assert rules.stats_rollup_status(published, days, before, through, behind, th)[0] == want
 
 
 @pytest.mark.parametrize("name", ["download stats back to 2009", "package download stats for 2019"])

@@ -95,9 +95,11 @@ def test_served_tab_with_an_older_earlier_month(monkeypatch, site, tree):
 
 
 @pytest.mark.parametrize("sums,rollup_age_h,want", [
-    ((4, 6), 8, Status.OK),
-    ((0, 0), 8, Status.FAIL),
-    ((2, 3), 10, Status.INFO),  # written before the tree, so it can end earlier the same day
+    ((22, 4, 6), 8, Status.OK),
+    ((22, 0, 0), 8, Status.FAIL),
+    ((22, 0, 0), 10, Status.FAIL),  # an older file does not excuse lost package counts
+    ((0, 0, 0), 10, Status.INFO),
+    ((22, 2, 3), 10, Status.INFO),  # written before the tree, so it can end earlier the same day
     (None, 8, Status.ERROR),
 ])
 def test_rollup(monkeypatch, tree, th, sums, rollup_age_h, want):
