@@ -13,8 +13,8 @@ static Astro site served from its own Worker, apart from the bioconductor.org bu
 
 `/packages.json` is the search index the build writes: the name of every package the registry has a
 record of, by branch and repository (about 110 KB, 41 KB compressed). It is fetched on the first
-search. Without JavaScript the search and the filters are hidden; the repository pages still list
-every package.
+search. Without JavaScript the search and the filters are hidden and the totals are plain text; the
+repository pages still list every package. The job page needs JavaScript, and says so.
 
 `{branch}` is `devel` or `RELEASE_x_y`, from `packages/versions.json`. Package names are unique
 across a version's repositories, so a package path needs no repository. The package and
@@ -38,13 +38,14 @@ fails the build, and the pages published before it stay up.
 | `src/pages/` | the pages above, `packages.json`, and a 404 |
 | `src/lib.test.ts` | `node:test` for `lib.ts` |
 | `src/index-page.test.ts` | `node:test` for the front page's search script, run against a stub of the page |
+| `src/no-script.test.ts` | `node:test`: no page has a control that needs a script to work, and the filter script turns the totals into buttons |
 | `publish.sh`, `check-base.sh` | build for `/checks/` and publish to a site bucket ([below](#publishing-to-the-site-bucket)) |
 
 ## Development
 
 ```bash
 npm ci
-npm test            # lib.ts, the search script, publish.sh; no network
+npm test            # lib.ts, the page scripts, publish.sh; no network
 npm run build       # fetches checks.json for release and devel: ~7,000 pages in ~10 s
 npx astro preview
 ```

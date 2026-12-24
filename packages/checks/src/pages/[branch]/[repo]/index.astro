@@ -30,7 +30,7 @@ const platforms = configs.map((config) => {
 const all = pkgs.map((p) => ({ p, s: standing(p), t: tags(p) }));
 const tally = (tag: string) => all.filter((x) => x.t.includes(tag)).length;
 const kpis = [
-  ["Packages", pkgs.length, "all", "Every package the new registry has published, checked or seen a build of in this repository. Click a total to filter the table below."],
+  ["Packages", pkgs.length, "all", "Every package the new registry has published, checked or seen a build of in this repository."],
   ["In the new registry", pkgs.filter((p) => p.published).length, null, HELP.published],
   ["Stuck on an older version", tally("blocked"), "blocked", HELP.blocked],
   ["Not in the new registry", tally("never"), "never", HELP.never],
@@ -52,7 +52,7 @@ const base = import.meta.env.BASE_URL;
   <div class="kpis">
     {kpis.map(([label, n, f, help], i) => (
       <div class="kpi">
-        {f ? <button data-pick={f}><b>{fmt(n)}</b><span>{label}</span></button> : <div><b>{fmt(n)}</b><span>{label}</span></div>}
+        <div data-pick={f}><b>{fmt(n)}</b><span>{label}</span></div>
         <Info text={help} right={i >= kpis.length - 2} />
       </div>))}
   </div>
@@ -144,6 +144,14 @@ const base = import.meta.env.BASE_URL;
       apply();
       history.replaceState(null, "", location.pathname
         + withParams(location.search, { f: pick === "all" ? "" : pick, q: q.value.trim() }) + location.hash);
+    }
+    // The totals are plain text in the page, as a button would do nothing without this script.
+    for (const total of document.querySelectorAll<HTMLElement>(".kpi > [data-pick]")) {
+      const b = document.createElement("button");
+      b.dataset.pick = total.dataset.pick;
+      b.title = "Filter the table below";
+      b.append(...total.childNodes);
+      total.replaceWith(b);
     }
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-pick]"))
       b.addEventListener("click", () => {
