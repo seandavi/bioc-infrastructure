@@ -6,8 +6,9 @@ Writes to the directory, as bioconductor.org has them:
   manual.pdf     R CMD Rd2pdf, with R's own title
   citation.html  the fragment that a package page includes
   NEWS           as plain text, from NEWS.Rd, NEWS.md or NEWS
-  render.json    for each of them {ok, seconds, log}, or {ok: false, none: true} for the NEWS of a package without one
-Exits 1 when one of them failed.
+  render.json    for each of them {ok, seconds, log}, or {ok: false, none: true} for the NEWS of a package whose NEWS
+                 file is missing or blank. Written last: without it, the run says nothing about the package.
+Exits 1 when one of them failed. The package's README says what `ok` does and does not promise.
 
 Help pages and CITATION files run code of the package. That happens in a container (Docker.run of binary-check.py)
 without a network, a credential or a directory of this machine, and with limits on memory, CPU, processes and time.
@@ -73,11 +74,18 @@ manual.pdf)
     { internals= && mkdir -p "$dir/man" && printf '\\name{none}\\title{none}\\keyword{internal}\n' >"$dir/man/none.Rd"; }
   render R CMD Rd2pdf --batch --no-preview $internals --output=/tmp/out/manual.pdf "$dir" ;;
 NEWS)
-  ls "$dir"/NEWS "$dir"/NEWS.md "$dir"/inst/NEWS "$dir"/inst/NEWS.md "$dir"/inst/NEWS.Rd 2>/dev/null | grep -q . || finish "$NO_NEWS" ;;
+  # A blank file is none, and does not hide another.
+  found=
+  for file in "$dir"/NEWS "$dir"/NEWS.md "$dir"/inst/NEWS "$dir"/inst/NEWS.md "$dir"/inst/NEWS.Rd; do
+    if grep -qs '[^[:space:]]' "$file"; then found=1; else rm -rf "$file"; fi
+  done
+  [ "$found" ] || finish "$NO_NEWS" ;;
 esac
 render Rscript --vanilla -e "$TEXT_R" "$dir"
 """
-# What the biocViews package does for bioconductor.org (extractCitations and getNEWSFromFile).
+# What the biocViews package does for bioconductor.org (extractCitations and getNEWSFromFile), but for two kinds of NEWS:
+# a NEWS.md in which R finds no version is given as it is, where biocViews writes "NULL", and one that is not UTF-8 is
+# taken for Windows-1252, where biocViews copies the bytes.
 TEXT_R = r"""
 dir <- commandArgs(TRUE)[1]
 first <- function(...) Filter(file.exists, file.path(dir, c(...)))[1]
@@ -88,9 +96,13 @@ if (Sys.getenv("doc") == "citation.html") {
   text <- capture.output(print(x, style = "html"))
   text <- text[!startsWith(text, "\\Sexpr")]
 } else {
-  text <- if (!is.na(file <- first("inst/NEWS.Rd"))) capture.output(print(tools:::.build_news_db_from_package_NEWS_Rd(file)))
-    else if (!is.na(file <- first("NEWS.md", "inst/NEWS.md"))) capture.output(print(tools:::.build_news_db_from_package_NEWS_md(file)))
-    else readLines(first("NEWS", "inst/NEWS"), warn = FALSE)
+  news <- if (!is.na(file <- first("inst/NEWS.Rd"))) tools:::.build_news_db_from_package_NEWS_Rd(file)
+    else if (!is.na(file <- first("NEWS.md", "inst/NEWS.md"))) tools:::.build_news_db_from_package_NEWS_md(file)
+  if (is.null(news)) {
+    text <- readLines(first("NEWS.md", "inst/NEWS.md", "NEWS", "inst/NEWS"), warn = FALSE)
+    other <- !validUTF8(text)
+    text[other] <- iconv(text[other], "CP1252", "UTF-8", sub = "byte")
+  } else text <- capture.output(print(news))
 }
 writeLines(text, file.path("/tmp/out", Sys.getenv("doc")), useBytes = TRUE)
 """
@@ -120,14 +132,25 @@ class Docker(check.Docker):
             p.stdout.close()
 
 
+def malformed(doc, content):
+    """Why this cannot be the document, or None. It finds what was cut short or is something else, not what is unsafe."""
+    if doc == "manual.pdf":
+        whole = content.startswith(b"%PDF-") and content.rstrip().endswith(b"%%EOF")
+        return None if whole else "the document is not a whole PDF"
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return "the document is not UTF-8"
+    return "the document has a NUL in it" if "\0" in text else None if text.strip() else "the document is empty"
+
+
 def result(doc, code, output, seconds):
     """What render.json says of a document's container, and the document. The package may have written the output."""
     log, complete, content = output.partition(b"\0")
-    if doc == "NEWS" and code == NO_NEWS:
+    if doc == "NEWS" and code == NO_NEWS and complete and not content:
         return {"ok": False, "none": True}, b""
     if code == 0:
-        why = ("the output is incomplete" if not complete else "the document is empty" if not content else
-               "the document is not a PDF" if doc == "manual.pdf" and not content.startswith(b"%PDF-") else None)
+        why = malformed(doc, content) if complete else "the output is incomplete"
     else:
         why = {"too large": f"the output is over {MAX_BYTES} bytes", "timeout": "timed out", 124: "timed out",
                137: "killed: out of time or memory"}.get(code, f"failed with exit code {code}")

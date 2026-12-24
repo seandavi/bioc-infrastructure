@@ -31,6 +31,8 @@ def tarball(files):
 
 
 class WhatAContainerSays(unittest.TestCase):
+    PDF = b"%PDF-1.7\n\0\n%%EOF\n"
+
     def setUp(self):
         self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
 
@@ -61,17 +63,25 @@ class WhatAContainerSays(unittest.TestCase):
 
     def test_a_document_is_ok_when_it_was_made_and_is_one(self):
         ok = {"ok": True, "seconds": 2, "log": "said"}
-        self.assertEqual(render.result("manual.pdf", 0, b"said\0%PDF-1.7\0\n", 2), (ok, b"%PDF-1.7\0\n"))
+        self.assertEqual(render.result("manual.pdf", 0, b"said\0" + self.PDF, 2), (ok, self.PDF))
+        self.assertEqual(render.result("citation.html", 0, "said\0é\n".encode(), 2), (ok, "é\n".encode()))
         for doc, code, output, log in [
-            ("manual.pdf", 0, b"said\0<html>", "said\nthe document is not a PDF"),
+            ("manual.pdf", 0, b"said\0", "said\nthe document is not a whole PDF"),
+            ("manual.pdf", 0, b"said\0<html>%%EOF\n", "said\nthe document is not a whole PDF"),
+            ("manual.pdf", 0, b"said\0" + self.PDF[:-4], "said\nthe document is not a whole PDF"),
             ("citation.html", 0, b"said\0", "said\nthe document is empty"),
+            ("citation.html", 0, b"said\0<p>\0</p>", "said\nthe document has a NUL in it"),
+            ("citation.html", 0, b"said\0<p>\xe9</p>", "said\nthe document is not UTF-8"),
+            ("NEWS", 0, b"said\0\n \n", "said\nthe document is empty"),
             ("citation.html", 0, b"", "the output is incomplete"),
             ("NEWS", 0, b"half", "the output is incomplete"),
             ("NEWS", 1, b"said\0", "said\nfailed with exit code 1"),
             ("NEWS", 124, b"slow\0", "slow\ntimed out"),
             ("NEWS", "timeout", b"", "timed out"),
             ("NEWS", "too large", b"", f"the output is over {render.MAX_BYTES} bytes"),
-            # Only NEWS may be absent.
+            # Only NEWS may be absent, and then nothing comes with it.
+            ("NEWS", render.NO_NEWS, b"", "failed with exit code 3"),
+            ("NEWS", render.NO_NEWS, b"\0news", "failed with exit code 3"),
             ("manual.pdf", render.NO_NEWS, b"\0", "failed with exit code 3"),
         ]:
             with self.subTest(doc=doc, code=code, output=output):
@@ -88,7 +98,7 @@ class WhatAContainerSays(unittest.TestCase):
         return run, None
 
     def test_each_document_has_its_own_container(self):
-        run, failed = self.main((0, b"\0%PDF-"), (0, b"\0cite"), (render.NO_NEWS, b"\0"))
+        run, failed = self.main((0, b"\0" + self.PDF), (0, b"\0cite"), (render.NO_NEWS, b"\0"))
         self.assertEqual([c.args[2]["doc"] for c in run.call_args_list], list(render.DOCS))
         self.assertIsNone(failed)
         self.assertEqual(sorted(p.name for p in (self.tmp / "out").iterdir()), ["citation.html", "manual.pdf", "render.json"])
@@ -100,7 +110,7 @@ class WhatAContainerSays(unittest.TestCase):
         self.assertEqual({r["log"] for r in report.values()}, {"the output is incomplete"})
 
     def test_a_container_that_does_not_start_says_nothing_of_the_package(self):
-        _, failed = self.main((0, b"\0%PDF-"), ("not started", b""))
+        _, failed = self.main((0, b"\0" + self.PDF), ("not started", b""))
         self.assertIn("did not start", failed)
         self.assertFalse((self.tmp / "out/render.json").exists())
 
@@ -158,6 +168,20 @@ class APackage(unittest.TestCase):
         report = json.loads(out["render.json"])
         self.assertIn("the output is over", report["citation.html"]["log"])
         self.assertIn("failed with exit code 1", report["NEWS"]["log"])
+
+    @mock.patch.object(render, "DOCS", ("NEWS",))
+    def test_news_that_r_cannot_read_as_news(self):
+        files = {k: v for k, v in self.FILES.items() if k != "probe/NEWS.md"}
+        for news, text in [
+            ({"probe/NEWS.md": b"Changes in version 1\n+ No heading.\n"}, "Changes in version 1\n+ No heading.\n"),
+            ({"probe/inst/NEWS": b"Fran\xe7ois\x92s \x81\n"}, "François’s <81>\n"),
+            ({"probe/NEWS": b"", "probe/inst/NEWS": b"Second.\n"}, "Second.\n"),
+            ({"probe/NEWS": b" \n"}, None),
+        ]:
+            with self.subTest(news=news):
+                out = self.run_one({**files, **news})
+                self.assertEqual(out.get("NEWS", b"").decode(), text or "")
+                self.assertEqual(json.loads(out["render.json"])["NEWS"].get("none", False), text is None)
 
     def test_no_news_and_no_package(self):
         out = self.run_one({k: v for k, v in self.FILES.items() if k != "probe/NEWS.md"})
