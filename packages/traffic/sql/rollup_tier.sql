@@ -29,11 +29,12 @@ CREATE OR REPLACE MACRO rollup_rule_version(grain) AS CASE grain WHEN 'day' THEN
 CREATE OR REPLACE MACRO rollup_end(t, version) AS CASE version WHEN 'v0' THEN t ELSE date_trunc('day', t) END;
 
 -- The one rule_version in a stored tier. An incremental run continues in it, so a tier changes
--- version only when --full rebuilds all of it.
+-- version only when --full rebuilds all of it. A tier with no rows is v0: a window without traffic
+-- must neither lose the version nor start v1.
 CREATE OR REPLACE MACRO rollup_stored_version(stored) AS (
     SELECT CASE WHEN count(DISTINCT rule_version) > 1
                 THEN error(stored || ' mixes rule versions: rebuild it with --full')
-                ELSE max(rule_version) END
+                ELSE coalesce(max(rule_version), 'v0') END
     FROM read_parquet(stored));
 
 -- Coarse client software, for the dashboard: R, curl, python, the browser, or the bot's own
@@ -203,4 +204,5 @@ SELECT grain AS grain, date_trunc(grain, t1 - rollup_window(grain)) AS window_st
        count(DISTINCT client_key) AS clients
 FROM per_client
 GROUP BY GROUPING SETS ((client_class), ())
+HAVING count(*) > 0   -- () makes a row even of no requests
 ORDER BY client_class NULLS FIRST;

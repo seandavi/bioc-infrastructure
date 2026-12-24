@@ -143,15 +143,17 @@ rollup tier mode="":
 
 # window_clients.parquet + .json, since the hour and day tiers' window rows have no clients.
 # One 30 d and one 90 d scan; `just rollup day` runs it. The day rows are in the stored day
-# tier's rule_version, so the two change version together.
-# Exact distinct clients over the 30 d and 90 d tier windows, overall and per client_class
-rollup-clients:
+# tier's rule_version, so the two change version together; v0 if there is no stored day tier.
+# Naming a version is for measuring v1 before the switch (README).
+# Exact distinct clients over the 30 d and 90 d tier windows, overall and per client_class: just rollup-clients [v1]
+rollup-clients version="":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p {{rollups}}
     out={{rollups}}/window_clients
-    version="rollup_rule_version('day')"
+    version="'v0'"
     [ ! -f {{rollups}}/day.parquet ] || version="rollup_stored_version('{{rollups}}/day.parquet')"
+    [ -z "{{version}}" ] || version="'{{version}}'"
     just duckdb -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c "
       SET VARIABLE now = now() AT TIME ZONE 'UTC';
       SET VARIABLE version = $version;
@@ -192,7 +194,7 @@ rollup-overall:
 # What made a spike: requests by ASN, UA family and path in a window of at most a day (UTC),
 # against the same clock time on the 7 days before. baseline is the mean of those days, fold is
 # requests / baseline, and each dimension lists the 15 values that grew most, by requests.
-# Aggregates only; an address written in a path shows as (address). AS names are DB-IP's: credit them if you publish the output.
+# Aggregates only; paths and user agents show # for every number (sql/spike.sql). AS names are DB-IP's: credit them if you publish the output.
 # Top ASNs, UA families and paths in a window vs its baseline: just spike '2026-12-22 14:00' '2026-12-22 15:00'
 spike from to:
     @just duckdb -markdown -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c ".read sql/spike.sql" \

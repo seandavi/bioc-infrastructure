@@ -68,8 +68,10 @@ checks the SQL and the rollup recipes on made-up rows.
 
 **What caused a spike?** `just spike '2026-12-22 14:00' '2026-12-22 15:00'` (UTC, at most a day)
 lists the networks, user-agent families and paths that grew most against the same clock time on
-the 7 days before. It prints aggregates only, and an IPv4 or IPv6 address that a client wrote in
-a path shows as `(address)`.
+the 7 days before. It prints aggregates only. Clients write addresses into paths and user agents,
+so neither is printed with its numbers: `/packages/3.22/bioc/html/limma.html` shows as
+`/packages/#.#/bioc/html/limma.html`, versions counted together, and every path with a percent
+escape or another unusual character as `(other characters)`.
 
 ### Moving the day tier to v1
 
@@ -82,7 +84,7 @@ measured, and what it spills goes to a disk other jobs share. Run it when that d
 ```sh
 just ipref                                     # DB-IP and crawler ranges, in effect from today on
 export BIOC_ROLLUPS=$(mktemp -d /data/davsean/tmp/rollups-v1.XXXXXX)   # not the live directory
-time just rollup-clients                       # v1, since there is no stored day tier here
+time just rollup-clients v1
 du -sh /data/davsean/tmp/duckdb-rollups        # in another shell, repeatedly, while it runs
 ```
 

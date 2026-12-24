@@ -4,14 +4,18 @@
 --   FROM spike('spike_hits');
 -- spike_hits holds addresses, so keep it in memory; spike() returns only aggregates.
 
--- s with every IPv4 or IPv6 address written in it replaced by '(address)', since clients put
--- addresses in URLs too: dots or colons, also percent-encoded, and IPv4 with dashes or
--- underscores as in host names. Better one too many (a four-part version number, a::b) than one
--- too few. Known ceiling: other spellings (one integer, percent-encoded digits) get through.
-CREATE OR REPLACE MACRO spike_redact_(s) AS regexp_replace(s,
-    '[0-9a-f]{0,4}((:|%(25)*3a)[0-9a-f]{0,4}){2,}((\.|%(25)*2e)[0-9]{1,3}){0,3}'
-    || '|[0-9]{1,3}(((\.|%(25)*2e)[0-9]{1,3}){3}|(-[0-9]{1,3}){3}|(_[0-9]{1,3}){3})',
-    '(address)', 'gi');
+-- Clients write addresses into URLs and user agents, in more spellings than a pattern can list,
+-- so no digit of either is ever printed: every number is '#', with the hex letters touching it.
+-- That takes any IPv4 address, and the numbers of any IPv6 one, whatever separates its parts.
+-- ponytail: an address encoded as letters (base64, or hex without a digit) still shows as those
+-- letters; print only the paths' first segments if that ever matters.
+CREATE OR REPLACE MACRO spike_mask_(s) AS regexp_replace(s, '[0-9a-f]*[0-9][0-9a-f]*', '#', 'gi');
+
+-- A path is printed only if all of it is plain characters: no percent escapes (which can spell
+-- anything), colons or non-ASCII digits.
+CREATE OR REPLACE MACRO spike_path_(path) AS
+    CASE WHEN regexp_full_match(path, '[A-Za-z0-9_/.+-]*') THEN spike_mask_(path)
+         ELSE '(other characters)' END;
 
 -- Production requests in [t0, t1), days_back 0, and in the same window 1..days days earlier.
 CREATE OR REPLACE MACRO spike_window(t0, t1, days := 7) AS TABLE
@@ -27,13 +31,14 @@ WHERE production AND ts >= t0 - to_days(days) AND ts < t1
 
 -- One 'overall' row, then per dimension the top_n values with the most requests over baseline.
 -- baseline is the mean over the earlier days that have any requests, so a day missing from the
--- logs does not lower it. fold is NULL for a value never seen in the baseline.
+-- logs does not lower it. fold is NULL for a value never seen in the baseline. Paths that differ
+-- only in their numbers, such as two versions of a package, are one value.
 CREATE OR REPLACE MACRO spike(src, top_n := 15) AS TABLE
 WITH org AS (SELECT asn, arg_max(as_org, dbip_release) AS as_org FROM dbip('*') GROUP BY asn),
 h AS (
     SELECT days_back, 'all' AS overall,
            coalesce('AS' || ad.asn || coalesce(' ' || as_org, ''), '(unknown)') AS asn,
-           spike_redact_(ua_family) AS ua_family, spike_redact_(path) AS path
+           spike_mask_(ua_family) AS ua_family, spike_path_(path) AS path
     FROM query_table(src) s
     LEFT JOIN client_address_v1(DATE '2020-01-01', DATE '9999-12-31', src := src) ad USING (date, c_ip)
     LEFT JOIN org ON org.asn = ad.asn

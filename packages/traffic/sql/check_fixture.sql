@@ -3,11 +3,11 @@
 --
 -- Per day, from 10 days back to today: one person, 12 requests from a hosting ASN only v1 knows
 -- (v0 calls them human_browser, v1 likely_automated), one R client. Plus a crawler's 50 requests
--- in yesterday's 14:00 hour, for the spike query, and 7 more with addresses in the path or user
+-- in yesterday's 14:00 hour, for the spike query, and 13 more with addresses in the path or user
 -- agent. Addresses are the ones the v1 check looks up. The ranges go to ipref/, and are read from
 -- CHECK_IPREF, so that a test can run without them.
 .read sql/ipref.sql
-SET VARIABLE ipref_root = getenv('CHECK_IPREF');
+SET VARIABLE ipref_root = getenv('CHECK_IPREF');  -- CHECK_EMPTY=1: no requests at all
 
 -- Ranges run to the next row's start, as ipref.py's do; NULL where nobody is known.
 COPY (
@@ -46,10 +46,13 @@ rows AS (
     FROM d, (VALUES ('SpikeBot/1.0', '/ip/45.78.192.10'), ('SpikeBot/1.0', '/ip/45%2E78%2e192%2E10'),
                     ('SpikeBot/1.0', '/ip/2001:db8::7'), ('SpikeBot/1.0', '/ip/2001%3Adb8%3A%3A7'),
                     ('SpikeBot/1.0', '/ip/::ffff:45.78.192.10'), ('SpikeBot/1.0', '/ip/host-45-78-192-10'),
+                    ('SpikeBot/1.0', '/ip/%34%35.%37%38.%31%39%32.%31%30'), ('SpikeBot/1.0', '/ip/%2534%2535%252E78.192.10'),
+                    ('SpikeBot/1.0', '/ip/４５.７８.１９２.１０'), ('SpikeBot/1.0', '/ip/760135690'),
+                    ('SpikeBot/1.0', '/ip/2d4ec00a'), ('SpikeBot/1.0', '/ip/45/78/192/10'),
                     ('45-78-192-10-bot', '/ip/45.78.192.10')) v(agent, uri) WHERE n = 1
 )
 SELECT ts, CAST(ts AS DATE) AS date, year(ts) AS year, month(ts) AS month, 'cloudflare' AS era,
        c_ip, sha256(c_ip) AS client_id, cs_user_agent, cs_uri_stem, 'GET' AS cs_method,
        '200' AS sc_status, '1000' AS sc_bytes, NULL::VARCHAR AS cs_referer, 'HIT' AS x_edge_result_type,
        true AS production, CAST(cf_asn AS BIGINT) AS cf_asn, NULL::VARCHAR AS bot_category, 'US' AS cf_country
-FROM rows WHERE ts < now() AT TIME ZONE 'UTC';
+FROM rows WHERE ts < now() AT TIME ZONE 'UTC' AND coalesce(getenv('CHECK_EMPTY'), '') = '';

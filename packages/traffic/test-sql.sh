@@ -28,10 +28,31 @@ just rollup minute
 just rollup hour --full
 just rollup hour
 just rollup hour --since-yesterday
-is "minute is v0" "$(printf "$versions" minute)" v0
+is "minute.json is v0" "SELECT rule_version FROM 'out/minute.json'" v0   # the parquet has no rows at most times of day
 is "hour is v0" "$(printf "$versions" hour)" v0
 is "hour.json is v0" "SELECT rule_version FROM 'out/hour.json'" v0
 is "v0 calls the hosting ASN human" "$(printf "$hosting" hour)" human_browser
+
+# No stored day tier: the window clients are v0 too.
+just rollup-clients
+is "no stored day tier means v0 window clients" "$clients" "day v0,hour v0"
+
+# Logs without a request in the window: the tiers have no rows, and stay v0 when traffic returns.
+export CHECK_EMPTY=1
+just rollup minute
+just rollup hour --full
+cp out/hour.parquet out/day.parquet
+just rollup hour --since-yesterday
+just rollup day --since-yesterday
+is "no requests, no rows" "SELECT count(*) FROM (SELECT requests FROM read_parquet(['out/minute.parquet', 'out/hour.parquet',
+   'out/day.parquet', 'out/window_clients.parquet']))" 0
+for tier in minute hour day; do is "an empty $tier.json is v0" "SELECT rule_version FROM 'out/$tier.json'" v0; done
+unset CHECK_EMPTY
+just rollup hour --since-yesterday
+just rollup day --since-yesterday
+is "traffic after an empty window is counted, in v0" "SELECT (SELECT count(*) > 0 FROM 'out/hour.parquet'), ($(printf "$versions" hour)),
+   (SELECT max(t) = current_date FROM 'out/day.parquet'), ($(printf "$versions" day))" "true|v0|true|v0"
+rm out/day.* out/window_clients.*
 
 # A day tier as the previous release left it: v0, with a row for the unfinished day.
 just duckdb -c ".read sql/rollup_tier.sql" -c "
@@ -56,7 +77,7 @@ is "and day.json" "SELECT rule_version FROM 'out/day.json'" v1
 is "and its window clients, not the hour tier's" "$clients" "day v1,hour v0"
 is "no row for the unfinished day" "SELECT max(t) = current_date - 1 FROM 'out/day.parquet'" true
 is "v1 calls the hosting ASN automated" "$(printf "$hosting" day)" likely_automated
-is "window clients count whole days" "SELECT requests, clients FROM 'out/window_clients.parquet' WHERE grain = 'day' AND client_class IS NULL" "197|4"
+is "window clients count whole days" "SELECT requests, clients FROM 'out/window_clients.parquet' WHERE grain = 'day' AND client_class IS NULL" "203|4"
 cp out/day.parquet v1.parquet; cp out/window_clients.parquet v1_clients.parquet
 day_diff="SELECT count(*) FROM ((FROM 'out/day.parquet' EXCEPT ALL FROM 'v1.parquet')
    UNION ALL (FROM 'v1.parquet' EXCEPT ALL FROM 'out/day.parquet'))"
@@ -96,13 +117,16 @@ echo "ok: mixed versions are refused"
 day=$(q "SELECT current_date - 1")
 just spike "$day 14:00" "$day 15:00" | tee spike.md
 squash() { tr -s ' ' < spike.md; }
-for row in '| overall | all | 58 | 1.0 | 58.0 |' '| asn | AS150436 Byteplus | 57 | 0.0 | NULL |' \
-           '| ua_family | spikebot | 56 | 0.0 | NULL |' '| ua_family | (address)-bot | 1 | 0.0 | NULL |' \
-           '| path | /spike | 50 | 0.0 | NULL |' '| path | /ip/(address) | 6 | 0.0 | NULL |' \
-           '| path | /ip/host-(address) | 1 | 0.0 | NULL |'; do
+for row in '| overall | all | 64 | 1.0 | 64.0 |' '| asn | AS150436 Byteplus | 63 | 0.0 | NULL |' \
+           '| ua_family | spikebot | 62 | 0.0 | NULL |' '| ua_family | #-#-#-#-bot | 1 | 0.0 | NULL |' \
+           '| path | /spike | 50 | 0.0 | NULL |' '| path | /ip/#.#.#.# | 2 | 0.0 | NULL |' \
+           '| path | /ip/host-#-#-#-# | 1 | 0.0 | NULL |' '| path | (other characters) | 7 | 0.0 | NULL |' \
+           '| path | /packages/#.#/bioc/src/contrib/limma_#.#.#.tar.gz | 1 | 1.0 | 1.0 |'; do
   squash | grep -qF "$row" || fail "spike: no row $row"
 done
-if grep -Eqi '78.{1,3}192|2001.{1,3}db8' spike.md; then fail "spike printed an address"; fi
+# Whatever was planted, no digit and no character outside the plain ones comes from a client.
+if squash | grep -Ei '^\| (path|ua_family) \|' | cut -d'|' -f3 | grep -v '^ (other characters) $' \
+   | LC_ALL=C grep '[^A-Za-z_/.+# ()-]'; then fail "spike printed a number or an unusual character"; fi
 # 25 hours would overlap its own baseline.
 if just spike "$day 00:00" "$(q 'SELECT current_date') 01:00" > /dev/null 2> err; then fail "spike took 25 hours"; fi
 grep -q 'at most 24 hours' err || fail "wrong error: $(cat err)"
