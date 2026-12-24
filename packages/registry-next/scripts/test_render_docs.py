@@ -11,6 +11,7 @@ import os
 import pathlib
 import tarfile
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -19,43 +20,89 @@ render = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(render)
 
 
-def archive(entries, mode="w"):
+def tarball(files):
     out = io.BytesIO()
-    with tarfile.open(fileobj=out, mode=mode) as tar:
-        for name, content in entries.items():
+    with tarfile.open(fileobj=out, mode="w:gz") as tar:
+        for name, content in files.items():
             m = tarfile.TarInfo(name)
-            if isinstance(content, tarfile.TarInfo):
-                m = content
-                m.name, content = name, b""
             m.size = len(content)
             tar.addfile(m, io.BytesIO(content))
     return out.getvalue()
 
 
-def entry(type, link=""):
-    m = tarfile.TarInfo()
-    m.type, m.linkname = type, link
-    return m
+class WhatAContainerSays(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+    def docker(self, script):
+        """render.Docker with this shell script for `docker`."""
+        (self.tmp / "docker").write_text(f"#!/bin/sh\necho $1 >>{self.tmp}/calls\n{script}\n")
+        (self.tmp / "docker").chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, {"PATH": f"{self.tmp}:{os.environ['PATH']}"}))
+        return render.Docker("image", self.tmp)
 
-class WhatAContainerWrites(unittest.TestCase):
-    def test_only_the_named_regular_files_count(self):
-        sparse = entry(tarfile.REGTYPE)
-        sparse.pax_headers = {"GNU.sparse.map": "0,0", "GNU.sparse.size": str(1 << 40)}
-        found = render.files(archive({
-            "./NEWS": b"news", "./NEWS.exit": b"0 1", "./other": b"x", "../NEWS": b"x", "/etc/NEWS": b"x",
-            "./manual.pdf": entry(tarfile.SYMTYPE, "/etc/passwd"), "./manual.pdf.log": sparse,
-            "./citation.html": entry(tarfile.LNKTYPE, "/etc/passwd"),
-        }))
-        self.assertEqual(found, {"NEWS": b"news", "NEWS.exit": b"0 1"})
+    def test_output_over_the_limit_is_an_error_at_once(self):
+        endless = self.docker("case $1 in start) echo; echo $$ >%s/pid; exec cat /dev/zero;; esac" % self.tmp)
+        start = time.monotonic()
+        self.assertEqual(endless.run(["x"], seconds=30, keep=1 << 20), ("too large", b""))
+        self.assertLess(time.monotonic() - start, 15)
+        self.assertEqual((self.tmp / "calls").read_text().split(), ["create", "start", "rm", "ps"])
+        self.assertFalse(pathlib.Path("/proc", (self.tmp / "pid").read_text().strip()).exists())
+
+    def test_output_up_to_the_limit_is_whole(self):
+        docker = self.docker("case $1 in start) echo; printf 12345; exit 3;; esac")
+        self.assertEqual(docker.run(["x"], keep=5), (3, b"12345"))
+        self.assertEqual(docker.run(["x"], keep=4), ("too large", b""))
+
+    def test_without_an_exit_code_there_is_no_output(self):
+        late = self.docker("case $1 in start) echo; echo said; exec sleep 60;; esac")
+        self.assertEqual(late.run(["x"], seconds=1), ("timeout", b""))
+        self.assertEqual(self.docker("case $1 in start) exit 1;; esac").run(["x"]), ("not started", b""))
 
     def test_a_document_is_ok_when_it_was_made_and_is_one(self):
-        report = render.results({"manual.pdf": b"<html>", "manual.pdf.exit": b"0 2\n", "citation.html.exit": b"124 300\n",
-                                 "citation.html.log": b"slow"})
-        self.assertEqual(report["manual.pdf"], {"ok": False, "seconds": 2, "log": ""})
-        self.assertEqual(report["citation.html"], {"ok": False, "seconds": 300, "log": "slow\ntimed out"})
-        self.assertEqual(report["NEWS"], {"ok": False, "none": True})
-        self.assertTrue(render.results({"manual.pdf": b"%PDF-1.7", "manual.pdf.exit": b"0 2"})["manual.pdf"]["ok"])
+        ok = {"ok": True, "seconds": 2, "log": "said"}
+        self.assertEqual(render.result("manual.pdf", 0, b"said\0%PDF-1.7\0\n", 2), (ok, b"%PDF-1.7\0\n"))
+        for doc, code, output, log in [
+            ("manual.pdf", 0, b"said\0<html>", "said\nthe document is not a PDF"),
+            ("citation.html", 0, b"said\0", "said\nthe document is empty"),
+            ("citation.html", 0, b"", "the output is incomplete"),
+            ("NEWS", 0, b"half", "the output is incomplete"),
+            ("NEWS", 1, b"said\0", "said\nfailed with exit code 1"),
+            ("NEWS", 124, b"slow\0", "slow\ntimed out"),
+            ("NEWS", "timeout", b"", "timed out"),
+            ("NEWS", "too large", b"", f"the output is over {render.MAX_BYTES} bytes"),
+            # Only NEWS may be absent.
+            ("manual.pdf", render.NO_NEWS, b"\0", "failed with exit code 3"),
+        ]:
+            with self.subTest(doc=doc, code=code, output=output):
+                self.assertEqual(render.result(doc, code, output, 2)[0], {"ok": False, "seconds": 2, "log": log})
+        self.assertEqual(render.result("NEWS", render.NO_NEWS, b"\0", 2), ({"ok": False, "none": True}, b""))
+
+    def main(self, *answers):
+        (self.tmp / "probe.tar.gz").touch()
+        with mock.patch.object(render.Docker, "run", side_effect=answers) as run:
+            try:
+                render.main(self.tmp / "probe.tar.gz", self.tmp / "out")
+            except SystemExit as e:
+                return run, str(e)
+        return run, None
+
+    def test_each_document_has_its_own_container(self):
+        run, failed = self.main((0, b"\0%PDF-"), (0, b"\0cite"), (render.NO_NEWS, b"\0"))
+        self.assertEqual([c.args[2]["doc"] for c in run.call_args_list], list(render.DOCS))
+        self.assertIsNone(failed)
+        self.assertEqual(sorted(p.name for p in (self.tmp / "out").iterdir()), ["citation.html", "manual.pdf", "render.json"])
+
+    def test_containers_that_say_nothing_are_failures_with_a_report(self):
+        _, failed = self.main(*[(0, b"")] * 3)
+        self.assertIn("failed: manual.pdf, citation.html, NEWS", failed)
+        report = json.loads((self.tmp / "out/render.json").read_text())
+        self.assertEqual({r["log"] for r in report.values()}, {"the output is incomplete"})
+
+    def test_a_container_that_does_not_start_says_nothing_of_the_package(self):
+        _, failed = self.main((0, b"\0%PDF-"), ("not started", b""))
+        self.assertIn("did not start", failed)
+        self.assertFalse((self.tmp / "out/render.json").exists())
 
 
 @unittest.skipUnless(os.environ.get("RENDER_DOCS_IMAGE"), "RENDER_DOCS_IMAGE is not set")
@@ -71,10 +118,10 @@ class APackage(unittest.TestCase):
 
     def run_one(self, files):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, IMAGE=os.environ["RENDER_DOCS_IMAGE"]):
-            tarball, out = pathlib.Path(d, "probe_1.0.0.tar.gz"), pathlib.Path(d, "out")
-            tarball.write_bytes(archive(files, "w:gz"))
+            source, out = pathlib.Path(d, "probe_1.0.0.tar.gz"), pathlib.Path(d, "out")
+            source.write_bytes(files if isinstance(files, bytes) else tarball(files))
             try:
-                render.main(tarball, out)
+                render.main(source, out)
             except SystemExit as e:
                 self.failed = str(e)
             return {f.name: f.read_bytes() for f in out.iterdir()}
@@ -94,6 +141,30 @@ class APackage(unittest.TestCase):
         for said in ("cannot open the connection", "cannot open file '/etc/x'", "no citation"):
             self.assertIn(said, log)
         self.assertIn("failed: citation.html", self.failed)
+
+    def test_code_of_one_document_cannot_change_another(self):
+        code = b"""for (doc in c("manual.pdf", "NEWS")) for (end in c("", ".exit", ".log")) try(writeLines("0 0", paste0("/tmp/out/", doc, end)))
+            system("(while :; do echo 0 0 | tee /tmp/out/NEWS /tmp/out/NEWS.exit; done) >/dev/null 2>&1 &")
+            citHeader("ours"); bibentry("Misc", title = "T", author = "A", year = 2026)\n"""
+        out = self.run_one({**self.FILES, "probe/inst/CITATION": code})
+        self.assertEqual(sorted(out), ["NEWS", "citation.html", "manual.pdf", "render.json"])
+        self.assertTrue(out["manual.pdf"].startswith(b"%PDF-"))
+        self.assertIn(b"First.", out["NEWS"])
+
+    def test_code_that_writes_without_end_or_says_there_is_no_news(self):
+        out = self.run_one({**self.FILES, "probe/inst/CITATION": b'system("cat /dev/zero >/proc/1/fd/3")\n',
+                            "probe/inst/NEWS.Rd": b"\\name{NEWS}\\title{N}\\section{Version 1}{\\Sexpr[stage=install]{quit(status=3)}}\n"})
+        self.assertEqual(sorted(out), ["manual.pdf", "render.json"])
+        report = json.loads(out["render.json"])
+        self.assertIn("the output is over", report["citation.html"]["log"])
+        self.assertIn("failed with exit code 1", report["NEWS"]["log"])
+
+    def test_no_news_and_no_package(self):
+        out = self.run_one({k: v for k, v in self.FILES.items() if k != "probe/NEWS.md"})
+        self.assertEqual(json.loads(out["render.json"])["NEWS"], {"ok": False, "none": True})
+        report = json.loads(self.run_one(b"not a tarball")["render.json"])
+        for doc in render.DOCS:
+            self.assertIn("not in gzip format", report[doc]["log"])
 
 
 if __name__ == "__main__":

@@ -11,58 +11,71 @@ Exits 1 when one of them failed.
 
 Help pages and CITATION files run code of the package. That happens in a container (Docker.run of binary-check.py)
 without a network, a credential or a directory of this machine, and with limits on memory, CPU, processes and time.
-What comes out of it is read as data: a tar archive, of which only regular files with these four names are kept.
+Each document has a container of its own, so that the code one runs cannot change another. What comes out is read as
+data: the container's exit code says how it went, and its output is a log, a NUL and the document.
 The package is not installed there, nor what it depends on, except the few packages whose help page macros others use.
 
 IMAGE is the image (default bioc-render-docs), built from render-docs.Dockerfile. Standard library only.
 """
 import importlib.util
-import io
 import json
 import os
 import pathlib
+import select
+import subprocess
 import sys
-import tarfile
+import time
+
+spec = importlib.util.spec_from_file_location("binary_check", pathlib.Path(__file__).with_name("binary-check.py"))
+check = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(check)
 
 DOCS = ("manual.pdf", "citation.html", "NEWS")
 MAX_BYTES = 64 << 20  # of everything a container writes
-DOC_SECONDS = 300     # for each document
-SECONDS = 1000        # for the container
+LOG_BYTES = 8000      # of a log, half from its start and half from its end
+DOC_SECONDS = 300     # to make a document
+SECONDS = 400         # for its container, which unpacks the package first
+NO_NEWS = 3           # the exit code that says so
 
 # r-universe adds to the source: extra/, and in DESCRIPTION, which the manual shows, the system libraries and where the
 # source is. The last becomes what Bioconductor's own builds write there. R's citation() needs it for the DOI.
 RENDER_SH = r"""
-exec 3>&1 >/dev/null 2>&1
-mkdir /tmp/src /tmp/out && cd /tmp/src || exit 1
-tar --no-same-owner --no-same-permissions -xzf /in.tar.gz || exit 1
-dir=$(echo */DESCRIPTION) && dir=${dir%/DESCRIPTION} && [ -f "$dir/DESCRIPTION" ] || exit 1
+exec 3>&1 >/tmp/log 2>&1 </dev/null
+finish() {
+  { head -c $((LOG_BYTES / 2)) /tmp/log; tail -c +$((LOG_BYTES / 2 + 1)) /tmp/log | tail -c $((LOG_BYTES / 2)); } | tr -d '\0' >&3  # R's part, LaTeX's end
+  printf '\0' >&3
+  [ "$1" != 0 ] || cat "/tmp/out/$doc" >&3 || exit 1
+  exit "$1"
+}
+mkdir /tmp/src /tmp/out && cd /tmp/src || finish 1
+tar --no-same-owner --no-same-permissions -xzf /in.tar.gz || finish 1
+dir=$(echo */DESCRIPTION) && dir=${dir%/DESCRIPTION}
+[ -f "$dir/DESCRIPTION" ] || { echo "not one directory with a DESCRIPTION"; finish 1; }
 rm -rf "$dir/extra"
 perl -0pi -e 's{^Config/pak/sysreqs:.*\n([ \t].*\n)*}{}m;
               s{^RemoteUrl: https://github.com/bioc/}{git_url: https://git.bioconductor.org/packages/}m
               && s{^RemoteRef:}{git_branch:}m && s{^RemoteSha: (.{7}).*}{git_last_commit: $1}m' "$dir/DESCRIPTION"
-export doc
 render() {
-  doc=$1 start=$(date +%s); shift
-  timeout -k 10 "$SECONDS_EACH" "$@" >"/tmp/$doc.log" 2>&1 </dev/null
+  timeout -k 10 "$DOC_SECONDS" "$@" 3>&-
   code=$?
   # Else a manual without the text that the package's macros make.
-  grep -q "Rd macro package .* is not installed" "/tmp/$doc.log" && code=1
-  [ $code = 0 ] || rm -f "/tmp/out/$doc"
-  echo "$code $(($(date +%s) - start))" >"/tmp/out/$doc.exit"
-  { head -c 4000 "/tmp/$doc.log"; tail -c +4001 "/tmp/$doc.log" | tail -c 4000; } >"/tmp/out/$doc.log"  # R's part, LaTeX's end
+  grep -q "Rd macro package .* is not installed" /tmp/log && code=1
+  case $code in 0 | 124 | 137) finish $code ;; *) finish 1 ;; esac  # the package's code may exit with NO_NEWS
 }
-# --internals and A4, as R CMD check makes the manuals on bioconductor.org. Without help pages the manual is DESCRIPTION
-# alone: Rd2pdf stops when there are none, so it gets an internal one to leave out. Code in help pages that needs the
-# package or others installed was run by R CMD build, which keeps those pages in build/stage23.rdb.
-export _RD2PDF_USE_BUILT_STAGE23_RD_DB_IF_AVAILABLE_=TRUE R_PAPERSIZE=a4
-internals=--internals
-ls "$dir"/man/*.[Rr]d "$dir"/man/unix/*.[Rr]d | grep -q . ||
-  { internals= && mkdir -p "$dir/man" && printf '\\name{none}\\title{none}\\keyword{internal}\n' >"$dir/man/none.Rd"; }
-render manual.pdf R CMD Rd2pdf --batch --no-preview $internals --output=/tmp/out/manual.pdf "$dir"
-render citation.html Rscript --vanilla -e "$TEXT_R" "$dir"
-ls "$dir"/NEWS "$dir"/NEWS.md "$dir"/inst/NEWS "$dir"/inst/NEWS.md "$dir"/inst/NEWS.Rd | grep -q . &&
-  render NEWS Rscript --vanilla -e "$TEXT_R" "$dir"
-tar -C /tmp/out -c . >&3
+case $doc in
+manual.pdf)
+  # --internals and A4, as R CMD check makes the manuals on bioconductor.org. Without help pages the manual is DESCRIPTION
+  # alone: Rd2pdf stops when there are none, so it gets an internal one to leave out. Code in help pages that needs the
+  # package or others installed was run by R CMD build, which keeps those pages in build/stage23.rdb.
+  export _RD2PDF_USE_BUILT_STAGE23_RD_DB_IF_AVAILABLE_=TRUE R_PAPERSIZE=a4
+  internals=--internals
+  ls "$dir"/man/*.[Rr]d "$dir"/man/unix/*.[Rr]d 2>/dev/null | grep -q . ||
+    { internals= && mkdir -p "$dir/man" && printf '\\name{none}\\title{none}\\keyword{internal}\n' >"$dir/man/none.Rd"; }
+  render R CMD Rd2pdf --batch --no-preview $internals --output=/tmp/out/manual.pdf "$dir" ;;
+NEWS)
+  ls "$dir"/NEWS "$dir"/NEWS.md "$dir"/inst/NEWS "$dir"/inst/NEWS.md "$dir"/inst/NEWS.Rd 2>/dev/null | grep -q . || finish "$NO_NEWS" ;;
+esac
+render Rscript --vanilla -e "$TEXT_R" "$dir"
 """
 # What the biocViews package does for bioconductor.org (extractCitations and getNEWSFromFile).
 TEXT_R = r"""
@@ -83,49 +96,60 @@ writeLines(text, file.path("/tmp/out", Sys.getenv("doc")), useBytes = TRUE)
 """
 
 
-def binary_check():
-    spec = importlib.util.spec_from_file_location("binary_check", pathlib.Path(__file__).with_name("binary-check.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+class Docker(check.Docker):
+    def follow(self, name, seconds, keep, stderr):
+        """As the load check's, which wants the end of any output. This script wants all of it, and stops at once with
+        "too large" when that is more than `keep` bytes. Without an exit code there is no output."""
+        p = subprocess.Popen(["docker", "start", "--attach", name], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=stderr)
+        try:
+            out, late, end = bytearray(), "not started", time.monotonic() + check.START_SECONDS
+            while len(out) <= keep:
+                left = end - time.monotonic()
+                if left <= 0 or not select.select([p.stdout], [], [], left)[0]:
+                    return late, b""
+                chunk = os.read(p.stdout.fileno(), 1 << 16)
+                if not chunk:
+                    return (late, b"") if late == "not started" else (p.wait(check.CONTROL_SECONDS), bytes(out))
+                if late == "not started":  # the empty line of Docker.run
+                    chunk, late, end = chunk[1:], "timeout", time.monotonic() + seconds
+                out += chunk
+            return "too large", b""
+        finally:
+            p.kill()
+            p.wait()
+            p.stdout.close()
 
 
-def files(archive):
-    """The files of a container's archive, by name. The package may have written it, so nothing else in it counts."""
-    names = {f"./{doc}{end}" for doc in DOCS for end in ("", ".exit", ".log")}
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-        # A sparse file can say that it is far larger than the archive.
-        return {m.name[2:]: tar.extractfile(m).read() for m in tar
-                if m.name in names and m.type == tarfile.REGTYPE and not m.sparse and m.size <= len(archive)}
-
-
-def results(found):
-    """What render.json says, of what files() found."""
-    report = {}
-    for doc in DOCS:
-        if f"{doc}.exit" not in found:
-            report[doc] = {"ok": False, "none": True}
-            continue
-        code, seconds = found[f"{doc}.exit"].split()
-        ok = code == b"0" and bool(found.get(doc)) and (doc != "manual.pdf" or found[doc].startswith(b"%PDF-"))
-        log = found.get(f"{doc}.log", b"").decode("utf-8", "replace")
-        report[doc] = {"ok": ok, "seconds": int(seconds), "log": f"{log}\ntimed out" if code in (b"124", b"137") else log}
-    return report
+def result(doc, code, output, seconds):
+    """What render.json says of a document's container, and the document. The package may have written the output."""
+    log, complete, content = output.partition(b"\0")
+    if doc == "NEWS" and code == NO_NEWS:
+        return {"ok": False, "none": True}, b""
+    if code == 0:
+        why = ("the output is incomplete" if not complete else "the document is empty" if not content else
+               "the document is not a PDF" if doc == "manual.pdf" and not content.startswith(b"%PDF-") else None)
+    else:
+        why = {"too large": f"the output is over {MAX_BYTES} bytes", "timeout": "timed out", 124: "timed out",
+               137: "killed: out of time or memory"}.get(code, f"failed with exit code {code}")
+    log = log[:LOG_BYTES].decode("utf-8", "replace") if complete else ""
+    return {"ok": not why, "seconds": seconds, "log": f"{log}\n{why}".lstrip() if why else log}, content
 
 
 def main(tarball, out):
-    out = pathlib.Path(out)
+    tarball, out = pathlib.Path(tarball).resolve(strict=True), pathlib.Path(out)
     out.mkdir()
-    docker = binary_check().Docker(os.environ.get("IMAGE") or "bioc-render-docs", out)
-    code, archive = docker.run(["bash", "-c", RENDER_SH], [f"{pathlib.Path(tarball).resolve()}:/in.tar.gz:ro"],
-                               {"TEXT_R": TEXT_R, "SECONDS_EACH": str(DOC_SECONDS)}, SECONDS, MAX_BYTES, stderr=None)
-    if code != 0:
-        sys.exit(f"{tarball}: the container ended with {code}")
-    found = files(archive)
-    report = results(found)
+    docker = Docker(os.environ.get("IMAGE") or "bioc-render-docs", out)
+    report = {}
     for doc in DOCS:
+        start = time.monotonic()
+        code, output = docker.run(["bash", "-c", RENDER_SH], [f"{tarball}:/in.tar.gz:ro"], {
+            "doc": doc, "TEXT_R": TEXT_R, "DOC_SECONDS": str(DOC_SECONDS), "NO_NEWS": str(NO_NEWS),
+            "LOG_BYTES": str(LOG_BYTES)}, SECONDS, MAX_BYTES, stderr=None)
+        if code == "not started":  # which says nothing about the package
+            sys.exit(f"{tarball}: the container for {doc} did not start")
+        report[doc], content = result(doc, code, output, round(time.monotonic() - start))
         if report[doc]["ok"]:
-            (out / doc).write_bytes(found[doc])
+            (out / doc).write_bytes(content)
     (out / "render.json").write_text(json.dumps(report, indent=1))
     failed = [doc for doc in DOCS if not report[doc]["ok"] and not report[doc].get("none")]
     if failed:
