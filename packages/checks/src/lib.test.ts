@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSections, depsDiff, firstFailure, jobName, legacyReport, note, onGatingR, onSite, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, worst } from "./lib.ts";
+import { checkSections, depsDiff, firstFailure, jobName, legacyReport, note, onGatingR, onSite, problems, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, worst } from "./lib.ts";
 import type { Job, Pkg } from "./lib.ts";
 
 const job = (config: string, check: string, o: Partial<Job> = {}): Job =>
@@ -45,6 +45,27 @@ test("firstFailure: a failed source build, then the worst gating job, never an a
   assert.equal(firstFailure(pkg({ jobs: [bioc, linux, windows, source] })), source); // devel's source job does not gate
   assert.equal(firstFailure(pkg({ jobs: [bioc, linux, windows, job("source", "OK")] })), windows);
   assert.equal(firstFailure(pkg({ jobs: [bioc, job("linux-devel-arm64", "ERROR")] })), null);
+});
+
+test("problems: the gate's reason first, and a job of the same version never as that reason", () => {
+  const refused = (rule: string, detail: string) => ({ version: "1.1.0", propagate: false, archs: [],
+    reasons: [{ rule: "version-parse", ok: true }, { rule, ok: false, detail }], decided_at: "2026-11-28T03:15:53Z" });
+  // DNAfusion, 3.25: turned down in November, the same version and commit rebuilt in December.
+  const rebuilt = problems(pkg({ gate: refused("build-status", "failure"), jobs: [job("source", "ERROR", { job: 7 })] }), "4.7");
+  assert.deepEqual(rebuilt, [
+    { text: "The gate turned down 1.1.0 on 2026-11-28: the source build failed." },
+    { text: "Separately, in the results below, the source build failed. The gate may have judged an earlier run.",
+      job: 7, link: "Open the source job (ERROR)" }]);
+  // chevreulPlot, 3.25: a missing dependency, and a later rebuild that failed.
+  const later = problems(pkg({ gate: refused("deps", "needs x, which is nowhere"), jobs: [job("source", "OK")],
+    failure: { version: "1.1.0", commit: "c", job: 9, config: "source" } }), "4.7");
+  assert.deepEqual(later.map((x) => [x.text, x.job]), [
+    ["The gate turned down 1.1.0 on 2026-11-28: it needs x, which is nowhere.", undefined],
+    ["Separately, a later build of the same commit, 1.1.0 (c), failed on source before producing a build, so the results below are for the build before it.", 9]]);
+  // Nothing turned down: the failed job stands alone. Nothing failed: nothing to say.
+  assert.deepEqual(problems(pkg({ jobs: [job("linux-devel-x86_64", "FAIL", { gating: true, job: 3 })] }), "4.7").map((x) => x.text),
+    ["In the results below, a target platform failed."]);
+  assert.deepEqual(problems(pkg({ gate: gate("1.1.0", true), jobs: [job("source", "OK")] }), "4.7"), []);
 });
 
 test("jobName says the package, platform, verdict and whether the job gates", () => {

@@ -145,6 +145,34 @@ export function firstFailure(p: Pkg): Job | null {
   return p.jobs.filter((j) => j.gating && sev(j.check) >= 3).sort((a, b) => sev(b.check) - sev(a.check))[0] ?? null;
 }
 
+// What is wrong with a package, in the order a maintainer should read it: why the gate turned its
+// version down, then the failed builds to look at. The gate's record names no job, and a job of the
+// same version may be a rebuild from after the decision, so no job is ever given as its reason.
+export type Problem = { text: string; job?: number; link?: string };
+export function problems(p: Pkg, gatingR: string | null): Problem[] {
+  const out: Problem[] = [], g = p.gate?.propagate === false ? p.gate : null;
+  if (g) {
+    const why = g.reasons.filter((r) => !r.ok).map((r) =>
+      r.rule === "build-status" ? "the source build failed"
+      : r.rule === "families" ? `no target platform passed on R ${gatingR}`
+      : r.rule === "deps" ? `it ${r.detail}` : `${r.rule}: ${r.detail ?? "failed"}`);
+    out.push({ text: `The gate turned down ${g.version} on ${g.decided_at.slice(0, 10)}: ${why.join("; ")}.` });
+  }
+  const f = p.failure, up = upstream(p);
+  if (f) {
+    // r-universe also rebuilds a commit it built before, so this need not be a newer commit.
+    const rebuilt = !!f.commit && p.jobs.some((j) => j.commit === f.commit);
+    const what = `${g ? "Separately, a" : "A"} ${rebuilt ? "later build of the same commit" : "newer commit"}`;
+    out.push({ text: `${what}, ${f.version} (${f.commit?.slice(0, 7)}), failed on ${f.config} before producing a build${up ? `, so the results below are for ${rebuilt ? "the build before it" : up}` : ""}.`,
+      job: f.job, link: "Open the failed job" });
+  }
+  const j = firstFailure(p);
+  if (j?.job) out.push({
+    text: `${g ? "Separately, in" : "In"} the results below, ${j.config === "source" ? "the source build" : "a target platform"} failed.${g ? " The gate may have judged an earlier run." : ""}`,
+    job: j.job, link: `Open the ${configName(j.config)} job (${j.check})` });
+  return out;
+}
+
 export type Standing = "current" | "blocked" | "never" | "behind";
 // All about the registry, not bioconductor.org. current: it has what upstream built; blocked: a
 // newer version failed the gate, so it keeps an older one; never: it has published nothing in this

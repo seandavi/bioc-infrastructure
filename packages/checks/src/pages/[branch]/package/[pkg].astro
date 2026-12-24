@@ -3,7 +3,7 @@ import Base from "../../../layouts/Base.astro";
 import { targets } from "../../../data.ts";
 import Info from "../../../components/Info.astro";
 import Key from "../../../components/Key.astro";
-import { HELP, RULE_HELP, REPO_TITLE, ago, cls, configName, firstFailure, jobName, legacyReport, note, onSite, parseConfig, slug, standing, upstream } from "../../../lib.ts";
+import { HELP, RULE_HELP, REPO_TITLE, ago, cls, jobName, legacyReport, note, onSite, parseConfig, problems, slug, standing, upstream } from "../../../lib.ts";
 import type { Pkg } from "../../../lib.ts";
 
 // Package names are unique across a version's repositories, so the path needs no repository.
@@ -33,16 +33,6 @@ const at = (os: string, line: string, arch: string) =>
 const extras = platform.filter((x) => x.c.kind !== "platform").map((x) => x.j);
 const rLine = (line: string) => p.jobs.find((j) => parseConfig(j.config).kind === "platform" && j.config.includes(`-${line}-`))?.r;
 
-const first = firstFailure(p);
-// Why the version in the headline is blocked. A failed job explains two of the gate's rules; for
-// the others (a missing dependency, say) the job is a separate problem, and is shown as one.
-const failed = s === "blocked" || (s === "never" && p.gate?.propagate === false) ? p.gate!.reasons.filter((r) => !r.ok) : [];
-// r-universe also rebuilds a commit it built before, so a later failure need not be a newer commit.
-const rebuilt = !!p.failure?.commit && p.jobs.some((j) => j.commit === p.failure!.commit);
-const JOB_RULES: Record<string, string> = { "build-status": "The source build failed.", families: `No target platform passed on R ${gating_r}.` };
-const cause = failed.map((r) => JOB_RULES[r.rule] ?? (r.rule === "deps" ? `${p.gate!.version} ${r.detail}.` : `${r.rule}: ${r.detail ?? "failed"}.`)).join(" ");
-const jobIsCause = !!first && first.version === p.gate?.version && failed.some((r) => r.rule in JOB_RULES);
-
 const headline = {
   current: `${p.published?.version} is in the new registry`,
   blocked: `${up} is blocked: the new registry keeps ${p.published?.version}`,
@@ -63,12 +53,9 @@ const base = import.meta.env.BASE_URL;
 
   <section class={`status ${s}`}>
     <h2>{headline}</h2>
-    {p.failure && <p>{rebuilt ? "A later build of the same commit" : "A newer commit"}, <span class="mono">{p.failure.version}</span> ({p.failure.commit?.slice(0, 7)}), failed on <b>{p.failure.config}</b> before producing a build{up && `, so the results below are for ${rebuilt ? "the build before it" : up}`}. <a class="go" href={`${base}job/?id=${p.failure.job}`}>Open the failed job →</a></p>}
-    {cause && !jobIsCause && <p>{cause}</p>}
-    {first && <p>{jobIsCause ? cause : `${cause ? "Separately" : "In the newest results"}, ${first.config === "source" ? "the source build" : "a target platform"} failed.`} <a class="go" href={`${base}job/?id=${first.job}`}>Open the {configName(first.config)} job ({first.check}) →</a></p>}
+    {problems(p, gating_r).map((x) => <p>{x.text} {x.job ? <a class="go" href={`${base}job/?id=${x.job}`}>{x.link} →</a> : <a href="#gate">Every rule it applied</a>}</p>)}
     <p>{usersGet}</p>
     {p.published && <p>The new registry published {p.published.version} {ago(p.published.published_at)} ({p.published.published_at.slice(0, 10)}).</p>}
-    {p.gate && !p.gate.propagate && <p>The gate turned down {p.gate.version} {ago(p.gate.decided_at)}. <a href="#gate">Every rule it applied</a></p>}
     {!p.jobs.length && <p>No builds recorded for this version.</p>}
   </section>
 
