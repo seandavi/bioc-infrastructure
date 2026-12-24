@@ -72,6 +72,35 @@ export function onSite(indexes: { repo: string; live: Map<string, string> | null
 export const legacyReport = (version: string, repo: string, pkg?: string) =>
   `${SITE}/checkResults/${version}/${slug(repo)}-LATEST/${pkg ? `${pkg}/` : ""}`;
 
+// A package's own page on bioconductor.org, given the repository bioconductor.org files it under.
+// Books have theirs elsewhere.
+export const landingPage = (version: string, repo: string, pkg: string) =>
+  repo === "books" ? `${SITE}/books/${version}/${pkg}/` : `${SITE}/packages/${version}/${repo}/html/${pkg}.html`;
+
+// ---------- finding a package ----------
+
+// packages.json, as this site's build writes it.
+export type PackageIndex = { branch: string; repo: string; packages: string[] }[];
+export type Hit = { pkg: string; branch: string; repo: string };
+
+// Packages whose name contains the text, whatever its case: the exact name first, then names that
+// start with it, then the rest, each by name with its branches together. An empty text finds nothing.
+export function searchPackages(index: PackageIndex, text: string): Hit[] {
+  const q = text.trim().toLowerCase();
+  if (!q) return [];
+  const rank = (pkg: string) => { const n = pkg.toLowerCase(); return n === q ? 0 : n.startsWith(q) ? 1 : 2; };
+  return index.flatMap(({ branch, repo, packages }) =>
+    packages.filter((pkg) => pkg.toLowerCase().includes(q)).map((pkg) => ({ pkg, branch, repo })))
+    .sort((a, b) => rank(a.pkg) - rank(b.pkg) || a.pkg.localeCompare(b.pkg));
+}
+
+// An address's query string with these parameters set, or removed when empty. Others stay.
+export function withParams(search: string, params: Record<string, string>): string {
+  const p = new URLSearchParams(search);
+  for (const [k, v] of Object.entries(params)) if (v) p.set(k, v); else p.delete(k);
+  return p.size ? `?${p}` : "";
+}
+
 export type Config =
   | { kind: "platform"; os: "linux" | "macos" | "windows"; line: "oldrel" | "release" | "devel"; arch: "x86_64" | "arm64" }
   | { kind: "source" | "bioccheck" | "wasm" | "other" };
