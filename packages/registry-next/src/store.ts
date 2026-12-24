@@ -215,12 +215,27 @@ export async function knownExternal(sql: Db, bioc_version: string): Promise<Set<
   return rows.length ? new Set(rows.map((r) => r.name as string)) : undefined;
 }
 
+// What the gate goes by changed here, for one version or for all, and r-universe may show nothing new for
+// hours (#230): the newest observation of the universe that builds it is to be planned again. `replan` is a new
+// value each time, and planned() clears only the one observe() read before it planned, so a change made while it
+// runs is planned by the next call. A version no universe builds is never planned.
+const planAgain = (tx: Db, bioc_version?: string) => tx`update bioc_versions set replan = gen_random_uuid()
+  where universe is not null ${bioc_version ? tx`and bioc_version = ${bioc_version}` : tx``}`;
+
+// observe() did all that `replan`, read before it planned, asked for.
+export async function planned(sql: Db, replan: string): Promise<void> {
+  await sql`update bioc_versions set replan = null where replan = ${replan}`;
+}
+
+// Replaces a version's names, and has it planned again whether they changed or not. refresh() calls this daily,
+// so that also bounds how long anything planAgain() was not called for can wait.
 export async function setKnownExternal(sql: Sql, bioc_version: string, names: string[]): Promise<void> {
   await sql.begin(async (tx) => {
     await tx`delete from known_external_deps where bioc_version = ${bioc_version}`;
     await tx`insert into known_external_deps (bioc_version, name)
       select ${bioc_version}, n from jsonb_array_elements_text(${tx.json(names)}) as n
       on conflict do nothing`;
+    await planAgain(tx, bioc_version);
   });
 }
 
@@ -376,9 +391,7 @@ export async function syncAssignments(sql: Sql, list = ASSIGNMENTS): Promise<boo
     const added = await tx`insert into assignments (bioc_version, package, builder)
       select w.bioc_version, w.package, w.builder from ${want} on conflict do nothing returning 1`;
     if (!gone.length && !added.length) return false;
-    await tx`update observations o set processed_at = null
-      from (select distinct on (universe) universe, digest from observations order by universe, obs_ts desc, seen_at desc) n
-      where (o.universe, o.digest) = (n.universe, n.digest)`;
+    await planAgain(tx);
     return true;
   }) as Promise<boolean>;
 }
@@ -390,7 +403,8 @@ export async function syncAssignments(sql: Sql, list = ASSIGNMENTS): Promise<boo
 // version's next revision, and its binaries. A package assigned to a builder is published by that builder
 // alone, and a pushed build only of a package assigned to its builder. The repository is an attribute (#259): the same
 // bytes under another one move the current row, and a new version supersedes the row wherever
-// it was. A no-op or a refusal leaves the revision alone.
+// it was. A no-op or a refusal leaves the revision alone. A new publication that is not observe()'s
+// has the version planned again, for the r-universe builds that wait for it.
 export async function publish(sql: Sql, p: PublishInput): Promise<{
   changed: boolean; publication_id: number; superseded?: number;
 }> {
@@ -432,6 +446,8 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
       from r
       returning id::float8 as id`;
     await insertBinaries(tx, row.id, p.binaries ?? []);
+    // Only observe() publishes r-universe's builds, and its plan has their dependents in it already.
+    if (p.origin !== "r-universe") await planAgain(tx, p.bioc_version);
     return cur ? { changed: true, publication_id: row.id, superseded: cur.id }
       : { changed: true, publication_id: row.id };
   }) as never;
@@ -747,12 +763,14 @@ export type Observation = {
   digest: string; r2_key: string; obs_ts: Date; processed_at: Date | null; recorded_at: Date | null;
   waiting_at: Date | null;   // when the plan its waiting builds were recorded from began (waiting.ts)
   read_at: Date;
+  replan: string | null;   // set: to be planned again, processed or not (planAgain())
 };
 
 // The universe's newest observation, as poll() archived it.
 export async function latestObservation(sql: Db, universe: string): Promise<Observation | undefined> {
-  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at from observations
-    where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
+  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at,
+      (select replan from bioc_versions v where v.universe = o.universe) as replan
+    from observations o where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
 }
 
@@ -810,6 +828,7 @@ export async function recordObservation(sql: Sql, o: {
   }) as Promise<boolean>;
 }
 
+// Planned again, it keeps the time it was first processed.
 export async function markProcessed(sql: Db, universe: string, digest: string): Promise<void> {
   await sql`update observations set processed_at = now()
     where universe = ${universe} and digest = ${digest} and processed_at is null`;

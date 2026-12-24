@@ -194,7 +194,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   nothing pending. `gone_total` counts the captures that expired upstream uncaptured, and
   `gone_last_7d` those settled gone in the last 7 days.
 - `observations`: each universe's newest observation; `processed_at` null while `observe` has not
-  finished it.
+  finished it. Planning it [again](#observing-r-universe) does not set it back.
 - `coverage`: the versions holding the `release` and `devel` roles: current publications by
   repository, and `blocked`, the packages whose latest gate decision in that version does not
   propagate, also counted by each rule that failed (`blocked_by_rule`; one package can fail
@@ -489,6 +489,12 @@ A package assigned to a builder of ours is left out of that plan, in the version
 jobs are recorded, and nothing of it is gated, published, topped up or moved
 ([Publishing a pushed build](#publishing-a-pushed-build)). When the assignments change, the newest
 observation of each universe is planned again.
+
+A package can also be waiting for something that r-universe's records do not show arriving. So a version's newest
+observation is planned again, by the next `observe()`, when `refresh` writes the version's known external names (daily,
+changed or not), and when anything but `observe()` publishes a new version of a package in it: a pushed build, or the
+annotation import ([#230](https://github.com/seandavi/bioc-infrastructure/issues/230)). A change made while an
+`observe()` runs is planned by the one after it.
 
 ### Builds that wait for a dependency
 
@@ -1247,26 +1253,39 @@ Deploys are manual, by the maintainer, from a clean checkout of `origin/main` (A
 
 ```bash
 git worktree add --detach ../deploy origin/main && cd ../deploy/packages/registry-next
+npm ci
 npx wrangler deployments status   # an untagged active version may hold changes not on main
-npm ci && npx wrangler deploy --tag "$(git rev-parse --short HEAD)"   # only when no migration is pending: see below
+npx wrangler deploy --tag "$(git rev-parse --short HEAD)"   # only when no migration is pending: else go on below
 ```
 
-The schema is applied by the Worker itself, and **before** the new code takes traffic: publishing and the
-repository files need it, while the code of before runs on the new schema (migrations only add). A version
-that is uploaded and not deployed answers at its preview URL, on the same database, bucket and secrets:
+When one is pending, do this instead of that last line. The schema is applied by the Worker itself, and
+**before** the new code takes traffic: publishing and the repository files need it, while the code of before
+runs on the new schema (migrations only add). A version that is uploaded and not deployed answers at its
+preview URL, on the same database, bucket and secrets:
 
 ```bash
 npx wrangler versions upload --tag "$(git rev-parse --short HEAD)"   # prints the Version ID and its preview URL
 V=…   # the Version ID
 curl -sf -X POST -H "x-maint-key: $MAINT_KEY" "https://${V%%-*}-bioc-registry-next.seandavi.workers.dev/admin/migrate"
-npx wrangler versions deploy "$V@100%" --yes
+npx wrangler versions deploy "$V@100%" --yes   # only when the migrations are applied
 ```
 
-Call it from one place only: two calls at once can leave an `online` migration recorded and its index
-missing. The answer lists the migrations that call applied; go on only when it is not an error (call it
-again if it is) and the ids expected are in `schema_migrations`. The cron keeps running the deployed version until the last line. That line does not
-change routes or cron triggers: a change to those in `wrangler.jsonc` needs `wrangler triggers deploy` too.
-When no migration is pending, `npx wrangler deploy` as above does it all.
+Call `/admin/migrate` from one place only: two calls at once can leave an `online` migration recorded and its
+index missing. The answer lists the migrations that call applied; go on only when it is not an error (call it
+again if it is) and the ids expected are in `schema_migrations`. The cron keeps running the deployed version
+until the last line. That line does not change routes or cron triggers: a change to those in `wrangler.jsonc`
+needs `wrangler triggers deploy` too.
+
+The deploy that applies `0026_replan` has one more step. The Worker it replaces does not ask for packages to be
+[planned again](#observing-r-universe) when it adds a dependency they wait for, and a tick it began can go on for
+15 minutes after the deploy. So 20 minutes after the last line above, refresh once:
+
+```bash
+curl -sf -X POST -H "x-maint-key: $MAINT_KEY" "https://bioc-registry-next.seandavi.workers.dev/admin/refresh"
+```
+
+The next tick then plans every version whose `known` in the answer is a number; call it again for one that says
+`failed`. Without this step the daily refresh does the same, up to a day later.
 
 | Resource | Name |
 |---|---|

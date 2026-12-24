@@ -14,7 +14,7 @@ import { binaryIn, ingestSource, openArtifact, storeObject } from "./ingest.ts";
 import type { SourceExtra } from "./ingest.ts";
 import {
   REPOS,
-  addBinaries, biocVersions, currentPublications, knownExternal, latestObservation, markProcessed, newestRepos, publish,
+  addBinaries, biocVersions, currentPublications, knownExternal, latestObservation, markProcessed, newestRepos, planned, publish,
   recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab, setKnownExternal, versionsWithoutVocab,
 } from "./store.ts";
 import { parseBiocViewsVocab } from "./metadata.ts";
@@ -293,7 +293,7 @@ export async function observe(
   const obs = await latestObservation(sql, universe);
   if (!obs) throw new Error(`no observation of ${universe}: poll it first`);
   const { digest } = obs;
-  if (obs.processed_at && obs.waiting_at) return { status: "unchanged", digest };
+  if (obs.processed_at && obs.waiting_at && !obs.replan) return { status: "unchanged", digest };
   const versions = await biocVersions(sql);
   if (!versions.some((v) => v.universe)) throw new Error("no Bioconductor versions yet: run refresh first");
   const records = await readObservation<ObsRecord[]>(env.BUCKET, obs.r2_key);
@@ -392,12 +392,13 @@ export async function observe(
     for (const p of plans)
       for (const x of pubs[p.bioc_version] ?? []) repos.set(`${p.bioc_version}\0${x.repo}`, [p.bioc_version, x.repo]);
   const written = await write([...repos.values()]);
-  // ponytail: a candidate whose bytes are gone for good keeps its observation unprocessed, so each
+  // ponytail: a candidate whose bytes are gone for good keeps its observation to be planned, so each
   // call re-reads it until a newer observation replaces it (a few hours at most).
   if (!remaining) await markProcessed(sql, universe, digest);
-  // Last, so that a failure here holds up nothing above; the next call then does it again.
+  // After that, so that a failure here holds up nothing above; the next call then does it again.
   await recordWaiting(sql, { universe, digest, planned_at: obs.read_at }, [...buildsShown(records, versions)].flatMap(([bioc_version, recs]) =>
     [...recs.values()].map((r) => ({ bioc_version, package: r.Package!, src_sha256: r._sha256! }))), plans.flatMap((p) => p.waiting));
+  if (!remaining && obs.replan) await planned(sql, obs.replan);
   return {
     status: remaining ? "partial" : "processed", digest, published, topped_up, failed, remaining,
     touched: [...touched.values()], written,
