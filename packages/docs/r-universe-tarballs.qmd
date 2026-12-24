@@ -93,9 +93,9 @@ with plain `R CMD build`.
 - **`extra/` is not a contract.** Nothing on bioconductor.org should link to an `extra/` path or
   depend on its layout. The manual, NEWS and citation are documents with their own public URLs,
   whichever builder made the tarball.
-- **Bioconductor should render its own manual, citation and NEWS** from the source tarball. This is
-  proposed, not built:
-  [#353](https://github.com/seandavi/bioc-infrastructure/issues/353).
+- **Bioconductor should render its own manual, citation and NEWS** from the source tarball. A
+  script in `packages/registry-next` (`scripts/render-docs.py`) does this for one tarball; nothing runs it
+  or stores the results yet: [#353](https://github.com/seandavi/bioc-infrastructure/issues/353).
 
 Vignettes are different: rendering one again needs the package, its dependencies and the time to
 run its code, so their theme has to be fixed in the build.

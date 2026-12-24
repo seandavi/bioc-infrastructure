@@ -74,6 +74,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `scripts/sample-catalog.ts` | CI only: the catalog of a small sample bucket, for the `frictionless` validator |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
+| `scripts/render-docs.py`, `scripts/render-docs.Dockerfile` | one source tarball's reference manual, citation and plain-text NEWS, rendered in a container; run by hand so far, and nothing stores the result ([below](#rendered-documents)) |
 | `scripts/install-canary.R` | the daily check that what the repositories list installs and loads ([below](#install-canary)) |
 | `scripts/db-loss.py` | how often the database connection is lost, as a client and as the Worker sees it |
 | `src/testproxy.ts` | a TCP proxy that cuts a test's database connections at a given statement |
@@ -249,9 +250,13 @@ listing rule allows ([Linux binaries](#linux-binaries)).
 `materializeVersions` writes `packages/versions.json`:
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
 md5 differs from the stored etag, so unchanged files keep their etag. The repository's
-[pointers](#package-file-pointers) are written first, then `index.json`, so `PACKAGES` and `VIEWS`
-never name a file the Worker cannot resolve. The files are never edited by hand and never read
-back to decide anything.
+new [pointers](#package-file-pointers) are written first, then `index.json`, then the other files, and
+the pointers of files no longer served are deleted last, so a rewrite that stops partway has not
+deleted a pointer that `PACKAGES` or `VIEWS` still needs. That holds for one rewrite at a time: of two
+that overlap, one can delete a pointer the other's indexes need
+([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). `PACKAGES` and `VIEWS` can also
+name a file the budget left without a pointer, which the Worker resolves through `index.json`. The
+files are never edited by hand and never read back to decide anything.
 
 `index.json` is an object keyed by package name; each value is the package's current `RepoRow`
 (`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
@@ -310,13 +315,15 @@ is the docs site's
 writes, and which the edge Worker's tests read from a copy.
 
 `src/filestore.ts` alone writes and reads them: `publishFile`, `unpublishFile`, `resolveFile`,
-and `syncFiles`, which `materialize` calls with the repository's files (`packageFiles()`: each
+and the two halves of a rewrite, `publishChanged` and `unpublishStale`. `materialize` calls the
+first with the repository's files (`packageFiles()`: each
 described source, each binary in every directory it lands in, listed in `PACKAGES` or not, and the
 superseded sources of the packages at home in the repository, the repository of their current
-publication, else of their newest). It publishes what is new or changed, then deletes what is no
-longer served, at most a budget of changes per call: 1,000 shared by the repositories one call
-rewrites (`observe`, `binary-checks`, `import-legacy`, the cron's observe step), or `pointers` on
-`/admin/materialize`. What is left is
+publication, else of their newest) to publish what is new or changed, then writes the index files,
+then calls the second to delete what is no longer served. Together they make at most a budget of
+changes per call, and delete nothing while a new pointer is left to write. The budget is 1,000
+shared by the repositories one call rewrites (`observe`, `binary-checks`, `import-legacy`, the
+cron's observe step), or `pointers` on `/admin/materialize`. What is left is
 `pending` in `pointer_sync`, which `/status` reports.
 
 **Backfill.** After the deploy that adds pointers, `POST /admin/migrate` (0014 adds
@@ -1297,6 +1304,25 @@ gh workflow run registry-next-binary-check.yml --ref BRANCH -f dry_run=true -f l
 
 `registry-next / test` runs the first on every pull request. The last one's results are the run's artifacts,
 `binary-check-x86_64` and `binary-check-aarch64`.
+
+## Rendered documents
+
+`scripts/render-docs.py` makes the reference manual, the citation and plain-text NEWS of one source tarball
+([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)). Each is made in a container of its own, because help
+pages and `CITATION` files run the package's code. Before it writes a document it checks that:
+
+- the container ended with success, in time, and wrote at most 64 MiB;
+- `manual.pdf` starts with `%PDF-` and ends with `%%EOF`;
+- `citation.html` and `NEWS` are valid UTF-8, are not blank and hold no NUL.
+
+`render.json` records what failed and why. Only NEWS can be recorded as absent (`none`): the package has no NEWS file, or
+only blank ones. When the file to use cannot be read, or has a NUL in it, that is a failure.
+
+These checks find a document that was cut short or is something else. They do not promise that:
+
+- **it is safe.** `citation.html` is HTML written by the package's authors, scripts included, and is not sanitized. A page
+  that includes it trusts them, as bioconductor.org does today. `manual.pdf` may hold links and actions of theirs.
+- **it is right.** The PDF is not parsed, the HTML is not validated, and the package's own code can write any text into its own documents.
 
 ## Development
 

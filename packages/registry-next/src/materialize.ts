@@ -6,7 +6,7 @@ import {
   LINUX_ARCHS, MAC_X86_DIR, described, linuxDir, macArmDir, matchSel, packagesDcf, packagesFields, packagesRecords,
   parseRepoDir, rMinor, viewsDcf,
 } from "./dcf.ts";
-import { syncFiles } from "./filestore.ts";
+import { publishChanged, unpublishStale } from "./filestore.ts";
 import type { PackageFile } from "./filestore.ts";
 import { packagesRds } from "./rds.ts";
 import { gateFamily } from "./gate.ts";
@@ -93,12 +93,15 @@ export async function materialize(
   const base = `packages/${bioc_version}/${repo}/`;
   const written: string[] = [];
 
-  // Pointers first: PACKAGES and VIEWS name files, and a reader resolves a file by its pointer.
+  // New pointers first: PACKAGES and VIEWS name files, and a reader resolves a file by its pointer.
+  // Stale ones last, once no index names their files. Until then they count as pending, so a
+  // rewrite that stops in between leaves that said.
   const files = packageFiles(bioc_version, repo, rows, await archivedSources(sql, bioc_version, repo));
-  await setPointersPending(sql, bioc_version, repo, await syncFiles(bucket, `${bioc_version}/${repo}/`, files, budget));
+  const { left, stale } = await publishChanged(bucket, `${bioc_version}/${repo}/`, files, budget);
+  await setPointersPending(sql, bioc_version, repo, left + stale.length);
 
-  // index.json before PACKAGES and VIEWS: serving falls back to it for a file with no pointer
-  // yet, so a reader never sees an index naming a file it cannot serve.
+  // index.json before PACKAGES and VIEWS: serving falls back to it for a file the budget left
+  // without a pointer, so the indexes may name those too (until #330 removes the fallback).
   await put(bucket, `${base}index.json`, JSON.stringify(Object.fromEntries(rows.map((r) => [r.package, r]))),
     "application/json", written);
 
@@ -125,6 +128,7 @@ export async function materialize(
   }));
   await put(bucket, `${base}VIEWS`, viewsDcf(rows, (await biocVersion(sql, bioc_version))?.r_minor ?? null), TEXT, written);
   written.push(...await materializeChecks(bucket, sql, bioc_version, repo));
+  if (stale.length) await setPointersPending(sql, bioc_version, repo, left + await unpublishStale(bucket, stale, budget));
   return written.sort();
 }
 

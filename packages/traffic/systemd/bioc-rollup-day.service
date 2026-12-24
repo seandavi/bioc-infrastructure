@@ -16,7 +16,8 @@ Environment=PATH=/home/davsean/.local/bin:/usr/bin:/bin
 ExecStart=/home/davsean/.local/bin/just rollup hour --since-yesterday
 ExecStart=/home/davsean/.local/bin/just rollup day --since-yesterday
 ExecStart=/home/davsean/.local/bin/just rollup-upload
-# Incremental: seconds for the tiers, minutes for the 90 d window_clients scan. A --full
-# day rebuild (~48 min) is run by hand, not here.
+# Incremental: seconds for the tiers, minutes for the 30 d and 90 d window_clients scans, with
+# the day tier in v0. The 90 d scan in v1 has not been measured: do that (README, "Moving the
+# day tier to v1") before --full. A --full day rebuild (~48 min in v0) is run by hand, not here.
 TimeoutStartSec=1h
 Nice=10
