@@ -7,8 +7,10 @@
 --                           ip_version, ip_first, ip_last, asn, as_org, country. Non-overlapping
 --                           ranges covering each address space, NULLs where DB-IP has nothing,
 --                           so one ASOF join is an exact lookup.
---   dbip_release_for(d)     the release in effect on date d: the latest at or before d's month,
---                           else the earliest (CloudFront-era dates predate every release)
+--   dbip_release_for(d)     the release in effect on date d: the latest of those built by d, else
+--                           the first one built (CloudFront-era dates predate every release). A
+--                           new release never changes the answer for a day already over, so a
+--                           stored v1 rollup and a later scan of the same days agree
 --   crawler_ranges(date)    Google, Bing, OpenAI, Anthropic published prefixes as fetched on
 --                           date ('2026-10-23'; '*' for every fetch): fetched, operator, list,
 --                           creation_time, prefix, ip_version, ip_first, ip_last. CIDRs, so
@@ -60,12 +62,17 @@ CREATE OR REPLACE MACRO ip_join_(hi, lo) AS (hi::UHUGEINT << 64) | lo;
 CREATE OR REPLACE MACRO dbip(release) AS TABLE
 SELECT dbip_release, ip_version, ip_join_(first_hi, first_lo) AS ip_first,
        ip_join_(last_hi, last_lo) AS ip_last, asn, as_org, country
-FROM read_parquet(ipref_root() || '/dbip/dbip-' || release || '.parquet');
+FROM read_parquet(ipref_root() || '/dbip/dbip-' || release || '*.parquet');
 
+-- Files are dbip-<release>.built-<UTC date>.parquet; the releases from before the date was
+-- recorded (2026-09, 2026-10) are dbip-<release>.parquet and count from the first of their month.
+-- The date is in the name because glob() needs no files, and anything else would fail to load.
 CREATE OR REPLACE MACRO dbip_release_for(d) AS (
-    SELECT coalesce(max(r) FILTER (WHERE r <= strftime(CAST(d AS DATE), '%Y-%m')), min(r))
-    FROM (SELECT regexp_extract(file, 'dbip-([0-9]{4}-[0-9]{2})\.parquet$', 1) AS r
-          FROM glob(ipref_root() || '/dbip/dbip-*.parquet')));
+    SELECT coalesce(max(r) FILTER (WHERE built <= CAST(d AS DATE)), arg_min(r, (built, r)))
+    FROM (SELECT f.r, CAST(coalesce(nullif(f.built, ''), f.r || '-01') AS DATE) AS built
+          FROM (SELECT regexp_extract(file, 'dbip-([0-9]{4}-[0-9]{2})(?:\.built-([0-9-]{10}))?\.parquet$',
+                                      ['r', 'built']) AS f
+                FROM glob(ipref_root() || '/dbip/dbip-*.parquet'))));
 
 CREATE OR REPLACE MACRO crawler_fetch_for(d) AS (
     SELECT coalesce(max(f) FILTER (WHERE f <= strftime(CAST(d AS DATE), '%Y-%m-%d')), min(f))
