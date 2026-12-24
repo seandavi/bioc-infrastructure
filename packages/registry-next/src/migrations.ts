@@ -603,6 +603,15 @@ create table retention_reports (
 create unique index retention_reports_open on retention_reports (kind) where finished_at is null;
 `,
   },
+  {
+    id: "0026_replan",
+    sql: `
+-- Set, to a new value each time, when what the gate goes by changed in the registry itself (planAgain(),
+-- store.ts, #230): the newest observation of the version's universe is then planned again. observe() sets it
+-- back to null, if it is still the value it read before it planned.
+alter table bioc_versions add column replan uuid;
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so

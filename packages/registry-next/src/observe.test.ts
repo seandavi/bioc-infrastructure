@@ -11,7 +11,7 @@ import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
 import type { Assignment } from "./record.ts";
 import {
-  biocVersions, biocViewsVocab, jobDoc, knownExternal, latestObservation, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
+  biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
   setKnownExternal, statusSnapshot,
 } from "./store.ts";
 import { materialize, materializeChecks } from "./materialize.ts";
@@ -897,7 +897,7 @@ test("a waiting build is replaced when r-universe shows another, also one that f
 test("observe: an observation processed before waiting builds were recorded is planned once more; a failure to record them loses nothing", async () => {
   await db.sql`delete from waiting_builds`;
   await db.sql`update observations set waiting_at = null`;
-  assert.ok((await latestObservation(sql, "bioc-release"))!.processed_at);
+  assert.equal((await db.sql`select 1 from observations where processed_at is null and universe = 'bioc-release'`).length, 0);
   assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "processed");
   assert.equal((await waitingFiles("Repl")).length, 1);
   assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "unchanged");
@@ -906,7 +906,7 @@ test("observe: an observation processed before waiting builds were recorded is p
   try {
     await assert.rejects(observe324([fine]), /waiting_files/);
     assert.ok((await current("3.24")).includes("bioc/Fine@1.0"));
-    assert.ok((await latestObservation(sql, "bioc-release"))!.processed_at, "published, and processed");
+    assert.equal((await db.sql`select 1 from observations where processed_at is null and universe = 'bioc-release'`).length, 0, "published, and processed");
   } finally {
     await db.sql`alter table waiting_files_away rename to waiting_files`;
   }
@@ -956,7 +956,7 @@ test("observe: a two-level chain is published once its bottom is seeded, with no
     await source("bioc-release", "Middle", "1.0", { imports: ["Bottom"] }),
     await source("bioc-release", "Bottom", "1.0", { _jobs: [{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" }] }),
   ]);
-  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  const look = (limit?: number) => observe(env, sql, "bioc-release", { fetch: ru, limit });
   assert.deepEqual([(await look()).published, (await look()).status], [[], "unchanged"]);
   const [blocked] = await db.sql`select reasons from gate_decisions where package = 'Middle' order by id desc limit 1`;
   assert.match(blocked.reasons.find((x: { rule: string; ok: boolean }) => x.rule === "deps" && !x.ok).detail, /Bottom/);
@@ -970,9 +970,13 @@ test("observe: a two-level chain is published once its bottom is seeded, with no
   await seed("3.23", "1.0", "bioconductor");
   await seed("3.25", "1.0", "bioconductor");
   assert.equal((await look()).status, "unchanged", "another version's publication");
+  const observations = async () => (await statusSnapshot(sql)).observations;
+  const before = await observations();
   await seed("3.24", "1.0", "bioconductor");
-  const again = await look();
-  assert.deepEqual([again.digest, again.status, again.published!.map((p) => p.package)], [digest, "processed", ["Middle", "Top"]]);
+  assert.deepEqual(await observations(), before, "/status still has it processed, so its age is no lag");
+  const again = async (limit?: number) => { const r = await look(limit); return [r.digest, r.status, r.published!.map((p) => p.package)]; };
+  assert.deepEqual(await again(1), [digest, "partial", ["Middle"]]);
+  assert.deepEqual(await again(), [digest, "processed", ["Top"]], "what the limit left is not forgotten");
   assert.equal((await look()).status, "unchanged", "its own publications do not have it planned again");
   assert.equal((await seed("3.24", "1.0", "bioconductor")).changed, false);
   assert.equal((await look()).status, "unchanged", "nor does publishing what is there");
@@ -994,4 +998,18 @@ test("observe: a new external name publishes what waits for it, with no new obse
   assert.equal((await look()).status, "unchanged");
   await setKnownExternal(sql, "3.24", ["Matrix"]);
   assert.equal((await look()).status, "processed", "a name that is gone changes the set too");
+});
+
+test("observe: a dependency that arrives while it runs is planned by the next call", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Overlap", "1.0", { imports: ["lateCran"] })]);
+  // Committed after the call read what the gate goes by, and before it marks the observation processed: once
+  // in the observation's first plan, and once in a plan that an earlier change asked for.
+  const during = (names: string[]) => observe(env, sql, "bioc-release",
+    { fetch: ru, write: async () => { await setKnownExternal(sql, "3.24", names); return []; } });
+  assert.deepEqual((await during(["Matrix", "other"])).published, []);
+  assert.deepEqual((await during(["Matrix", "lateCran"])).published, []);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["Overlap"]);
+  assert.equal((await look()).status, "unchanged");
 });

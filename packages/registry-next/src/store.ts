@@ -215,16 +215,12 @@ export async function knownExternal(sql: Db, bioc_version: string): Promise<Set<
   return rows.length ? new Set(rows.map((r) => r.name as string)) : undefined;
 }
 
-// The newest observation of the universe that builds a version, or of every universe, is to be planned
-// again by the next observe(): what the gate goes by changed here, and r-universe may show nothing new
-// for hours (#230). A version no universe builds has none.
-// ponytail: an observe() that is already running planned from before the change and still marks its
-// observation processed, so its packages then wait for the next observation or change. The cron's steps
-// take turns; only a call by hand overlaps. If that matters, count the changes and have it compare.
-const planAgain = (tx: Db, bioc_version?: string) => tx`update observations o set processed_at = null
-  from (select distinct on (universe) universe, digest from observations order by universe, obs_ts desc, seen_at desc) n
-  where (o.universe, o.digest) = (n.universe, n.digest)
-    ${bioc_version ? tx`and o.universe = (select universe from bioc_versions where bioc_version = ${bioc_version})` : tx``}`;
+// What the gate goes by changed here, for one version or for all, and r-universe may show nothing new for
+// hours (#230): the newest observation of the universe that builds it is to be planned again. `replan` is a new
+// value each time, and observe() clears only the one it read before it planned, so a change made while it runs
+// is planned by the next call. A version no universe builds is never planned.
+const planAgain = (tx: Db, bioc_version?: string) => tx`update bioc_versions set replan = gen_random_uuid()
+  where universe is not null ${bioc_version ? tx`and bioc_version = ${bioc_version}` : tx``}`;
 
 // Replaces a version's names. Only a changed set is planned again: refresh() calls this daily.
 export async function setKnownExternal(sql: Sql, bioc_version: string, names: string[]): Promise<void> {
@@ -756,12 +752,14 @@ export type Observation = {
   digest: string; r2_key: string; obs_ts: Date; processed_at: Date | null; recorded_at: Date | null;
   waiting_at: Date | null;   // when the plan its waiting builds were recorded from began (waiting.ts)
   read_at: Date;
+  replan: string | null;   // set: to be planned again, processed or not (planAgain())
 };
 
 // The universe's newest observation, as poll() archived it.
 export async function latestObservation(sql: Db, universe: string): Promise<Observation | undefined> {
-  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at from observations
-    where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
+  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at,
+      (select replan from bioc_versions v where v.universe = o.universe) as replan
+    from observations o where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
 }
 
@@ -819,8 +817,10 @@ export async function recordObservation(sql: Sql, o: {
   }) as Promise<boolean>;
 }
 
-export async function markProcessed(sql: Db, universe: string, digest: string): Promise<void> {
-  await sql`update observations set processed_at = now()
+// `replan` is the observation's as it was read before planning: one set since then stays.
+export async function markProcessed(sql: Db, universe: string, digest: string, replan: string | null): Promise<void> {
+  await sql`with r as (update bioc_versions set replan = null where replan = ${replan})
+    update observations set processed_at = now()
     where universe = ${universe} and digest = ${digest} and processed_at is null`;
 }
 
