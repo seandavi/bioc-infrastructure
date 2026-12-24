@@ -33,7 +33,9 @@ Kept in their own repositories, because something about them has to differ
 **Green means the check ran and its blocking assertions passed, not that there were no
 findings.** The one report-only check (accessibility on bioc-website PRs, non-blocking until
 its baseline is clean) stays green while carrying findings; its step summary lists them.
-Everything else is blocking: red means broken or stale.
+Everything else is blocking: red means broken or stale. One green can also mean "not checked":
+**edge / dev check** stays green, with "Not verified" in its run summary, when GitHub's API could
+not be read to tell whether dev was deployed.
 
 | Package | What it watches | Badge |
 |---|---|---|
@@ -47,7 +49,7 @@ Everything else is blocking: red means broken or stale.
 | edge | tests | [![edge / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-test.yml) |
 | edge | daily black-box probe of bioconductor.org | [![edge / health](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml) |
 | edge | daily parity with master.bioconductor.org, until master retires | [![edge / parity](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-parity.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-parity.yml) |
-| edge | after each deploy to dev.bioconductor.org: known URLs answer, a package installs | [![edge / dev check](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-dev-check.yml/badge.svg?branch=main)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-dev-check.yml) |
+| edge | after a merge that changes the Worker is deployed to dev.bioconductor.org: known URLs answer, a package installs. Green can also mean "Not verified": see above | [![edge / dev check](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-dev-check.yml/badge.svg?branch=main)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-dev-check.yml) |
 | traffic | script self-checks | [![traffic / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/traffic-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/traffic-test.yml) |
 | health | collector rules | [![health / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/health-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/health-test.yml) |
 | health | daily: what should be published is in registry-next | [![health / expected](https://github.com/seandavi/bioc-infrastructure/actions/workflows/health-expected.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/health-expected.yml) |

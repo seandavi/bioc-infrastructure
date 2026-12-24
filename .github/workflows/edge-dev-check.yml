@@ -1,9 +1,10 @@
-# After each deploy of dev.bioconductor.org, checks that it still answers as it should. A merge that
-# changes the Worker is deployed there by Cloudflare Workers Builds. This waits for that deploy, then
-# requests the URLs in packages/edge/dev-check-urls.tsv and installs a package with BiocManager.
-# Red in "deploy" means that commit's deploy failed or was not seen within 15 minutes, and dev was
-# not checked. Red in "check" means dev answered wrongly. If GitHub's API could not be read, the run
-# is green with a warning and "check" is skipped: nothing was verified, and nothing is known broken.
+# Checks dev.bioconductor.org after a merge that changes the Worker, which Cloudflare Workers Builds
+# deploys there. This waits for that deploy, then requests the URLs in packages/edge/dev-check-urls.tsv
+# and installs a package with BiocManager.
+# Red in "deploy" means that commit's deploy failed or was not seen to finish within 15 minutes, and
+# dev was not checked. Red in "check" means a URL answered wrongly or the package did not install. If
+# GitHub's API could not be read, the run is green with a warning and "check" is skipped: nothing was
+# verified, and nothing is known broken.
 # Nothing here touches production.
 name: edge / dev check
 on:

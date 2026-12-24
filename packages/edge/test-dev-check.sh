@@ -41,9 +41,11 @@ check "unexpected 404"         0 "10 minutes" verdict 200 text/html "404|text/ht
 check "no answer"              0 "status 000" verdict 200 text/html "000|||0"
 check "wrong type"             0 "type 'application/octet-stream'" verdict 200 text/html "200|application/octet-stream||12"
 check "empty body"             0 "empty body" verdict 200 text/html "200|text/html||0"
-check "range"                  0 ok verdict 206 application/gzip "206|application/gzip||100"
+check "range"                  0 ok verdict 206 application/gzip "206|application/gzip||100|bytes 0-99/300"
 check "range ignored"          0 "status 200" verdict 206 application/gzip "200|application/gzip||9999"
-check "range too long"         0 "9999 bytes" verdict 206 application/gzip "206|application/gzip||9999"
+check "range too long"         0 "9999 bytes" verdict 206 application/gzip "206|application/gzip||9999|bytes 0-99/9999"
+check "range, other bytes"     0 "sent 'bytes 100-199/300'" verdict 206 application/gzip "206|application/gzip||100|bytes 100-199/300"
+check "range not named"        0 "sent ''" verdict 206 application/gzip "206|application/gzip||100|"
 check "redirect"               0 ok verdict 301 /help/ "301||https://dev.example/help/|0"
 check "redirect elsewhere"     0 "redirects to" verdict 301 /help/ "301||https://other.example/help/|0"
 
@@ -56,7 +58,17 @@ check "a cut transfer fails"   1 "curl exit 18" check_urls
 curl_exit=0
 check "a whole one does not"   0 "1 URLs on https://dev.example, 0 wrong" check_urls
 
-probe() { [[ $1 == /good || "$*" == "/part -r 0-99" ]] && echo "$([[ $1 == /part ]] && echo 206 || echo 200)|text/html||100" || echo "404|text/html||9"; }
+# The range comes from the headers of the last answer: curl prints those of a retried one too.
+printf '206\tapplication/gzip\t/part\n' >"$URLS"
+curl() { printf 'HTTP/1.1 %s\r\n%s\r\n\r\n' "${answers[@]}"; printf '206|application/gzip||100'; }
+answers=("206 Partial Content" "Content-Range: bytes 0-99/300")
+check "the right bytes"        0 "1 URLs on https://dev.example, 0 wrong" check_urls
+answers=("206 Partial Content" "Content-Range: bytes 100-199/300")
+check "the wrong bytes fail"   1 "sent 'bytes 100-199/300'" check_urls
+answers=("503 Unavailable" "Content-Range: bytes 0-99/300" "206 Partial Content" "X-Other: 1")
+check "a retried answer's range does not count" 1 "sent ''" check_urls
+
+probe() { [[ $1 == /good || "$*" == "/part -r 0-99" ]] && echo "$([[ $1 == /part ]] && echo 206 || echo 200)|text/html||100|bytes 0-99/300" || echo "404|text/html||9"; }
 printf '# comment\n\n200\ttext/html\t/good\n206\ttext/html\t/part\n404\ttext/html\t/gone\n' >"$URLS"
 check "all right"              0 "3 URLs on https://dev.example, 0 wrong" check_urls
 printf '200\ttext/html\t/gone\n200\ttext/html\t/good\n' >"$URLS"

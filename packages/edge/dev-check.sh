@@ -56,18 +56,21 @@ wait_deploy() {
   return 1
 }
 
-# probe <path> [curl args] -> "status|content type|redirect target|bytes", and curl's exit code:
+# probe <path> [curl args] -> "status|content type|redirect target|bytes|content range", and curl's exit code:
 # a transfer cut short prints a good line too.
 # --retry repeats timeouts and 5xx, not a 404, which dev caches for 10 minutes.
 probe() {
-  curl -s -o /dev/null --max-time 60 --retry 2 --retry-delay 5 -A "$UA" "${@:2}" \
-    -w '%{http_code}|%{content_type}|%{redirect_url}|%{size_download}' "$DEV$1"
+  curl -s -o /dev/null -D - --max-time 60 --retry 2 --retry-delay 5 -A "$UA" "${@:2}" \
+    -w '%{http_code}|%{content_type}|%{redirect_url}|%{size_download}' "$DEV$1" |
+    # The headers of each attempt, then the -w line. (curl's own %header{} needs 7.84.)
+    awk '{ sub(/\r$/, "") } /^HTTP\// { range = "" } tolower($1) == "content-range:" { range = $2 " " $3 }
+      { line = $0 } END { print line "|" range }'
 }
 
 # verdict <want status> <want type or target> <probe line> -> ok, or what is wrong
 verdict() {
-  local status type to bytes
-  IFS='|' read -r status type to bytes <<<"$3"
+  local status type to bytes range
+  IFS='|' read -r status type to bytes range <<<"$3"
   if [[ $status != "$1" ]]; then
     echo "status $status, expected $1"
     [[ $status != 404 ]] || echo "         (dev caches a 404 for 10 minutes: if this was just fixed, run again after that)"
@@ -77,6 +80,8 @@ verdict() {
     echo "type '$type', expected $2"
   elif [[ $status == 206 && $bytes != 100 ]]; then
     echo "$bytes bytes for a range of 100"
+  elif [[ $status == 206 && $range != 'bytes 0-99/'* ]]; then
+    echo "asked for bytes 0-99, sent '$range'"
   elif [[ $bytes == 0 ]]; then
     echo "empty body"
   else
