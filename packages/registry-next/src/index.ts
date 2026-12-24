@@ -15,7 +15,6 @@ import { linuxDir, normArch } from "./dcf.ts";
 import { build, caller, pushBuild, pushFile, pushOutput, readRecord } from "./push.ts";
 import { BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
-import { captureKey } from "./capture.ts";
 import { captureResponse } from "./compress.ts";
 import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, isObservation, jobDoc, knownExternal, observationsSince,
@@ -587,6 +586,7 @@ for (const base of ["/raw", ""]) for (const k of CAPTURES)
 
 // ---------- observations ----------
 
+const SNAPSHOT = Object.fromEntries(["application/gzip", "application/json"].map((t) => [t, { schema: z.string().openapi({ format: "binary" }) }]));
 app.openapi(createRoute({
   method: "get", path: "/raw/obs/{universe}/{day}/{file}",
   summary: "One archived r-universe snapshot, as stored: gzipped when the name ends in .gz, else JSON",
@@ -595,11 +595,14 @@ app.openapi(createRoute({
     universe: z.enum(UNIVERSES),
     day: z.string().regex(/^dt=\d{4}-\d\d-\d\d$/).openapi({ example: "dt=2026-12-24" }),
     file: z.string().regex(/^[\w:.-]+\.json(\.gz)?$/).openapi({ example: "2026-12-24T01:45:41.714Z-0123456789ab.json.gz" }),
+  }), headers: z.object({
+    range: z.string().optional().openapi({ description: "One byte range. Anything else is ignored, and the snapshot sent whole.", example: "bytes=0-1023" }),
   }) },
   responses: {
-    200: { content: Object.fromEntries(["application/gzip", "application/json"].map((t) => [t, { schema: z.string().openapi({ format: "binary" }) }])),
-      description: "The snapshot, whole or by byte range" },
+    200: { content: SNAPSHOT, description: "The whole snapshot" },
+    206: { content: SNAPSHOT, description: "The byte range asked for, named in Content-Range" },
     404: json(Err, "Not a snapshot that /v1/observations lists"),
+    416: { description: "The range starts past the end; Content-Range has the size. No body" },
   },
 }), async (c) => {
   const { universe, day, file } = c.req.valid("param"), key = `obs/${universe}/${day}/${file}`;
@@ -616,7 +619,9 @@ app.openapi(createRoute({
 reads(createRoute({
   method: "get", path: "/v1/observations",
   summary: "The archived r-universe snapshots, oldest first, each with where it is served",
-  description: "A snapshot is archived when a universe's package records changed. One identical to an earlier one replaces it here, under its new time and address.",
+  description: "A snapshot is archived when a universe's package records changed. One identical to an earlier one replaces it here, under its new time and address. "
+    + "since filters by time and is not a change feed: a snapshot can be listed after a newer one, and a reader already past its time never gets it. "
+    + "To keep up, ask again from well before the newest one you have, and leave out each url you have seen.",
   request: { query: z.object({
     universe: z.enum(UNIVERSES).optional().openapi({ description: "Only this r-universe universe's" }),
     since: z.union([z.iso.date(), z.iso.datetime()]).default("1970-01-01")
@@ -665,11 +670,11 @@ app.openapi(createRoute({
 reads(createRoute({
   method: "get", path: "/api/v1/jobs/{job}",
   summary: "One build job: its verdict, its branch, the other configs of the same version, the last passing job of its config, and what is captured",
+  description: "raw has the addresses of the job's log, check output and build environment. They are always given; one with nothing stored answers 404.",
   request: { params: z.object({ job: JOB }) },
   responses: { 200: json(Doc, "The job"), 404: json(Err, "Never seen") },
 }), async (c) => {
-  const doc = await jobDoc(c.get("sql"), Number(c.req.valid("param").job),
-    async (universe, job) => await c.env.BUCKET.head(captureKey("env", universe, job)) !== null);
+  const doc = await jobDoc(c.get("sql"), Number(c.req.valid("param").job));
   if (!doc) return c.json({ error: "not found" }, 404);
   // Recent jobs still gain captures and siblings; five minutes is fresh enough for a page.
   return c.json(doc, 200, { "cache-control": "public, max-age=300" });

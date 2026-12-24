@@ -399,28 +399,30 @@ test("GET /api/v1/jobs/{job}: the job, its branch, its siblings, the last passin
   assert.equal((await app.request("/api/v1/jobs/1x", {}, env)).status, 400);
 });
 
-test("GET /api/v1/jobs/{job}: absolute links to what is stored of it, and only that", async () => {
-  const RAW = "https://registry.bioconductor.org/raw";
+test("GET /api/v1/jobs/{job}: the address of its log, check and build environment, whatever the queue or the bucket says", async () => {
   const { bucket } = testBucket();
-  const raw = async () => (await body(await app.request("/api/v1/jobs/11", {}, { ...env, BUCKET: bucket }))).raw;
-  const set = (kind: string, status: string, expired: string | null = null) =>
-    db.sql`update capture_queue set status = ${status}, expired_at = ${expired} where job = 11 and kind = ${kind}`;
-  assert.deepEqual(await raw(), { log: null, check: null, build: null }, "both pending");
-  await set("check", "done");
-  assert.deepEqual(await raw(), { log: null, check: `${RAW}/checks/11`, build: null });
-  await set("log", "done");
-  assert.deepEqual(await raw(), { log: `${RAW}/logs/11`, check: `${RAW}/checks/11`, build: null }, "no build environment");
+  const at = "https://registry.bioconductor.org/raw";
+  const links = { log: `${at}/logs/11`, check: `${at}/checks/11`, build: `${at}/builds/11` };
+  const set = (status: string, expired: string | null = null) =>
+    db.sql`update capture_queue set status = ${status}, expired_at = ${expired} where job = 11`;
+  const serves = () => Promise.all(Object.values(links).map(async (u) => (await app.request(u, {}, { ...env, BUCKET: bucket })).status));
+  // The job's document never asks the bucket, so R2 failing does not fail it.
+  const down = new Proxy({}, { get: () => () => Promise.reject(new Error("R2 is down")) }) as R2Bucket;
+  const raw = async () => {
+    const res = await app.request("/api/v1/jobs/11", {}, { ...env, BUCKET: down });
+    assert.equal(res.status, 200);
+    return (await body(res)).raw;
+  };
+  assert.deepEqual([await raw(), await serves()], [links, [404, 404, 404]], "nothing captured");
+  await bucket.put("logs/bioc-release/11.txt", "log");
+  await bucket.put("checks/bioc-release/11.json", "{}");
   await bucket.put("builds/bioc-release/11.json", "{}");
-  assert.deepEqual(await raw(), { log: `${RAW}/logs/11`, check: `${RAW}/checks/11`, build: `${RAW}/builds/11` }, "one stored before sizes were recorded");
-  await bucket.delete("builds/bioc-release/11.json");
-  await db.sql`update capture_queue set env_bytes = 2 where job = 11 and kind = 'log'`;
-  await set("log", "done", "2026-12-01");
-  assert.deepEqual(await raw(), { log: null, check: `${RAW}/checks/11`, build: `${RAW}/builds/11` }, "an expired log's build environment is kept");
-  await set("log", "gone");
-  assert.deepEqual((await raw()).build, null);
-  assert.deepEqual((await body(await app.request("/api/v1/jobs/12", {}, env))).raw.check, null, "it had no artifact");
-  for (const kind of ["log", "check"]) await set(kind, "pending");
-  await db.sql`update capture_queue set env_bytes = null where job = 11`;
+  // pending with the bytes there: a log queued again (recordObservation).
+  for (const [status, expired] of [["done", null], ["pending", null], ["gone", null], ["done", "2026-12-01"]] as const) {
+    await set(status, expired);
+    assert.deepEqual([await raw(), await serves()], [links, [200, 200, 200]], `${status} ${expired}`);
+  }
+  await set("pending");
 });
 
 test("GET /v1/observations and /raw/obs: the snapshots in the table, gzipped or plain, and no other key", async () => {
@@ -469,7 +471,11 @@ test("GET /v1/observations and /raw/obs: the snapshots in the table, gzipped or 
       [200, "application/gzip", null, "*"]);
     assert.equal(gunzipSync(new Uint8Array(await z.arrayBuffer())).toString(), "[2]");
   }
-  assert.equal((await get(`/raw/${plain}`, { range: "bytes=1-1" })).status, 206);
+  const statuses = [];
+  for (const range of ["bytes=1-1", "bytes=3-", "lines=1-1"]) statuses.push((await get(`/raw/${plain}`, { range })).status);
+  assert.deepEqual(statuses, [206, 416, 200]);
+  const op = (await body(await get("/openapi.json"))).paths["/raw/obs/{universe}/{day}/{file}"].get;
+  assert.deepEqual([Object.keys(op.responses), op.parameters.find((q: { in: string }) => q.in === "header")?.name], [["200", "206", "404", "416"], "range"]);
   assert.equal((await get(`/raw/${plain.replace("=", "%3D")}`)).status, 200);
   assert.equal((await get(`/raw/${plain}`, {}, "HEAD")).headers.get("content-length"), "3");
   // In the bucket and not in the table, in the table and not in the bucket, another universe's.

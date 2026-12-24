@@ -719,8 +719,9 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
 // finished: a later attempt pushes the job again under another id (push.ts), and that is not a job before it.
 // A job id is one builder's; were another's record to claim it, r-universe's own stands.
 // Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
-// `hasEnv` looks in the bucket for a job's build environment, asked only when its log's row has no size for one.
-export async function jobDoc(sql: Db, job: number, hasEnv: (universe: string, job: string) => Promise<boolean>) {
+// `raw` is where the job's evidence is served, whether or not any is stored: capture_queue tells how a capture
+// went, not which bytes the bucket holds (a log captured again is pending while its first copy is there).
+export async function jobDoc(sql: Db, job: number) {
   const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
       time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts, build_id
     from job_runs where job = ${job} order by builder <> 'r-universe', builder, universe limit 1`;
@@ -736,15 +737,8 @@ export async function jobDoc(sql: Db, job: number, hasEnv: (universe: string, jo
     where ${same} and config = ${run.config} and job <> ${run.job} and ${before}
       and "check" in ('OK', 'NOTE', 'WARNING')
     order by ${at} desc, job desc limit 1`;
-  const queued = await sql`select kind, status, expired_at, env_bytes from capture_queue
-    where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`;
-  const captured = Object.fromEntries(queued.map((c) => [c.kind, c.status]));
-  // An expired log stays "done", and its build environment is kept.
-  const done = (kind: string) => queued.find((c) => c.kind === kind && c.status === "done");
-  const stored = (kind: string) => done(kind)?.expired_at === null;
-  // No env_bytes: the log named no environment, or was stored before sizes were (recordSizes, capture.ts).
-  const log = done("log"), env = !!log && (log.env_bytes !== null || await hasEnv(run.universe, String(run.job)));
-  const link = (path: string, there: boolean) => (there ? `${RAW_URL}/${path}/${run.job}` : null);
+  const captured = Object.fromEntries((await sql`select kind, status from capture_queue
+    where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`).map((c) => [c.kind, c.status]));
   const { universe, build_id, ...rest } = run;
   // A pushed build's branch is its record's; r-universe's jobs have no build_id.
   const [pushed] = build_id ? await sql`select coalesce(record->'source'->>'branch', record->>'bioc_branch') as branch from build_runs
@@ -752,7 +746,7 @@ export async function jobDoc(sql: Db, job: number, hasEnv: (universe: string, jo
   return {
     ...rest, ...(build_id ? { build_id } : {}), branch: build_id ? pushed?.branch ?? null : branchOf(universe, run.bioc_version),
     captured: { log: captured.log ?? null, check: captured.check ?? null },
-    raw: { log: link("logs", stored("log")), check: link("checks", stored("check")), build: link("builds", env) },
+    raw: { log: `${RAW_URL}/logs/${run.job}`, check: `${RAW_URL}/checks/${run.job}`, build: `${RAW_URL}/builds/${run.job}` },
     siblings: [...siblings], last_pass: last_pass ?? null,
   };
 }
@@ -786,8 +780,9 @@ export async function latestObservation(sql: Db, universe: string): Promise<Obse
   return row as Observation | undefined;
 }
 
-// Observations after `since`, oldest first: `limit` of them, and any more with the last one's obs_ts, so that a
-// reader who goes on from that obs_ts misses none. A snapshot seen again is one row, at its newest obs_ts and key.
+// Observations after `since`, oldest first: `limit` of them, and any more with the last one's obs_ts, so that
+// going on from that obs_ts skips none of them. A snapshot seen again is one row, at its newest obs_ts and key.
+// Not a change feed: poll() takes obs_ts before it stores the snapshot, so a row can appear behind a newer one.
 export async function observationsSince(sql: Db, o: { universe?: string; since: Date; limit: number }) {
   const rows = await sql`select universe, obs_ts, digest, r2_key from observations
     where obs_ts > ${o.since} ${o.universe ? sql`and universe = ${o.universe}` : sql``}
