@@ -575,7 +575,7 @@ for (const k of CAPTURES)
       const obj = await c.env.BUCKET.get(`${k.path}/${u}/${job}.${k.ext}`);
       // logs/ and checks/ are gzipped since #182, and sent so to a client that takes gzip.
       if (obj) return captureResponse(obj, c.req.header("accept-encoding"), {
-        "content-type": k.type, etag: obj.httpEtag, "cache-control": "public, max-age=31536000, immutable",
+        "content-type": k.type, "cache-control": "public, max-age=31536000, immutable",
         "x-content-type-options": "nosniff",
       }) as never;
     }

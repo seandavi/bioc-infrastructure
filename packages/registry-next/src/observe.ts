@@ -15,7 +15,7 @@ import type { SourceExtra } from "./ingest.ts";
 import {
   REPOS,
   addBinaries, biocVersions, currentPublications, knownExternal, latestObservation, markProcessed, newestRepos, planned, publish,
-  recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab, setKnownExternal,
+  recordDecisions, recordObservation, setBiocVersions, setBiocViewsVocab, setKnownExternal, versionsWithoutVocab,
 } from "./store.ts";
 import { parseBiocViewsVocab } from "./metadata.ts";
 import { ASSIGNMENTS, assignedTo } from "./record.ts";
@@ -417,6 +417,7 @@ const vocabUrl = (ref: string) =>
 // CRAN and Bioconductor's other repositories publish, and its biocViews vocabulary (#256).
 // All-or-nothing per version: a partial set would block whatever the missing source holds, so a
 // failure keeps the previous names, and a failed or empty vocabulary keeps the previous one.
+// A version r-universe no longer builds has a finished vocabulary, read once if it has none (#323).
 export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
   const f = opts.fetch ?? fetch;
   const text = async (url: string, missingOk = false) => {
@@ -428,10 +429,7 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
   const versions = await setBiocVersions(sql, (await text(CONFIG_URL))!);
   const known: Record<string, number | string> = {};
   const vocab: Record<string, number | string> = {};
-  let cran: string[] | undefined;
-  for (const { bioc_version: v, universe } of versions.filter((x) => x.universe)) {
-    // The universe that builds devel (bioc) builds biocViews' devel branch too.
-    const ref = universe === "bioc" ? "devel" : `RELEASE_${v.replace(".", "_")}`;
+  const loadVocab = async (v: string, ref: string) => {
     try {
       const edges = parseBiocViewsVocab((await text(vocabUrl(ref)))!);
       if (!Object.keys(edges).length) throw new Error(`${vocabUrl(ref)}: no terms`);
@@ -440,6 +438,12 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
     } catch (e) {
       vocab[v] = `failed, previous vocabulary kept: ${message(e)}`;
     }
+  };
+  const releaseBranch = (v: string) => `RELEASE_${v.replace(".", "_")}`;
+  let cran: string[] | undefined;
+  for (const { bioc_version: v, universe } of versions.filter((x) => x.universe)) {
+    // The universe that builds devel (bioc) builds biocViews' devel branch too.
+    await loadVocab(v, universe === "bioc" ? "devel" : releaseBranch(v));
     try {
       cran ??= packageNames((await text(CRAN))!);
       if (!cran.length) throw new Error(`${CRAN}: no packages`);
@@ -462,5 +466,6 @@ export async function refresh(sql: Sql, opts: { fetch?: typeof fetch } = {}) {
       known[v] = `failed, previous names kept: ${message(e)}`;
     }
   }
+  for (const v of await versionsWithoutVocab(sql)) if (!(v in vocab)) await loadVocab(v, releaseBranch(v));
   return { versions, known, vocab };
 }

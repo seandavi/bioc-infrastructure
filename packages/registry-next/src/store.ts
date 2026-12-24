@@ -251,6 +251,12 @@ export async function setBiocViewsVocab(sql: Db, bioc_version: string, ref: stri
     on conflict (bioc_version) do update set ref = excluded.ref, edges = excluded.edges, fetched_at = now()`;
 }
 
+// The versions with publications and no vocabulary. Archived releases have no publications, so no tree.json either.
+export async function versionsWithoutVocab(sql: Db): Promise<string[]> {
+  return (await sql`select distinct bioc_version from publications p where superseded_at is null
+    and not exists (select 1 from biocviews_vocab v where v.bioc_version = p.bioc_version)`).map((r) => r.bioc_version as string);
+}
+
 // A publication's build_id as a key of its own, only where there is one: what is written about every
 // other publication does not change.
 const buildId = (sql: Db) => sql`jsonb_strip_nulls(jsonb_build_object('build_id', p.build_id))`;

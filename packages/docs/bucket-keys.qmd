@@ -44,7 +44,7 @@ block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes 
 | Key | Written by | What the Worker does with it |
 |---|---|---|
 | `site/<id>/…` | the site build CI (`astro` branch of seandavi/bioconductor.org), once per build | Serves it. A URL path maps to `site/<id>/<path>.html`, then `site/<id>/<path>/index.html` (Astro `build.format: 'file'`); a path with an extension maps to itself. A build prefix is never rewritten. |
-| `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. |
+| `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. Served at `/bioc-version` and `/bioc-devel-version` as `text/plain`; production serves the mirror's copies there instead. |
 | `site/dev` | the site build CI, after every key of the build is written | Text: one build id; surrounding whitespace is ignored. The build that `"build": "latest"` serves. Read at most once a minute per isolate. |
 | `_routes.json` | the maintainer, to pin a build | Optional. `{"build": "<id>", "prefixes": ["/"]}` pins a build, the rollback. `"build": "latest"` follows `site/dev`. Read at most once a minute per isolate. |
 | `checks/…` | `packages/checks/publish.sh` | Served at `/checks/…`, mapped onto `checks/` as a path is onto a build. Overwritten in place on every publish (`rclone sync`), so never put in the edge cache: `Cache-Control: public, max-age=300, s-maxage=3600`. |

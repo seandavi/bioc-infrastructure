@@ -355,12 +355,12 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // to plaintext http along the way (MIGRATION.md, "Redirects"). One hop
   // instead: same destination, no downgrade. worker/gen-redirects.ts is
   // what produced redirects.json from inventory/htaccess-20260730.conf.
-  const target = redirectFor(path, redirects as Redirects);
-  if (target) {
-    log(env, ctx, req, 301, "REDIRECT", null, t0);
+  const redirect = redirectFor(path, redirects as Redirects);
+  if (redirect) {
+    log(env, ctx, req, redirect.status, "REDIRECT", null, t0);
     return new Response(null, {
-      status: 301,
-      headers: { location: target, "cache-control": "public, max-age=3600" },
+      status: redirect.status,
+      headers: { location: redirect.to, "cache-control": "public, max-age=3600" },
     });
   }
 

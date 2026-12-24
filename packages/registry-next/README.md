@@ -95,7 +95,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). A job of a [pushed build](#pushing-a-build) also has its `build_id`; `siblings` and `last_pass` are of the same builder, by when the jobs finished. Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
-| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise. 404 `{error}` until captured; 400 for a `job` that is not digits. |
+| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise, under the same `ETag` made weak (`W/"…"`). 404 `{error}` until captured; 400 for a `job` that is not digits. |
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules, gzip included. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
@@ -106,7 +106,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations in order: each in a transaction of its own, waiting at most 5 seconds for a table another transaction holds; an `online` one (an index built concurrently, a constraint validated) statement by statement. On a 500, call it again: it goes on from what is applied. Needs `x-maint-key`, as every `/admin` route does. |
-| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
+| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)), and that of any other version with publications that has none; one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
@@ -426,9 +426,11 @@ The biocViews category hierarchy, as bioconductor.org publishes it
 
 - **The vocabulary**, `inst/dot/biocViewsVocab.dot` in
   [Bioconductor/biocViews](https://github.com/Bioconductor/biocViews), pinned to the version's
-  branch: `devel` for the version the `bioc` universe builds, `RELEASE_x_y` for the other.
-  `refresh` reads it (daily, with `config.yaml`) into `biocviews_vocab` as `{parent: [children]}`.
-  Only the versions r-universe builds have one; the route is a 404 for the rest.
+  branch: `devel` for the version the `bioc` universe builds, `RELEASE_x_y` for every other.
+  `refresh` reads it (daily, with `config.yaml`) into `biocviews_vocab` as `{parent: [children]}`:
+  every time for the versions r-universe builds, and once for any other version with publications here
+  (3.23, [#323](https://github.com/seandavi/bioc-infrastructure/issues/323)). The route is a 404 for the
+  rest, the archived releases among them.
 - **The assignments**, each current publication's `biocViews` field, for the packages
   `packages.json` renders.
 
@@ -697,10 +699,11 @@ A pushed build's jobs and outputs are in the same tables and under the same keys
 Logs and check output are stored gzipped under those same keys, with `Content-Encoding: gzip` in
 the object's HTTP metadata ([#182](https://github.com/seandavi/bioc-infrastructure/issues/182)); the
 routes send them on gzipped or decompress them for the client. A log above 16 MB is compressed as it
-streams, into a multipart upload of 8 MiB parts, whose subrequests are counted against the drain's
-budget once the log's length is known. Captures copied in from the current registry, or saved
-before #182, stay uncompressed and are read as they are. `builds/` manifests are small and stay
-plain JSON.
+streams, into a multipart upload of 8 MiB parts. Each part, and the upload's start and end, counts
+against the drain's budget, and the upload is started only when enough is left for the log's length;
+one that fails is aborted even when the budget is spent. Captures copied in from the current
+registry, or saved before #182, stay uncompressed and are read as they are. `builds/` manifests are
+small and stay plain JSON.
 
 A row whose object is already in the bucket is done without a GitHub call. A job or artifact
 gone upstream (404/410 from the API) is `gone`, as is an artifact with no length or a zip that

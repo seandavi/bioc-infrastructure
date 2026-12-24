@@ -599,6 +599,39 @@ test("refresh: versions, then known names and the biocViews vocabulary per versi
   assert.deepEqual((await biocVersions(sql)).filter((v) => v.universe).map((v) => v.bioc_version), ["3.24", "3.25"]);
 });
 
+test("refresh: a version r-universe does not build gets its release branch's vocabulary once, if it has publications", async () => {
+  await db.sql`delete from biocviews_vocab`;
+  const src_sha256 = "9".repeat(64), old = VOCAB("RELEASE_3_23"), dot = "BiocViews -> Software;\n";
+  await putCasObject(sql, { sha256: src_sha256, size_bytes: 1 });
+  await putPackageVersion(sql, { src_sha256, package: "Old", version: "1.0", description: { Package: "Old", Version: "1.0" } });
+  await publish(sql, { bioc_version: "3.23", repo: "bioc", src_sha256, origin: "bioconductor", archs: [] });
+  const pages: Record<string, string> = {
+    // 3.22 is known, and has no publications.
+    "https://bioconductor.org/config.yaml": CONFIG.replace('  "3.23"', '  "3.22": "4.5"\n  "3.23"'),
+    [VOCAB("RELEASE_3_24")]: dot, [VOCAB("devel")]: dot,
+  };
+  let asked: string[] = [];
+  const run = async () => {
+    asked = [];
+    const { vocab } = await refresh(sql, { fetch: (async (u: string) => {
+      if (u.includes("/biocViews/")) asked.push(u);
+      return u in pages ? new Response(pages[u]) : new Response("", { status: 404 });
+    }) as typeof fetch });
+    return vocab;
+  };
+  // It fails alone, and is tried again by the next refresh.
+  const failed = await run();
+  assert.deepEqual([failed["3.24"], failed["3.25"]], [1, 1]);
+  assert.match(String(failed["3.23"]), /^failed.*HTTP 404/);
+  assert.equal(await biocViewsVocab(sql, "3.23"), undefined);
+  pages[old] = dot;
+  assert.deepEqual(await run(), { "3.23": 1, "3.24": 1, "3.25": 1 });
+  assert.deepEqual(await biocViewsVocab(sql, "3.23"), { BiocViews: ["Software"] });
+  assert.ok(asked.includes(old) && !asked.includes(VOCAB("RELEASE_3_22")));
+  assert.deepEqual(await run(), { "3.24": 1, "3.25": 1 });
+  assert.ok(!asked.includes(old), "loaded: not fetched again");
+});
+
 // A failed build's job log, as r-universe's workflow writes its inputs (shape of BAGS's and Cepo's).
 const failedLog = (pkg: string, ref: string, branch: string) => [
   "2026-11-27T09:55:13.2877026Z ##[group] Inputs",
