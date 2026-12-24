@@ -23,8 +23,9 @@ in the same pull request.
 As of 2026-12-23 the registry at registry.bioconductor.org runs a version from before
 [#392](https://github.com/seandavi/bioc-infrastructure/pull/392). It stores the whole record, the fields marked †
 included, but does not file a build under a Bioconductor version, makes no row for a job, and takes no
-logs or check output. It runs the newer version once its answers about a build have `outputs_missing`.
-Nothing else on this page waits for that deploy.
+logs or check output. Which jobs publishing needs, it still reads from the names of the record's own jobs
+([#427](https://github.com/seandavi/bioc-infrastructure/pull/427) changes that). It runs the newer version
+once its answers about a build have `outputs_missing`. Nothing else on this page waits for that deploy.
 :::
 
 ## Where it comes from {#artifact}
@@ -139,7 +140,7 @@ The registry accepts any object as a job, whatever its fields. It uses these:
 
 | Field | Meaning |
 |---|---|
-| `job_id` | GitHub's id of the job. † The registry makes a row for each job whose id is a positive integer below 10^15^, and takes the log and check output of those jobs only |
+| `job_id` | GitHub's id of the job. † The registry makes one row for each distinct id that is a positive integer below 10^15^, however many jobs in the list have it, and takes the log and check output of those jobs only |
 | `config` | what the job did, [below](#config); null for a job that reports nothing about the package |
 | `r_version` | the full R version it ran, such as `4.7.0`, or null when it did not say |
 | `verdict` | `OK`, `NOTE`, `WARNING`, `ERROR`, `FAIL` or `FAILURE`, or null when it did not say. The last three are failures. It is the job's own claim |
@@ -184,7 +185,7 @@ order and with what follows when one fails.
 | `universe` | that version's own r-universe |
 | `builder.run_attempt` | 1 |
 | `inherited` | false in the tarball, every job and every binary |
-| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and on a released R for `macos-release-arm64`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) |
+| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and for `macos-release-arm64` when `<r>` is `release`. † The Bioconductor version decides `<r>`, never the record: `release` when the version is on the R line of the current release, as every second devel version is, else `devel`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) |
 
 A field that is left out fails its rule: it is never taken for a "no".
 
@@ -220,9 +221,9 @@ A refused record is not recorded.
 
 **The same record may be sent again.** A different one for the same run attempt is refused with a 409, once
 it has passed every check above: a record that is not valid gets its 422, 413 or 403 first. The two are compared
-as PostgreSQL `jsonb` values, not as text. Key order, white space, the way a number is written (`1` or `1.0`)
-and all but the last of a repeated key do not count; any other difference does, also in a field the
-registry does not know. The one exception is for builds from before ADR 0021, when the registry fetched runs
+as PostgreSQL `jsonb` values, not as text: only a difference in the resulting value counts, also in a field the
+registry does not know. Key order, white space, all but the last of a repeated key, and another way to write
+the same number (`1` or `1.0`) or string (`"A"` or `"\u0041"`) are examples of what makes no difference. The one exception is for builds from before ADR 0021, when the registry fetched runs
 itself: one it has as `failed` or `refused` is replaced by the record that is pushed.
 
 A job's log and check output are not in the record. † They are sent after it, for each job by its
