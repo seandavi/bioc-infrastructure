@@ -235,6 +235,7 @@ export async function setKnownExternal(sql: Sql, bioc_version: string, names: st
     await tx`insert into known_external_deps (bioc_version, name)
       select ${bioc_version}, n from jsonb_array_elements_text(${tx.json(names)}) as n
       on conflict do nothing`;
+    await tx`update bioc_versions set names_at = now() where bioc_version = ${bioc_version}`;
     await planAgain(tx, bioc_version);
   });
 }
@@ -905,6 +906,12 @@ export async function statusSnapshot(sql: Db) {
       from waiting_files x left join cas_objects c using (sha256)
       where (x.bioc_version, x.package, x.src_sha256) = (b.bioc_version, b.package, b.src_sha256)) f
     where b.waiting and v.universe is not null group by 1 order by min(string_to_array(bioc_version, '.')::int[])`;
+  // Published packages that cannot be installed (unresolvable.ts), counted from what the last check stored.
+  const unresolvable = await sql`select bioc_version, u.checked_at, case when u.packages is not null then
+      (select coalesce(jsonb_object_agg(origin, n), '{}') from (select x->>'origin' as origin, count(*)::int as n
+        from jsonb_array_elements(u.packages) x group by 1) o) end as by_origin
+    from unresolvable u join bioc_versions v using (bioc_version)
+    where v.universe is not null order by string_to_array(bioc_version, '.')::int[]`;
   // The cleanup's dry run (cleanup.ts): the newest whole report of each kind, without its examples.
   const reports = await sql`select distinct on (kind) kind, started_at, finished_at, report from retention_reports
     where finished_at is not null order by kind, id desc`;
@@ -925,6 +932,7 @@ export async function statusSnapshot(sql: Db) {
     },
     observations: [...observations],
     coverage: [...coverage],
+    unresolvable: [...unresolvable],
     origin_bioconductor: [...origin_bioconductor],
     pointers: [...pointers],
     unresolved_failures: [...unresolved_failures],

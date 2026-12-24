@@ -206,6 +206,7 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/api/v1/metadata/{bioc_version}/packages.json",
     "/api/v1/metadata/{bioc_version}/tree.json",
     "/api/v1/packages/{bioc_version}/{package}",
+    "/api/v1/unresolvable/{bioc_version}",
     "/builds/{job}",
     "/checks/{job}",
     "/data/history/package_changes.parquet",
@@ -224,7 +225,7 @@ test("GET /openapi.json is generated from the routes", async () => {
   assert.deepEqual(rec.properties.Title, { type: "string" });
   assert.deepEqual(doc.paths["/api/v1/metadata/{bioc_version}/packages.json"].get.responses["200"]
     .content["application/json"].schema, { type: "object", additionalProperties: { $ref: "#/components/schemas/PackageRecord" } });
-  assert.deepEqual(Object.keys(doc.components.schemas.Status.properties), ["generated_at", "cron", "capture", "observations", "coverage", "origin_bioconductor", "pointers", "unresolved_failures", "pushed_builds", "waiting_copies", "retention"]);
+  assert.deepEqual(Object.keys(doc.components.schemas.Status.properties), ["generated_at", "cron", "capture", "observations", "coverage", "unresolvable", "origin_bioconductor", "pointers", "unresolved_failures", "pushed_builds", "waiting_copies", "retention"]);
   assert.deepEqual(Object.keys(doc.components.schemas.Status.properties.cron.items.properties), ["step", "at", "ok", "code", "counts"]);
 });
 
