@@ -1432,12 +1432,14 @@ to go back to, is `9fea2ce` (`npx wrangler deployments status` shows it), the la
 [#368](https://github.com/seandavi/bioc-infrastructure/issues/368), so this deploy also brings that change:
 
 1. Before the last line above, stop everything else that writes through `/admin`: any loop, import or other maintenance by hand, and
-   the binary checks. The second command must list nothing, neither running nor queued; otherwise wait. Cloudflare sets no end to an
+   the binary checks. The loop must print `0` for each status; for anything else, an error included, wait and run it again. Cloudflare sets no end to an
    HTTP request, so nothing else guards against one that the old Worker is still at.
 
    ```bash
    gh workflow disable registry-next-binary-check.yml
-   gh run list --all --workflow registry-next-binary-check.yml --json status,url --jq '.[] | select(.status != "completed")'
+   for s in requested waiting pending queued in_progress; do   # each counted by GitHub, over all runs
+     echo "$s $(gh api "repos/seandavi/bioc-infrastructure/actions/workflows/registry-next-binary-check.yml/runs?status=$s" --jq .total_count)"
+   done
    ```
 
    Then deploy, to 100%, never to a part of the traffic. The step `dispatch/binary-check` may be not ok until step 3.
@@ -1457,12 +1459,13 @@ places and until all is rewritten:
    the binary checks, as in step 1 above. They stay off until step 6.
 2. Deploy the old version (`npx wrangler versions deploy <its Version ID>@100% --yes`; this can be done at once). It leaves the cron stopped.
 3. Wait 35 minutes: Cloudflare takes up to 15 to stop a cron everywhere, and a tick begun then has up to 15 more. Then `generated_at` in
-   `/status`, which a tick writes last, must be more than 20 minutes old, and again no check run listed. Otherwise go on waiting.
+   `/status`, which a tick writes last, must be more than 20 minutes old, and step 1's loop above must again print `0` for each status. Otherwise go on waiting.
 4. Only now, when nothing writes any more, take the list of what to repair, and from the database. `/status` does not have a
    repository without a publication, nor what was published after its last snapshot, and the old Worker does not know what is due:
 
    ```bash
-   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > repair.txt <<'SQL'
+   rm -f repair.txt
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -At > repair.new <<'SQL'
    select bioc_version || '/' || repo from repo_writes
    union
    select v.bioc_version || '/' || r.repo
@@ -1471,9 +1474,10 @@ places and until all is rewritten:
        (values ('bioc'), ('data/annotation'), ('data/experiment'), ('workflows'), ('books')) r(repo)
    order by 1;
    SQL
+   [ $? = 0 ] && [ -s repair.new ] && mv repair.new repair.txt   # there is no repair.txt unless the query worked
    ```
 
-   It has five lines for each version. Rewrite them all, one after the other, with the loop that the old version's README has under
+   Without a `repair.txt`, stop and run it again: the cron must not come back before the repair. It has five lines for each version. Rewrite them all, one after the other, with the loop that the old version's README has under
    "Backfill", its first line being `for vr in $(cat repair.txt); do`. Run it once, from one place.
 5. Run `delete from repo_writer` on the database, so that going forward again begins with step 2 above.
 6. When the loop has ended for every line, `gh workflow enable registry-next-binary-check.yml`, check 3.25 as in step 3 above, and put
