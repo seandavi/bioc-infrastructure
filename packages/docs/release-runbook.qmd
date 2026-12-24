@@ -40,6 +40,8 @@ What does **not** move on its own:
 - **The container-binaries redirect bound** in `packages/edge/worker/gen-redirects.ts`
   (`v <= 25` today). The release-roll guard ([ADR 0007](https://seandavi.github.io/bioc-infrastructure/adr/0007-cloudflare-workflows-for-the-release-roll-guard.html))
   alerts when devel passes it.
+- **The versions the install canary tries**, with the R line and image of each, in the matrix of
+  `.github/workflows/registry-next-install.yml`. It fails if the R it gets is not the version's.
 - **Getting a `devel` edit onto the site quickly.** `sync.yml`'s 30-minute schedule is
   throttled by GitHub to every few hours in practice (4–12 hours apart in November 2026).
   Dispatch it by hand ([below](#dispatch-sync)) whenever an edit is waiting.

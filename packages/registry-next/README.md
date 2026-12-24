@@ -72,6 +72,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)) |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
+| `scripts/install-canary.R` | the daily check that what the repositories list installs and loads ([below](#install-canary)) |
 | `scripts/db-loss.py` | how often the database connection is lost, as a client and as the Worker sees it |
 | `src/testproxy.ts` | a TCP proxy that cuts a test's database connections at a given statement |
 | `src/testdb.ts` | a fresh database per test file, migrated unless asked not to be |
@@ -353,6 +354,21 @@ Actions workflow) asks `GET /api/v1/binary-checks/pending` what to check, downlo
 from its `path` here, and reports through `POST /admin/binary-checks`, which rewrites the
 repositories holding those binaries. A binary that fails stays unlisted, and R installs the
 package from source.
+
+### Install canary
+
+`.github/workflows/registry-next-install.yml` runs `scripts/install-canary.R` every day, for 3.24 and
+3.25 from source on Linux and as binaries on Windows, and for 3.24 as binaries on arm64 macOS
+(r-universe builds none for R 4.7). It tries a fixed set of compiled packages and a sample seeded by
+the date, with CRAN as the only other repository. It fails when:
+
+- `index.json` lists a file for the platform that `PACKAGES` lacks, still so after 12 minutes; or
+- a package whose dependencies are all available does not install or load.
+
+A package that has no binary for the platform, or needs one that has none, is not a failure: the run
+summary counts them, and names each missing dependency that is in the registry. A package known not
+to install for a reason of its own goes in the script's `KNOWN`, by version, so that its next
+version is tried again.
 
 ### Repository classification
 

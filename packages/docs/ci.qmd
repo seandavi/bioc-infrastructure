@@ -25,7 +25,8 @@ flowchart LR
   OB --> GT{evaluate<br/>the gate}
   GT --> R[(propagated index<br/>/repo)]
   R --> F[freshness<br/>serves?]
-  R --> I[install<br/>installs?]
+  API --> RN[(registry-next<br/>/packages)]
+  RN --> I[registry-next / install<br/>installs?]
   subgraph X[Experimental: standalone build path]
     M[bioc-manifest<br/>validate]
     D[bioc-build<br/>dispatch, manual → build-package → build.yml]
@@ -59,7 +60,7 @@ Reading a red badge:
 
 - **publish** red: the bioc-build → registry ingest broke. Experimental path; software packages from r-universe are unaffected.
 - **freshness** red, publish green: the Worker is down, the observer stalled, or the served index is inconsistent (the #34 invariant).
-- **install** red, freshness green: what the registry serves does not install. Since [#47](https://github.com/seandavi/bioc-registry/issues/47) the canary runs in the r-universe build image, so this is no longer "the runner lacks a system library".
+- **registry-next / install** red: the new registry's repositories list a file that `PACKAGES` leaves out, or a package does not install or load: from source in r-universe's build image, or as a binary on Windows or macOS. The run summary names the package. It reads registry-next, which **freshness** does not watch.
 - **health** or **parity** red: the served site, not the data plane. Health probes bioconductor.org (since 2026-09-29). Parity compares bioconductor.org with master.bioconductor.org path by path; the known differences are tracked in bioc-edge [#43](https://github.com/seandavi/bioc-edge/issues/43) to [#46](https://github.com/seandavi/bioc-edge/issues/46).
 - **links** red: link rot on the served site, a content problem.
 
