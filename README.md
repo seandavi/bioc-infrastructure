@@ -11,6 +11,7 @@ and decisions for all of it. The documentation is published at
 |---|---|---|
 | [`packages/registry`](packages/registry) | The package registry: watches r-universe, archives every build observation, decides what propagates (the gate), and serves the result as an API, CRAN-style repositories and a Parquet archive | Cloudflare Worker `bioc-registry`; publisher on GitHub Actions |
 | [`packages/registry-next`](packages/registry-next) | The next registry, built beside the current one and running as a shadow: state in Postgres, one content-addressed store, repositories keyed by Bioconductor version ([#213](https://github.com/seandavi/bioc-infrastructure/issues/213)) | Cloudflare Worker `bioc-registry-next` (not serving anything yet) |
+| [`packages/registry-client`](packages/registry-client) | `bioc-registry`, a read-only command-line client for the next registry: what is published, what the gate blocked and why, build jobs, changes ([#328](https://github.com/seandavi/bioc-infrastructure/issues/328)) | Anywhere with Python, through `uvx` |
 | [`packages/checks`](packages/checks) | Build and check result pages (pilot): a repository report, a page per package and per build job, from registry-next's `checks.json` and jobs API ([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)) | Cloudflare Worker `bioc-checks`, static assets |
 | [`packages/edge`](packages/edge) | Serves bioconductor.org: the Worker in front of R2, and the sync that mirrors master's docroot into R2 | Cloudflare Worker `bioc-site`; systemd units on onclappc02 |
 | [`packages/traffic`](packages/traffic) | Access logs to Parquet, dashboard rollups, and the download statistics | systemd units on onclappc02 |
@@ -38,9 +39,10 @@ Everything else is blocking: red means broken or stale.
 |---|---|---|
 | registry | tests | [![registry / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-test.yml) |
 | registry | daily: Worker up, observations fresh | [![registry / freshness](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-freshness.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-freshness.yml) |
-| registry | daily: packages actually install | [![registry / install](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-install.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-install.yml) |
 | registry | every 30 min: publish bioc-build results | [![registry / publish](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-publish.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-publish.yml) |
 | registry-next | tests | [![registry-next / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-next-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-next-test.yml) |
+| registry-next | daily: packages install and load, from source on Linux and as binaries on Windows and macOS | [![registry-next / install](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-next-install.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-next-install.yml) |
+| registry-client | tests, lint and types | [![registry-client / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-client-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-client-test.yml) |
 | checks | page helpers | [![checks / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/checks-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/checks-test.yml) |
 | edge | tests | [![edge / test](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-test.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-test.yml) |
 | edge | daily black-box probe of bioconductor.org | [![edge / health](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml) |
@@ -74,6 +76,7 @@ Every workflow, with its trigger and purpose, is listed on the docs site's
 |---|---|
 | registry | `cd packages/registry && npm ci && npm test` |
 | registry-next | `cd packages/registry-next && npm ci && npm test` (needs `DATABASE_URL`; see its README) |
+| registry-client | `cd packages/registry-client && uv run pytest -q` |
 | checks | `cd packages/checks && npm ci && npm test` |
 | edge | `cd packages/edge && node --test worker/test.ts && ./test-itemize.sh` (the full list is in its CONTRIBUTING) |
 | traffic | `cd packages/traffic && ./download-stats.py --self-check` (each script has `--self-check`) |
@@ -99,7 +102,7 @@ remain readable in the archived repositories.
 
 ## License
 
-- Code in `packages/registry`, `packages/edge` and `packages/traffic`: [Apache 2.0](packages/registry/LICENSE),
+- Code in `packages/registry`, `packages/registry-client`, `packages/edge` and `packages/traffic`: [Apache 2.0](packages/registry/LICENSE),
   in each package's `LICENSE`.
 - The documentation in `packages/docs`: [CC BY 4.0](packages/docs/LICENSE).
 

@@ -728,7 +728,6 @@ test("r-universe on an assigned package: recorded, not published; given back, it
   ASSIGNMENTS.length = 0;
   assert.equal((await look()).status, "unchanged", "nothing new was observed");
   assert.equal(await syncAssignments(sql), true);
-  assert.ok((await sql`select processed_at from observations where digest = 'zero'`)[0].processed_at, "only the newest");
   assert.equal((await look()).published?.length, 1);
   assert.deepEqual((await current()).map((p) => [p.version, p.origin]), [["1.2.0", "r-universe"]]);
 });

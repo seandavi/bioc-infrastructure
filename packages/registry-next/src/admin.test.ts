@@ -336,9 +336,9 @@ test("POST /admin/retention-report and /admin/store-check: kept for /status, whi
 
 test("cron: takes ASSIGNMENTS over first, and plans the newest observations again when it changed", async () => {
   const long_ago = "2000-01-01T00:00:00.000Z";
-  await db.sql`update observations set processed_at = ${long_ago}`;
-  const untouched = async () => (await db.sql`select distinct on (universe) processed_at from observations order by universe, obs_ts desc`)
-    .every((r) => r.processed_at?.toISOString() === long_ago);
+  await db.sql`update observations set processed_at = ${long_ago}, waiting_at = ${long_ago}`;
+  const untouched = async () => (await db.sql`select distinct on (universe) waiting_at from observations order by universe, obs_ts desc`)
+    .every((r) => r.waiting_at?.toISOString() === long_ago);
   await quietCron();
   assert.equal(await untouched(), true, "the same list");
   ASSIGNMENTS.push({ package: "nosuch", bioc_version: "3.24", builder: "bioc-builder-toy" });

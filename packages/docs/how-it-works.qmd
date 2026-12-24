@@ -93,7 +93,8 @@ checked 2026-12-04):
    Paths the preview lacks fall back to production. Neither is cached, and links in the HTML
    are rewritten to stay under the prefix.
 5. The redirect table (`redirects.json`, generated from master's `.htaccess` of 2026-07-30)
-   answers with one `301`.
+   answers with one redirect: `301`, or `302` for the rules master marks temporary, such as
+   `container-binaries`. `/packages/` goes to the BiocViews page here.
 6. Book short URLs (`/books/<name>`) get a `302` to the release or devel book.
 7. Edge cache lookup (see [Caching](#caching)).
 8. R2: build keys, then mirror keys, with symlinks resolved through the symlink map.

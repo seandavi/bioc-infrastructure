@@ -73,6 +73,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
 | `scripts/render-docs.py`, `scripts/render-docs.Dockerfile` | one source tarball's reference manual, citation and plain-text NEWS, rendered in a container; run by hand so far, and nothing stores the result ([below](#rendered-documents)) |
+| `scripts/install-canary.R` | the daily check that what the repositories list installs and loads ([below](#install-canary)) |
 | `scripts/db-loss.py` | how often the database connection is lost, as a client and as the Worker sees it |
 | `src/testproxy.ts` | a TCP proxy that cuts a test's database connections at a given statement |
 | `src/testdb.ts` | a fresh database per test file, migrated unless asked not to be |
@@ -96,7 +97,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
 | `GET /api/v1/cas/{sha256}` | One stored object and every publication that references it, as source or binary. |
 | `GET /api/v1/jobs/{job}` | One build job by its GitHub Actions job id (r-universe's `_jobs[].job` or `_failure.job.job`): its `job_runs` row with `branch` (`devel` or `RELEASE_x_y`) in place of the universe, `siblings` (each config's newest job for the same package version), `last_pass` (the newest OK/NOTE/WARNING job of the same config before it, or null) and `captured` (`{log, check}`: `pending`, `done`, `gone` or null). A job of a [pushed build](#pushing-a-build) also has its `build_id`; `siblings` and `last_pass` are of the same builder, by when the jobs finished. Five minutes of cache. 404 if never seen; 400 for a `job` that is not digits. |
-| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise. 404 `{error}` until captured; 400 for a `job` that is not digits. |
+| `GET /logs/{job}` | One build job's GitHub Actions log, `text/plain`, whoever built it. A job id is unique across GitHub, so the path names the job alone. Sent `Content-Encoding: gzip` to a client whose `Accept-Encoding` takes gzip, when it is stored gzipped (every capture since [#182](https://github.com/seandavi/bioc-infrastructure/issues/182)), and as plain text otherwise, under the same `ETag` made weak (`W/"…"`). 404 `{error}` until captured; 400 for a `job` that is not digits. |
 | `GET /checks/{job}` | That job's check output (`00check.log`, `00install.out`, test transcripts, …) as JSON keyed by file name. Same rules, gzip included. |
 | `GET /builds/{job}` | That job's build environment, `{image, repos, deps}`, read from its log: the image digest or runner and every dependency version installed. Same rules; absent when the log has no install section. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
@@ -107,7 +108,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations in order: each in a transaction of its own, waiting at most 5 seconds for a table another transaction holds; an `online` one (an index built concurrently, a constraint validated) statement by statement. On a 500, call it again: it goes on from what is applied. Needs `x-maint-key`, as every `/admin` route does. |
-| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)); one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
+| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)), and that of any other version with publications that has none; one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
 | `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
 | `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
@@ -195,7 +196,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   nothing pending. `gone_total` counts the captures that expired upstream uncaptured, and
   `gone_last_7d` those settled gone in the last 7 days.
 - `observations`: each universe's newest observation; `processed_at` null while `observe` has not
-  finished it.
+  finished it. Planning it [again](#observing-r-universe) does not set it back.
 - `coverage`: the versions holding the `release` and `devel` roles: current publications by
   repository, and `blocked`, the packages whose latest gate decision in that version does not
   propagate, also counted by each rule that failed (`blocked_by_rule`; one package can fail
@@ -355,6 +356,25 @@ from its `path` here, and reports through `POST /admin/binary-checks`, which rew
 repositories holding those binaries. A binary that fails stays unlisted, and R installs the
 package from source.
 
+### Install canary
+
+`.github/workflows/registry-next-install.yml` runs `scripts/install-canary.R` every day, for 3.24 and
+3.25 from source on Linux and as binaries on Windows, and for 3.24 as binaries on arm64 macOS
+(r-universe builds none for R 4.7). It tries a fixed set of compiled packages and a sample seeded by
+the date, with CRAN as the only other repository. It fails when:
+
+- a package whose published version passed the gate for the platform (`archs`) has no binary there,
+  still so after 12 minutes. A package with `OS_type: unix` has none on Windows by R's own rule, and
+  is reported instead;
+- `index.json` lists a file for the platform that `PACKAGES` lacks, also after 12 minutes; or
+- a package whose dependencies are all available does not install or load.
+
+A package that did not pass the gate for the platform, or needs one that has no binary, is not a
+failure: the run summary counts them, and names each missing dependency that is in the registry
+([#284](https://github.com/seandavi/bioc-infrastructure/issues/284)). A package known not
+to install for a reason of its own goes in the script's `KNOWN`, by version, so that its next
+version is tried again.
+
 ### Repository classification
 
 `classify()` in `src/observe.ts` sets a publication's repository
@@ -427,9 +447,11 @@ The biocViews category hierarchy, as bioconductor.org publishes it
 
 - **The vocabulary**, `inst/dot/biocViewsVocab.dot` in
   [Bioconductor/biocViews](https://github.com/Bioconductor/biocViews), pinned to the version's
-  branch: `devel` for the version the `bioc` universe builds, `RELEASE_x_y` for the other.
-  `refresh` reads it (daily, with `config.yaml`) into `biocviews_vocab` as `{parent: [children]}`.
-  Only the versions r-universe builds have one; the route is a 404 for the rest.
+  branch: `devel` for the version the `bioc` universe builds, `RELEASE_x_y` for every other.
+  `refresh` reads it (daily, with `config.yaml`) into `biocviews_vocab` as `{parent: [children]}`:
+  every time for the versions r-universe builds, and once for any other version with publications here
+  (3.23, [#323](https://github.com/seandavi/bioc-infrastructure/issues/323)). The route is a 404 for the
+  rest, the archived releases among them.
 - **The assignments**, each current publication's `biocViews` field, for the packages
   `packages.json` renders.
 
@@ -488,6 +510,12 @@ A package assigned to a builder of ours is left out of that plan, in the version
 jobs are recorded, and nothing of it is gated, published, topped up or moved
 ([Publishing a pushed build](#publishing-a-pushed-build)). When the assignments change, the newest
 observation of each universe is planned again.
+
+A package can also be waiting for something that r-universe's records do not show arriving. So a version's newest
+observation is planned again, by the next `observe()`, when `refresh` writes the version's known external names (daily,
+changed or not), and when anything but `observe()` publishes a new version of a package in it: a pushed build, or the
+annotation import ([#230](https://github.com/seandavi/bioc-infrastructure/issues/230)). A change made while an
+`observe()` runs is planned by the one after it.
 
 ### Builds that wait for a dependency
 
@@ -692,10 +720,11 @@ A pushed build's jobs and outputs are in the same tables and under the same keys
 Logs and check output are stored gzipped under those same keys, with `Content-Encoding: gzip` in
 the object's HTTP metadata ([#182](https://github.com/seandavi/bioc-infrastructure/issues/182)); the
 routes send them on gzipped or decompress them for the client. A log above 16 MB is compressed as it
-streams, into a multipart upload of 8 MiB parts, whose subrequests are counted against the drain's
-budget once the log's length is known. Captures copied in from the current registry, or saved
-before #182, stay uncompressed and are read as they are. `builds/` manifests are small and stay
-plain JSON.
+streams, into a multipart upload of 8 MiB parts. Each part, and the upload's start and end, counts
+against the drain's budget, and the upload is started only when enough is left for the log's length;
+one that fails is aborted even when the budget is spent. Captures copied in from the current
+registry, or saved before #182, stay uncompressed and are read as they are. `builds/` manifests are
+small and stay plain JSON.
 
 A row whose object is already in the bucket is done without a GitHub call. A job or artifact
 gone upstream (404/410 from the API) is `gone`, as is an artifact with no length or a zip that
@@ -1264,26 +1293,39 @@ Deploys are manual, by the maintainer, from a clean checkout of `origin/main` (A
 
 ```bash
 git worktree add --detach ../deploy origin/main && cd ../deploy/packages/registry-next
+npm ci
 npx wrangler deployments status   # an untagged active version may hold changes not on main
-npm ci && npx wrangler deploy --tag "$(git rev-parse --short HEAD)"   # only when no migration is pending: see below
+npx wrangler deploy --tag "$(git rev-parse --short HEAD)"   # only when no migration is pending: else go on below
 ```
 
-The schema is applied by the Worker itself, and **before** the new code takes traffic: publishing and the
-repository files need it, while the code of before runs on the new schema (migrations only add). A version
-that is uploaded and not deployed answers at its preview URL, on the same database, bucket and secrets:
+When one is pending, do this instead of that last line. The schema is applied by the Worker itself, and
+**before** the new code takes traffic: publishing and the repository files need it, while the code of before
+runs on the new schema (migrations only add). A version that is uploaded and not deployed answers at its
+preview URL, on the same database, bucket and secrets:
 
 ```bash
 npx wrangler versions upload --tag "$(git rev-parse --short HEAD)"   # prints the Version ID and its preview URL
 V=…   # the Version ID
 curl -sf -X POST -H "x-maint-key: $MAINT_KEY" "https://${V%%-*}-bioc-registry-next.seandavi.workers.dev/admin/migrate"
-npx wrangler versions deploy "$V@100%" --yes
+npx wrangler versions deploy "$V@100%" --yes   # only when the migrations are applied
 ```
 
-Call it from one place only: two calls at once can leave an `online` migration recorded and its index
-missing. The answer lists the migrations that call applied; go on only when it is not an error (call it
-again if it is) and the ids expected are in `schema_migrations`. The cron keeps running the deployed version until the last line. That line does not
-change routes or cron triggers: a change to those in `wrangler.jsonc` needs `wrangler triggers deploy` too.
-When no migration is pending, `npx wrangler deploy` as above does it all.
+Call `/admin/migrate` from one place only: two calls at once can leave an `online` migration recorded and its
+index missing. The answer lists the migrations that call applied; go on only when it is not an error (call it
+again if it is) and the ids expected are in `schema_migrations`. The cron keeps running the deployed version
+until the last line. That line does not change routes or cron triggers: a change to those in `wrangler.jsonc`
+needs `wrangler triggers deploy` too.
+
+The deploy that applies `0026_replan` has one more step. The Worker it replaces does not ask for packages to be
+[planned again](#observing-r-universe) when it adds a dependency they wait for, and a tick it began can go on for
+15 minutes after the deploy. So 20 minutes after the last line above, refresh once:
+
+```bash
+curl -sf -X POST -H "x-maint-key: $MAINT_KEY" "https://bioc-registry-next.seandavi.workers.dev/admin/refresh"
+```
+
+The next tick then plans every version whose `known` in the answer is a number; call it again for one that says
+`failed`. Without this step the daily refresh does the same, up to a day later.
 
 | Resource | Name |
 |---|---|

@@ -1,8 +1,22 @@
 {
   "exact": {
     "/developers/how-to/git-mirror/": "/about/mirrors/mirror-how-to.html",
-    "/BioC2016/": "https://bioconductor.org/help/course-materials/2016/BioC2016/",
-    "/BioC2017/": "https://bioconductor.org/help/course-materials/2017/BioC2017/",
+    "/packages/": {
+      "to": "/packages/release/BiocViews.html#___Software",
+      "status": 302
+    },
+    "/packages": {
+      "to": "/packages/release/BiocViews.html#___Software",
+      "status": 302
+    },
+    "/BioC2016/": {
+      "to": "https://bioconductor.org/help/course-materials/2016/BioC2016/",
+      "status": 302
+    },
+    "/BioC2017/": {
+      "to": "https://bioconductor.org/help/course-materials/2017/BioC2017/",
+      "status": 302
+    },
     "/Docs/Papers/2003/Chiaretti": "/help/publications/2003/Chiaretti/chiaretti2/",
     "/docs/workflows/index.html": "/help/workflows/",
     "/docs/workflows": "/help/workflows/",
@@ -121,82 +135,98 @@
     {
       "from": "/packages/3.10/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.10/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.11/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.11/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.12/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.12/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.13/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.13/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.14/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.14/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.15/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.15/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.16/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.16/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.17/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.17/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.18/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.18/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.19/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.19/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.20/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.20/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.21/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.21/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.22/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.22/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.23/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.23/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.24/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.24/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.25/container-binaries/src/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.25/container-binaries/bioconductor_docker/src/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/developers/how-to/git/abandon-changes",
@@ -211,82 +241,98 @@
     {
       "from": "/packages/3.10/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.10/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.11/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.11/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.12/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.12/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.13/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.13/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.14/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.14/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.15/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.15/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.16/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.16/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.17/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.17/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.18/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.18/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.19/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.19/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.20/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.20/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.21/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.21/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.22/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.22/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.23/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.23/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.24/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.24/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/packages/3.25/container-binaries/",
       "to": "https://storage.googleapis.com/bioconductor-packages/3.25/container-binaries/",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/docs/workflows/accessingAnnotData",
@@ -581,7 +627,8 @@
     {
       "from": "/bioc2013",
       "to": "https://secure.bioconductor.org/BioC2013",
-      "keepSuffix": true
+      "keepSuffix": true,
+      "status": 302
     },
     {
       "from": "/apptest",

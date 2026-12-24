@@ -144,13 +144,18 @@ MCP client ──POST /mcp[/module]──▶ bioc-mcp Worker (Hono)
   sessions, no `initialize` handshake), which fits a Worker with no Durable Object. Use the
   official SDK's Hono adapter (`@modelcontextprotocol/hono`, `createMcpHandler`), and set
   `allowedHosts` to the deployed hostname.
-- **Adapters are pure:** `fetch upstream → shape → return structuredContent + a short text
-  summary`. Each declares an `outputSchema`. Tests run against recorded upstream fixtures, like
-  `health/tests` pins rules against config.
+- **Adapters are pure:** `fetch upstream → shape → return data + a short summary + sources`.
+  Each declares an `outputSchema`. Tests run against recorded upstream fixtures, like `health/tests` pins rules against config.
 - **Every result carries provenance:** the upstream URL(s) it came from and their freshness
   (`ts`, `DATA_AS_OF`, `generated`). An agent quoting a number can say where it came from.
-- **Size discipline:** no tool returns more than about 8 KB of text. Check output is cut to its
-  failing sections, and lists are paginated with a `cursor`.
+- **The text carries the data too:** a successful result is returned whole as
+  `structuredContent`, and again in `content` as two text blocks: the summary, then `data` and
+  `sources` as JSON. Some clients pass only `content` to the model; with the summary alone, it would
+  never see the data ([bioc-mcp#35](https://github.com/seandavi/bioc-mcp/issues/35)).
+- **Size discipline:** no tool returns more than about 8 KB of text, the data included. One check, on
+  the JSON of the whole result, covers both forms, because the text in `content` is always slightly
+  smaller. A client that passes both forms to the model uses about twice that. Check output is cut
+  to its failing sections, and lists are paginated with a `cursor`.
 - **Caching:** registry index 5 min, r-universe 5 min, stats 1 h, `config.yaml` and manifests
   1 h, GitHub 2 min. Results also carry the MCP `ttlMs` hint.
 - **GitHub:** a fine-grained token with *no* repository permissions (public read only) as a

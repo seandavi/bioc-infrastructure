@@ -105,6 +105,18 @@ export function shortConfig(config: string): string {
   return { source: "src", bioccheck: "Bioc\nCheck", wasm: "wasm", other: config }[c.kind];
 }
 
+// A config by the name a reader knows, without its R line: the pages show one line only.
+export function configName(config: string | null): string {
+  const c = parseConfig(config);
+  if (c.kind === "platform") return `${{ linux: "Linux", macos: "macOS", windows: "Windows" }[c.os]} ${c.arch}`;
+  return { source: "source", bioccheck: "BiocCheck", wasm: "wasm", other: config ?? "setup" }[c.kind];
+}
+
+// The accessible name of a cell's link, whose own text is only a mark: "AMARETTO, Linux x86_64,
+// ERROR, gating".
+export const jobName = (pkg: string, j: Pick<Job, "config" | "check" | "gating">) =>
+  [pkg, configName(j.config), j.check ?? "no verdict", ...(j.gating ? ["gating"] : [])].join(", ");
+
 // The pages show a version's own R line only: a platform job counts when its R minor version is
 // the gating R (3.25: 4.7). Source, BiocCheck and wasm stay whatever R they ran on, since
 // r-universe runs them on one R line for every branch.
@@ -123,6 +135,47 @@ export function siblingGroups<T extends Pick<Job, "config" | "r">>(siblings: T[]
 // The upstream version: what r-universe last built (every job of a build shares it).
 export const upstream = (p: Pkg) => p.jobs.find((j) => j.version)?.version ?? p.gate?.version ?? null;
 export const sourceJob = (p: Pkg) => p.jobs.find((j) => j.config === "source");
+
+// The failed job to open first. The source job comes before any platform, gating or not: when it
+// fails, even if only on the vignettes, r-universe reports the whole build as failed, which the gate
+// turns down. Then the worst gating job. Never an advisory job.
+export function firstFailure(p: Pkg): Job | null {
+  const source = sourceJob(p);
+  if (source && sev(source.check) >= 3) return source;
+  return p.jobs.filter((j) => j.gating && sev(j.check) >= 3).sort((a, b) => sev(b.check) - sev(a.check))[0] ?? null;
+}
+
+// A failed rule in words, only from what the gate recorded then: its detail names the R line it
+// judged, and a family can fail while one of its platforms passed.
+const refusal = ({ rule, detail = "failed" }: Reason) =>
+  rule === "build-status" ? `the build's status was "${detail}", not "success"`
+  : rule === "families" ? detail.replace("no family", "no platform family")
+  : rule === "deps" ? `it ${detail.replace(/^needs/, "needed").replace("which is not in this repository", "which was not in the new registry")}`
+  : `${rule}: ${detail}`;
+
+// What is wrong with a package, in the order a maintainer should read it: why the gate turned its
+// version down, then the failed builds to look at. The gate's record names no job, and a job of the
+// same version may be a rebuild from after the decision, so no job is ever given as its reason.
+export type Problem = { text: string; job?: number; link?: string };
+export function problems(p: Pkg): Problem[] {
+  const out: Problem[] = [], g = p.gate?.propagate === false ? p.gate : null;
+  if (g) out.push({ text: `The gate turned down ${g.version} on ${g.decided_at.slice(0, 10)}: ${g.reasons.filter((r) => !r.ok).map(refusal).join("; ")}.` });
+  const f = p.failure, shown = p.jobs.find((j) => j.commit);
+  if (f) {
+    // r-universe also rebuilds a commit it built before, so this need not be a newer commit.
+    const rebuilt = p.jobs.some((j) => j.commit === f.commit);
+    const at = `${f.version} (${f.commit?.slice(0, 7)})`;
+    const what = !shown ? `build of ${at}` : `${rebuilt ? "later build of the same commit" : "newer commit"}, ${at},`;
+    const below = !shown ? "" : `, so the results below are for ${rebuilt ? "the build before it" : `${shown.version} (${shown.commit!.slice(0, 7)})`}`;
+    out.push({ text: `${g ? "Separately, a" : "A"} ${what} failed on ${f.config} and left no package to check${below}.`,
+      job: f.job, link: "Open the failed job" });
+  }
+  const j = firstFailure(p);
+  if (j?.job) out.push({
+    text: `${g ? "Separately, in" : "In"} the results below, ${j.config === "source" ? "the source job" : "a gating job"} failed.${g ? " The gate may have judged another run." : ""}`,
+    job: j.job, link: `Open the ${configName(j.config)} job (${j.check})` });
+  return out;
+}
 
 export type Standing = "current" | "blocked" | "never" | "behind";
 // All about the registry, not bioconductor.org. current: it has what upstream built; blocked: a
@@ -214,7 +267,7 @@ export const VERDICT_HELP: Record<string, string> = {
 
 // The propagation gate's rules, as packages/registry-next's gate names them.
 export const RULE_HELP: Record<string, string> = {
-  "build-status": "r-universe built the package: the source tarball exists.",
+  "build-status": "The builder reported the whole build as a success. r-universe reports a failure when the source job fails, even if only on the vignettes.",
   families: "At least one platform family passed every gating job: Linux (source and Linux x86_64), Windows x86_64 or macOS arm64, on the gating R line. Only passing families get binaries.",
   bioccheck: "BiocCheck's verdict. Advisory: shown, never blocking.",
   "version-parse": "The version is a valid R package version.",
