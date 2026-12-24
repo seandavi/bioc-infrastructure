@@ -719,7 +719,8 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
 // finished: a later attempt pushes the job again under another id (push.ts), and that is not a job before it.
 // A job id is one builder's; were another's record to claim it, r-universe's own stands.
 // Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
-export async function jobDoc(sql: Db, job: number) {
+// `hasEnv` looks in the bucket for a job's build environment, asked only when its log's row has no size for one.
+export async function jobDoc(sql: Db, job: number, hasEnv: (universe: string, job: string) => Promise<boolean>) {
   const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
       time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts, build_id
     from job_runs where job = ${job} order by builder <> 'r-universe', builder, universe limit 1`;
@@ -735,11 +736,14 @@ export async function jobDoc(sql: Db, job: number) {
     where ${same} and config = ${run.config} and job <> ${run.job} and ${before}
       and "check" in ('OK', 'NOTE', 'WARNING')
     order by ${at} desc, job desc limit 1`;
-  const queued = await sql`select kind, status, expired_at from capture_queue
+  const queued = await sql`select kind, status, expired_at, env_bytes from capture_queue
     where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`;
   const captured = Object.fromEntries(queued.map((c) => [c.kind, c.status]));
   // An expired log stays "done", and its build environment is kept.
-  const stored = (kind: string, expired = false) => queued.some((c) => c.kind === kind && c.status === "done" && (expired || !c.expired_at));
+  const done = (kind: string) => queued.find((c) => c.kind === kind && c.status === "done");
+  const stored = (kind: string) => done(kind)?.expired_at === null;
+  // No env_bytes: the log named no environment, or was stored before sizes were (recordSizes, capture.ts).
+  const log = done("log"), env = !!log && (log.env_bytes !== null || await hasEnv(run.universe, String(run.job)));
   const link = (path: string, there: boolean) => (there ? `${RAW_URL}/${path}/${run.job}` : null);
   const { universe, build_id, ...rest } = run;
   // A pushed build's branch is its record's; r-universe's jobs have no build_id.
@@ -748,7 +752,7 @@ export async function jobDoc(sql: Db, job: number) {
   return {
     ...rest, ...(build_id ? { build_id } : {}), branch: build_id ? pushed?.branch ?? null : branchOf(universe, run.bioc_version),
     captured: { log: captured.log ?? null, check: captured.check ?? null },
-    raw: { log: link("logs", stored("log")), check: link("checks", stored("check")), build: link("builds", stored("log", true)) },
+    raw: { log: link("logs", stored("log")), check: link("checks", stored("check")), build: link("builds", env) },
     siblings: [...siblings], last_pass: last_pass ?? null,
   };
 }

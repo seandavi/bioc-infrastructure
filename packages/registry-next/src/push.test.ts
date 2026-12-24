@@ -469,6 +469,7 @@ const output = (id: string, job: number | string, kind: string, b: Uint8Array | 
 const read = (path: string) => app.request(`${HOST}${path}`, {}, { HYPERDRIVE: { connectionString: db.url }, BUCKET: store.bucket });
 const LOG = `2026-12-22T03:00:01Z Digest: sha256:${"b9".repeat(32)}\npulled ghcr.io/r-universe-org/base-image:latest\n`
   + "trying URL 'https://bioc.r-universe.dev/src/contrib/msa_1.45.1.tar.gz'\n<script>alert(1)</script>\n";
+const noEnv = async () => false;   // jobDoc asks for a build environment in the bucket; these tests do not
 const missing = (...jobs: number[]) => jobs.map((job_id) => ({ job_id, kind: "log" }));
 async function jobsFresh() {
   await fresh();
@@ -498,6 +499,7 @@ test("a build that failed at source is stored at once, and its log and check out
   assert.deepEqual(await (await read("/builds/502")).json(), { image: `ghcr.io/r-universe-org/base-image@sha256:${"b9".repeat(32)}`,
     repos: ["https://bioc.r-universe.dev"], deps: { msa: "1.45.1" } });
   assert.equal((await read("/builds/501")).status, 404, "a log that names no environment");
+  assert.deepEqual((await call("GET", "/api/v1/jobs/501")).body.raw, { log: "https://registry.bioconductor.org/raw/logs/501", check: null, build: null });
   assert.deepEqual([...store.objects.keys()].sort(), [`builds/${toy.id}/502.json`, `checks/${toy.id}/502.json`, `logs/${toy.id}/501.txt`, `logs/${toy.id}/502.txt`]);
 
   const size = (key: string) => store.objects.get(key)!.bytes.length;
@@ -662,7 +664,7 @@ test("our jobs change nothing said about r-universe's: siblings, last_pass, chec
     ('bioc', 63, 'Toy', '1.0.0', 'windows-devel-x86_64', 'OK', '3.25', false, ${at}, ${at})`;
   await sql`insert into capture_queue (universe, job, kind) values ('bioc', 61, 'log')`;
   await store.bucket.put("logs/bioc/61.txt", "r-universe's own");
-  const said = async () => JSON.stringify([await jobDoc(sql, 60), await jobDoc(sql, 61), await jobDoc(sql, 62), await jobDoc(sql, 63),
+  const said = async () => JSON.stringify([await jobDoc(sql, 60, noEnv), await jobDoc(sql, 61, noEnv), await jobDoc(sql, 62, noEnv), await jobDoc(sql, 63, noEnv),
     await checkRows(sql, "3.25", null), await checkRows(sql, "3.25", null, "Toy"), (await statusSnapshot(sql)).capture,
     await (await read("/logs/61")).text()]);
   const before = await said();
@@ -678,7 +680,7 @@ test("our jobs change nothing said about r-universe's: siblings, last_pass, chec
   assert.equal(await said(), before);
   await sql`update job_runs set failure = false, first_obs_ts = (select first_obs_ts from job_runs where job = 551),
     last_obs_ts = now() where job = 552`;
-  const ours = (await jobDoc(sql, 561))!;
+  const ours = (await jobDoc(sql, 561, noEnv))!;
   assert.deepEqual(ours.siblings.map((s) => [s.config, s.job]), [["bioc-checks", 61], ["linux-devel-x86_64", 552], ["source", 561]]);
   assert.equal(ours.last_pass!.job, 551);
   assert.equal((await sql`select count(*)::int as n from gate_decisions`)[0].n, 0);
@@ -697,7 +699,7 @@ test("a push made again by a later attempt: its jobs are inherited, their logs t
   assert.equal((await output("57-2", 573, "check", JSON.stringify({ "00check.log": "x" }), t)).status, 200);
   assert.deepEqual((await call("GET", "/v1/builds/57-2")).body.outputs_missing, []);
   assert.equal(await (await read("/logs/573")).text(), "log 573");
-  const doc = async (job: number) => (await jobDoc(sql, job))!;
+  const doc = async (job: number) => (await jobDoc(sql, job, noEnv))!;
   for (const job of [571, 573, 581])
     assert.deepEqual((await doc(job)).siblings.map((s) => [s.config, s.job]), [["bioc-checks", 574], ["source", 581]]);
   assert.deepEqual([(await doc(571)).last_pass, (await doc(573)).last_pass], [null, null], "the same job is not one before it");

@@ -15,6 +15,7 @@ import { linuxDir, normArch } from "./dcf.ts";
 import { build, caller, pushBuild, pushFile, pushOutput, readRecord } from "./push.ts";
 import { BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
+import { captureKey } from "./capture.ts";
 import { captureResponse } from "./compress.ts";
 import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, isObservation, jobDoc, knownExternal, observationsSince,
@@ -606,7 +607,8 @@ app.openapi(createRoute({
   const res = await serveBytes(c.req.header("range"), c.env.BUCKET, key, {
     // By name: the stored type of a .gz object is that of what is in it.
     "content-type": file.endsWith(".gz") ? "application/gzip" : "application/json",
-    "cache-control": "public, max-age=31536000, immutable", "x-content-type-options": "nosniff",
+    // The bytes never change, but the address is retired when poll() moves the row to a new key.
+    "cache-control": "no-store", "x-content-type-options": "nosniff",
   });
   return (res.status === 404 ? c.json({ error: "not found" }, 404) : res) as never;
 });
@@ -666,7 +668,8 @@ reads(createRoute({
   request: { params: z.object({ job: JOB }) },
   responses: { 200: json(Doc, "The job"), 404: json(Err, "Never seen") },
 }), async (c) => {
-  const doc = await jobDoc(c.get("sql"), Number(c.req.valid("param").job));
+  const doc = await jobDoc(c.get("sql"), Number(c.req.valid("param").job),
+    async (universe, job) => await c.env.BUCKET.head(captureKey("env", universe, job)) !== null);
   if (!doc) return c.json({ error: "not found" }, 404);
   // Recent jobs still gain captures and siblings; five minutes is fresh enough for a page.
   return c.json(doc, 200, { "cache-control": "public, max-age=300" });

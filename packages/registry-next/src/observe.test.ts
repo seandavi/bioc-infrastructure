@@ -689,7 +689,7 @@ test("#316 repair: BAGS and Cepo, as stored before the fix, end up under 3.24 fr
   assert.deepEqual([cepo!.current, cepo!.history], [null, []]);
   assert.deepEqual(cepo!.checks!.failure,
     { version: "1.20.0", commit: CEPO_COMMIT, job: CEPO_JOB.job, config: "source", check: "ERROR" });
-  const job = async (j: number) => (await jobDoc(sql, j)) as unknown as
+  const job = async (j: number) => (await jobDoc(sql, j, async () => false)) as unknown as
     { bioc_version: string | null; branch: string | null; failure: boolean; captured: { log: string | null } };
   for (const j of [BAGS_JOB.job, CEPO_JOB.job]) {
     const doc = await job(j);
