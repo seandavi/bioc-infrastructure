@@ -209,7 +209,7 @@ async function pushedRecord(sql: Sql, { b, run }: Caller, id: string): Promise<R
 // here, which is true, and nothing sent can change them.
 // Safe to run again when its connection was lost (#372), though the body can be read only once: it is not
 // touched before the database has said that the file is not here, and the one write, the object's row (which
-// changes nothing when there is one, but an md5 it lacks), comes when R2 has the object. The next run finds
+// changes nothing when there is one), comes when R2 has the object. The next run finds
 // it there.
 export async function pushFile(
   env: Pick<Env, "BUCKET">, sql: Sql, who: Caller, id: string, sha256: string,

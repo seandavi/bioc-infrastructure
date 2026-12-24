@@ -126,6 +126,7 @@ test("dispatchChecksPublish: a revision whose files are not written is neither d
   assert.equal(await at(0), "dispatched");
   await put("late", "3.25");
   assert.equal(await at(1), "not_due", "the pages would be built from the files of before");
+  await sql`update repo_writes set written = wanted where bioc_version = '3.24'`;
   // The other version's moves meanwhile and is dispatched for, and so does the safety net: 3.25's stays to be done.
   await sql`update version_revisions set revision = revision + 1 where bioc_version = '3.24'`;
   assert.equal(await at(2), "dispatched");

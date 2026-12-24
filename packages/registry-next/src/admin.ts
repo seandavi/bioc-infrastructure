@@ -115,7 +115,7 @@ admin.post("/import-jobs", async (c) => {
     return c.json({ error: parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ") }, 400);
   const sql = c.get("sql"), rows = parsed.data.rows;
   return c.json(await sql.begin(async (tx) => {
-    const [{ failures, ...runs }] = await tx`with x as (
+    const [runs] = await tx`with x as (
         select * from jsonb_to_recordset(${tx.json(rows as never)}) as x(builder text, universe text, job bigint,
           package text, version text, src_sha256 text, config text, r text, "check" text, time_s integer,
           artifact text, bioc_version text, commit text, failure boolean, built_at timestamptz,
@@ -127,9 +127,8 @@ admin.post("/import-jobs", async (c) => {
         on conflict (builder, universe, job) do update set
           first_obs_ts = least(job_runs.first_obs_ts, excluded.first_obs_ts),
           last_obs_ts = greatest(job_runs.last_obs_ts, excluded.last_obs_ts)
-        returning xmax = 0 as fresh, bioc_version, failure)
-      select count(*) filter (where fresh)::int as inserted, count(*) filter (where not fresh)::int as updated,
-        coalesce(jsonb_agg(distinct bioc_version) filter (where failure and bioc_version is not null), '[]') as failures from up`;
+        returning xmax = 0 as fresh)
+      select count(*) filter (where fresh)::int as inserted, count(*) filter (where not fresh)::int as updated from up`;
     const queued = await tx`with x as (
         select * from jsonb_to_recordset(${tx.json(rows as never)}) as x(builder text, universe text, job bigint,
           artifact text, expires_at timestamptz, log_captured boolean, check_captured boolean)),
@@ -148,8 +147,8 @@ admin.post("/import-jobs", async (c) => {
       returning status`;
     const capture = { pending: 0, done: 0, gone: 0 } as Record<string, number>;
     for (const q of queued) capture[q.status]++;
-    // checks.json lists a failed build.
-    if (failures.length) await markDue(tx, [], failures);
+    // checks.json lists a failed build, and has the commit of a job it lists from here.
+    if (rows.length) await markDue(tx, "all");
     return { rows: rows.length, ...runs, capture };
   }));
 });

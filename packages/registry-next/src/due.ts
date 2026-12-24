@@ -7,12 +7,15 @@
 // (developers.cloudflare.com/workers/platform/limits, read 2026-12-23), and a tick starts before it asks for the lease.
 // Once a lease has run out, its holder is therefore dead, and there is nothing to renew or to check before a write.
 // This holds for the cron alone: an HTTP request has no such end, so no route may call writeDue().
+// What a dead tick had sent to R2 can still land, and R2 names no limit for when. After the lease's last five minutes
+// it could so put an old file over a new one, or delete a pointer that is needed again, with nothing due for it. That is
+// not prevented, only bounded: every repository is written again once a day (setBiocVersions(), store.ts).
 import type { Sql } from "postgres";
 import { metered } from "./capture.ts";
 import { materialize } from "./materialize.ts";
 import { markDue } from "./store.ts";
 
-// The 15 minutes, and five for a request to R2 that was on its way when they ended. R2 names no limit for that.
+// The 15 minutes, and five for a request to R2 that was on its way when they ended.
 const LEASE = "20 minutes";
 // What the step may spend in subrequests, and of that one repository: what a rewrite takes besides its pointer changes
 // (3.24's bioc, the largest: 28 pages of pointers and 12 directories of index files on 2026-12-23, so about 110), and
@@ -30,12 +33,12 @@ export type Written = {
 export async function writeDue(bucket: R2Bucket, sql: Sql, budget = WRITES_SUBREQUESTS): Promise<Written> {
   const mine = await sql.begin(async (tx) => {
     // The first tick to ask, ever, writes nothing for as long as a lease lasts, and marks everything: the tick before it
-    // can be the old Worker's, which writes without asking and marks nothing.
+    // can be the old Worker's, which writes without asking and marks nothing. "all" has the repositories in it that
+    // such a tick is only now the first to publish to.
     const [first] = await tx`insert into repo_writer (leased_until) values (now() + ${LEASE}::interval)
       on conflict do nothing returning 1`;
     if (first) {
-      const all = await tx`select distinct bioc_version, repo from publications`;
-      await markDue(tx, all.map((r) => [r.bioc_version, r.repo]));
+      await markDue(tx, "all");
       return false;
     }
     return (await tx`update repo_writer set leased_until = now() + ${LEASE}::interval where leased_until <= now() returning 1`).length > 0;
@@ -44,12 +47,13 @@ export async function writeDue(bucket: R2Bucket, sql: Sql, budget = WRITES_SUBRE
     order by tried_at nulls first, bioc_version, repo`;
   const out: Written = { held: !mine, due: due.map((r) => r.name), written: [], failed: [] };
   if (!mine) return out;
-  let left = budget;
+  // One meter for all of them: what a repository that failed still has under way counts too, and nothing passes it.
+  const m = metered(bucket, fetch, budget);
   for (const [i, { bioc_version, repo, name }] of due.entries()) {
     // An even share of what is left; what a repository does not use goes to those after it.
-    const share = Math.max(REWRITE + SOME_POINTERS, Math.floor(left / (due.length - i)));
-    if (left < share) break;
-    const m = metered(bucket, fetch, share), row = sql`bioc_version = ${bioc_version} and repo = ${repo}`;
+    const share = Math.max(REWRITE + SOME_POINTERS, Math.floor(m.left() / (due.length - i)));
+    if (m.left() < share) break;
+    const row = sql`bioc_version = ${bioc_version} and repo = ${repo}`;
     try {
       // Read before the rows are, so that a change made from here on leaves the repository due.
       const [{ wanted }] = await sql`update repo_writes set tried_at = now() where ${row} returning wanted`;
@@ -60,7 +64,6 @@ export async function writeDue(bucket: R2Bucket, sql: Sql, budget = WRITES_SUBRE
     } catch (e) {
       out.failed.push({ repo: name, error: e instanceof Error ? e.message : String(e) });
     }
-    left -= m.used();
   }
   // After a failure a write may still be on its way, so the lease is left to run out: the next tick then writes nothing.
   if (!out.failed.length) await sql`update repo_writer set leased_until = now()`;

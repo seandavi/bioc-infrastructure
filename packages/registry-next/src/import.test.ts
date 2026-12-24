@@ -98,10 +98,11 @@ test("an import stores the tarball with its URL, publishes origin bioconductor, 
   const before = await revision();
   const res = await call("bioc_version=devel&repo=data/annotation");
   assert.equal(res.status, 200);
-  const r = await res.json() as any;
+  const { due, ...r } = await res.json() as any;
+  assert.ok(due.includes("3.25/data/annotation"));
   assert.deepEqual(r, {
     status: "done", imported: [{ package: "org.Xx.eg.db", version: "3.23.0" }], reused: 0, downloaded: 1, failed: [],
-    remaining: 0, next: "org.Xx.eg.db", touched: [["3.25", "data/annotation"]], due: ["3.25/data/annotation"],
+    remaining: 0, next: "org.Xx.eg.db", touched: [["3.25", "data/annotation"]],
   });
   assert.ok(![...objects.keys()].some((k) => /^(packages|pkg)\//.test(k)), "no route writes a repository's files");
   assert.equal(hits[`${B}/org.Xx.eg.db_3.23.0.tar.gz`], 2, "hashed, then stored");

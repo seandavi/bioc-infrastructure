@@ -129,7 +129,8 @@ The rules a reader may rely on:
   delete a pointer that the other's indexes need, and `pending` can say 0. The next rewrite of the
   repository that overlaps no other puts it back, budget permitting. From that deploy on, only one step
   of registry-next's cron rewrites repositories, one tick at a time, so a change can take until the
-  next tick to show, as a rule 15 minutes.
+  next tick to show, as a rule 15 minutes. One case is left: a request to R2 of a tick that died can land after
+  the next one has written. What it makes wrong stays so until the repository is next written. As a rule all are once a day.
 - An index can name a file that has no pointer yet, or whose pointer still names the bytes it
   replaced: a rewrite changes at most a budget of pointers, and writes the index files even when that
   ran out. Later rewrites write the rest. This can happen to a new publication after the backfill

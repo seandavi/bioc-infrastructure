@@ -615,7 +615,7 @@ test("stopped before the publication, or before the files: nothing half said, an
   assert.deepEqual(await fate(1), ["waiting", [...LINUX, "registry"]]);
   assert.doesNotMatch(JSON.stringify((await get("/v1/builds/1-1")).body), /nope/);
 
-  assert.deepEqual([(await step()).published.length, await rows(), await dueRepos(sql)], [1, 1, ["3.25/bioc"]]);
+  assert.deepEqual([(await step()).published.length, await rows(), (await dueRepos(sql)).includes("3.25/bioc")], [1, 1, true]);
   assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]], "not published until the files are there");
   assert.equal((await get("/v1/builds/1-1")).body.publication.reasons.filter((x: any) => x.rule === "commit").length, 1);
   const [before] = await sql`select id, published_at from publications`;
@@ -623,7 +623,7 @@ test("stopped before the publication, or before the files: nothing half said, an
   ASSIGNMENTS.length = 0;
   assert.equal((await step()).considered, 0);
   assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]]);
-  assert.deepEqual((await files()).written, ["3.25/bioc"]);
+  assert.ok((await files()).written.includes("3.25/bioc"));
   await step();
   assert.deepEqual(await fate(1), ["published", LINUX]);
   assert.deepEqual(await dueRepos(sql), []);

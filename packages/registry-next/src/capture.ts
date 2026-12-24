@@ -484,7 +484,7 @@ export async function drain(
         const v = branchVersion(branch ?? undefined, versions) ?? null;
         const repos = await sql.begin(async (tx) => {
           const run = tx`builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and failure`;
-          const [was] = await tx`select bioc_version from job_runs where ${run}`;
+          const [was] = await tx`select bioc_version from job_runs where ${run} for update`;
           const set = await tx`update job_runs set bioc_version = case when commit = ${ref} then ${v}::text end
             where ${run} returning package, bioc_version`;
           // Its repository as checkRows places it: that checks.json now lists the failure.
@@ -492,7 +492,7 @@ export async function drain(
           for (const { package: pkg, bioc_version } of set)
             if (pkg && bioc_version)
               for (const row of await checkRows(tx, bioc_version, null, pkg)) found.push([bioc_version, row.repo]);
-          await markDue(tx, found, was?.bioc_version ? [was.bioc_version] : []);
+          if (set.length && set[0].bioc_version !== was.bioc_version) await markDue(tx, "all");
           return found;
         }) as [string, string][];
         for (const r of repos) touched.set(r.join("\0"), r);

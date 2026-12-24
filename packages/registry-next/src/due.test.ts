@@ -5,7 +5,7 @@ import { drain } from "./capture.ts";
 import { writeDue } from "./due.ts";
 import { materialize } from "./materialize.ts";
 import {
-  addBinaries, dueRepos, markDue, publish, putCasObject, putPackageVersion, recordBinaryChecks, recordDecisions, recordObservation,
+  REPOS, addBinaries, dueRepos, markDue, publish, putCasObject, putPackageVersion, recordBinaryChecks, recordDecisions, recordObservation,
   setBiocVersions,
 } from "./store.ts";
 import type { DecisionRow, JobRow, JobRun } from "./store.ts";
@@ -25,6 +25,8 @@ const pub = (pkg: string, version: string, repo = "bioc", bioc_version = "3.25")
   src_sha256: sha(`src${pkg}${version}`), origin: "r-universe", archs: ["linux"],
   binaries: [{ os: "win", r_minor: "4.7", filename: `${pkg}_${version}.zip`, sha256: sha(`bin${pkg}${version}`) }] });
 for (const v of ["1.0", "2.0"]) await source("p", v), await pub("p", v);
+// Every repository of these versions.
+const every = (...versions: string[]) => versions.flatMap((v) => REPOS.map((r) => `${v}/${r}`)).sort();
 
 type Objects = ReturnType<typeof testBucket>["objects"];
 const contents = (o: Objects) => Object.fromEntries([...o].map(([k, x]) => [k, [sha(Buffer.from(x.bytes).toString("latin1")), x.customMetadata]]).sort());
@@ -131,9 +133,74 @@ test("the first tick of all writes nothing for as long as a lease lasts, and mar
   await sql`truncate repo_writes, repo_writer`;
   const store = testBucket();
   const both = await Promise.all([writeDue(store.bucket, sql), writeDue(store.bucket, sql)]);
-  assert.deepEqual([both.map((r) => r.held), store.objects.size, await dueRepos(sql), await free()], [[true, true], 0, ["3.25/bioc"], false]);
+  assert.deepEqual([both.map((r) => r.held), store.objects.size, await dueRepos(sql), await free()], [[true, true], 0, every("3.25"), false]);
+  // The old Worker's last tick is the first to publish to a repository, marks nothing, and dies before its files are whole.
+  await source("late", "1.0");
+  await pub("late", "1.0", "workflows");
+  await sql`update repo_writes set wanted = 1`;
+  await store.bucket.put("packages/3.25/workflows/index.json", "{}");
   await expire();
-  assert.deepEqual((await writeDue(store.bucket, sql)).written, ["3.25/bioc"]);
+  assert.deepEqual((await writeDue(store.bucket, sql)).written.sort(), every("3.25"));
+  const files = Object.entries(contents(store.objects)).filter(([k]) => k.includes("3.25/workflows/"));
+  assert.deepEqual(Object.fromEntries(files), await right("3.25", "workflows"));
+  assert.ok(store.objects.has("pkg/3.25/workflows/src/contrib/late_1.0.tar.gz"));
+});
+
+test("a write or a delete of a dead tick that lands after another took over: wrong until the daily refresh, then right", async () => {
+  await setBiocVersions(sql, V);
+  for (const lands of ["put", "delete"] as const) {
+    // The dead tick was writing 2.0 over 1.0, or 1.0 over 2.0, when it sent its last request.
+    await sql`truncate repo_writes`;
+    const store = await prepared(["1.0", "2.0"]);
+    if (lands === "delete") await writeDue(store.bucket, sql), await current("1.0");
+    let late: (() => Promise<unknown>) | undefined;
+    await new Promise<void>((over, no) => {
+      const dying = { ...store.bucket } as any;
+      for (const op of ["put", "delete"] as const) dying[op] = (...a: unknown[]) => {
+        if (late) return new Promise(() => {});
+        if (op !== lands || (op === "put" && a[0] !== "packages/3.25/bioc/src/contrib/PACKAGES")) return (store.bucket as any)[op](...a);
+        late = () => (store.bucket as any)[op](...a);
+        over();
+        return new Promise(() => {});
+      };
+      writeDue(dying, sql).catch(no);
+    });
+    await expire();
+    await current(lands === "put" ? "1.0" : "2.0");
+    assert.deepEqual((await writeDue(store.bucket, sql)).written, ["3.25/bioc"], lands);
+    const good = await right();
+    const bioc = () => Object.fromEntries(Object.entries(contents(store.objects)).filter(([k]) => k.includes("3.25/bioc/")));
+    assert.deepEqual(bioc(), good, lands);
+    await late!();
+    assert.deepEqual([(await writeDue(store.bucket, sql)).due, await free()], [[], true], `${lands}: nothing knows`);
+    assert.notDeepEqual(bioc(), good, `${lands}: and the files are wrong`);
+    await setBiocVersions(sql, V);
+    await writeDue(store.bucket, sql);
+    assert.deepEqual(bioc(), good, lands);
+  }
+});
+
+test("of two refreshes at once, the later one to commit marks too, whatever it had read", async () => {
+  await setBiocVersions(sql, V);
+  await sql`update repo_writes set written = wanted`;
+  const other = await sql.reserve();
+  try {
+    // Another refresh has moved 3.25 to R 4.7 and has not committed: the second waits for the row, to put 4.6 back.
+    await other`begin`;
+    await other`update bioc_versions set r_minor = '4.7' where bioc_version = '3.25'`;
+    const second = setBiocVersions(sql, V);
+    for (let i = 0; !(await sql`select 1 from pg_locks where not granted and database = (select oid from pg_database where datname = current_database())
+        or (not granted and locktype = 'transactionid')`).length; i++) {
+      assert.ok(i < 500, "the second never waited");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    await other`commit`;
+    await second;
+  } finally {
+    other.release();
+  }
+  assert.equal((await sql`select r_minor from bioc_versions where bioc_version = '3.25'`)[0].r_minor, "4.6");
+  assert.ok((await dueRepos(sql)).includes("3.25/bioc"));
 });
 
 test("a budget too small: shared evenly, never passed, and every repository gets there", async () => {
@@ -180,6 +247,42 @@ test("a budget too small: shared evenly, never passed, and every repository gets
   }
 });
 
+test("what a failed repository still has under way counts against the same budget", async () => {
+  const at = ["3.50", "3.51"];
+  try {
+    // 150 directories each, and of the second 1,000 pointers besides.
+    await sql`insert into cas_objects (sha256, size_bytes) select md5('w' || n) || md5('v' || n), 1 from generate_series(1, 1000) n`;
+    await sql`insert into package_versions (src_sha256, package, version, description)
+      select md5('w' || n) || md5('v' || n), 'w' || n, '1.0', '{"License": "MIT"}' from generate_series(1, 1000) n`;
+    for (const v of at) {
+      await sql`insert into publications (bioc_version, repo, package, version, src_sha256, origin, archs, revision)
+        select ${v}, 'bioc', 'w' || n, '1.0', md5('w' || n) || md5('v' || n), 'r-universe', '{linux}', 1 from generate_series(1, ${v === at[0] ? 1 : 1000}::int) n`;
+      await sql`insert into published_artifacts (publication_id, os, r_minor, filename, sha256)
+        select p.id, 'win', '4.' || n, 'w1_1.0.zip', p.src_sha256 from publications p, generate_series(1, 150) n where p.bioc_version = ${v} and p.package = 'w1'`;
+    }
+    await sql`truncate repo_writes`;
+    await markDue(sql, at.map((v) => [v, "bioc"]));
+    const store = testBucket();
+    let failed = false;
+    const slow = watched(store.bucket, async (_, when, o) => {
+      if (when !== "before" || !o.key.startsWith("packages/3.50/")) return;
+      if (!failed && o.key.includes("PACKAGES")) throw failed = true, new Error("R2 is down");
+      await new Promise((r) => setTimeout(r, 5));
+    });
+    const r = await writeDue(slow.bucket, sql, 1200);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(r.failed[0].error, "R2 is down");
+    assert.ok(slow.ops.length <= 1200, `${slow.ops.length} of 1200`);
+    // And it gets there, though the index files of one alone are more than half of what a tick has.
+    let ticks = 0;
+    for (; (await dueRepos(sql)).length && ticks < 10; ticks++) await expire(), await writeDue(store.bucket, sql, 1200);
+    assert.deepEqual(await dueRepos(sql), [], `${ticks} ticks`);
+  } finally {
+    await sql`delete from published_artifacts where publication_id in (select id from publications where bioc_version like '3.5_')`;
+    await sql`delete from publications where bioc_version like '3.5_'`;
+  }
+});
+
 test("one repository that fails holds up no other", async () => {
   await source("other", "1.0");
   await pub("other", "1.0", "workflows");
@@ -194,7 +297,7 @@ test("one repository that fails holds up no other", async () => {
 
 const V = `release_version: "3.24"\ndevel_version: "3.25"\nr_ver_for_bioc_ver:\n  "3.23": "4.6"\n  "3.24": "4.6"\n  "3.25": "4.6"\n`;
 const OBS = "2026-12-20T00:00:00Z", COMMIT = "a".repeat(40);
-const REPOS = ["3.24/bioc", "3.24/workflows", "3.25/bioc", "3.25/data/experiment", "3.25/workflows"];
+const LIVE = every("3.24", "3.25");
 const job = (package_: string, o: Partial<JobRow> = {}): JobRow => ({ package: package_, repo: "bioc", config: "source", bioc_version: "3.25",
   version: "1.0", r: "4.6.2", check: "OK", time_s: 1, job: 7, artifact: null, ...o });
 const observed = async (n: number, jobs: JobRow[], runs: JobRun[] = []) => {
@@ -209,6 +312,7 @@ const failed: JobRun = { job: 99, package: "broken", version: "1.0", src_sha256:
 
 // Every kind of change to what a repository's files show, each on the database that the ones before it left.
 const CHANGES: [string, () => Promise<unknown>][] = [
+  ["a repository's first decision", () => recordDecisions(sql, [decision("book", { repo: "books" })])],
   ["a changed R line", () => setBiocVersions(sql, V.replace('"3.25": "4.6"', '"3.25": "4.7"'))],
   ["a changed universe", () => setBiocVersions(sql, `r_universe_devel_version: "3.24"\nr_universe_release_version: "3.23"\n${V}`)],
   ["and back", () => setBiocVersions(sql, V)],
@@ -232,22 +336,25 @@ const CHANGES: [string, () => Promise<unknown>][] = [
     const r = await drain({ BUCKET: testBucket().bucket, GITHUB_TOKEN: "t" }, sql, { fetch: f, checks: 0 });
     if (r.status === "stopped") throw new Error(r.stopped.error);
   }],
+  ["a first publication in another version, which is where the failed build is then listed", () => pub("broken", "1.0", "workflows", "3.24")],
+  ["its move", () => pub("broken", "1.0", "data/experiment", "3.24")],
+  ["its new version elsewhere", () => pub("broken", "2.0", "books", "3.24")],
 ];
 const id = async (pkg: string) => Number((await sql`select id from publications where package = ${pkg} and bioc_version = '3.25' and superseded_at is null`)[0].id);
-const files = async () => Object.fromEntries(await Promise.all(REPOS.map(async (r) => {
+const files = async () => Object.fromEntries(await Promise.all(LIVE.map(async (r) => {
   const [, v, repo] = /^([^/]+)\/(.+)$/.exec(r)!;
   return [r, JSON.stringify(await right(v, repo))];
 })));
 
 test("what changes a repository's files marks it in the same transaction, or does not happen", async () => {
   await setBiocVersions(sql, V);
-  for (const [p, v] of [["m", "1.0"], ["m", "2.0"], ["m", "3.0"], ["blocked", "1.0"], ["w", "1.0"], ["x", "1.0"]]) await source(p, v);
-  for (const r of REPOS) await sql`insert into repo_writes (bioc_version, repo) values (${r.slice(0, 4)}, ${r.slice(5)})`;
+  for (const [p, v] of [["m", "1.0"], ["m", "2.0"], ["m", "3.0"], ["blocked", "1.0"], ["w", "1.0"], ["x", "1.0"], ["broken", "1.0"], ["broken", "2.0"]]) await source(p, v);
   await pub("m", "1.0");
   await pub("w", "1.0", "workflows");
   await pub("x", "1.0", "bioc", "3.24");
   for (const [name, change] of CHANGES) {
-    await sql`update repo_writes set written = wanted`;
+    // As if none had ever been marked.
+    await sql`truncate repo_writes`;
     const before = await files();
     // Not marked: neither is the change made.
     await sql`alter table repo_writes add constraint nope check (wanted < 0) not valid`;
@@ -256,21 +363,23 @@ test("what changes a repository's files marks it in the same transaction, or doe
     assert.deepEqual(await files(), before, `${name}: not marked, so not made`);
     await sql`update capture_queue set next_attempt_at = now()`;
     await change();
-    const now = await files(), changed = REPOS.filter((r) => now[r] !== before[r]), due = await dueRepos(sql);
+    const now = await files(), changed = LIVE.filter((r) => now[r] !== before[r]), due = await dueRepos(sql);
     assert.ok(changed.length, `${name}: changes something`);
     assert.deepEqual(changed.filter((r) => !due.includes(r)), [], name);
   }
   // The same again changes nothing, and marks nothing.
   await sql`update repo_writes set written = wanted`;
-  await setBiocVersions(sql, V);
   await pub("blocked", "1.0", "data/experiment");
   await addBinaries(sql, await id("m"), [], []);
   await recordDecisions(sql, [decision("blocked", { repo: "bioc" })]);
   assert.deepEqual(await dueRepos(sql), []);
+  // But for the refresh, once a day: it marks all there are, those of a version that has only a universe too.
+  await setBiocVersions(sql, `r_universe_devel_version: "3.26"\nr_universe_release_version: "3.24"\n${V}`);
+  assert.deepEqual(await dueRepos(sql), every("3.24", "3.25", "3.26"));
 });
 
 test("transactions that mark the same repositories in other orders do not deadlock", async () => {
   const a: [string, string][] = [["3.24", "bioc"], ["3.25", "bioc"], ["3.25", "workflows"]];
-  await Promise.all(Array.from({ length: 200 }, (_, i) => sql.begin((tx) => markDue(tx, i % 2 ? a : [...a].reverse(), i % 3 ? [] : ["3.25"]))));
-  assert.equal((await sql`select min(wanted) as n from repo_writes`)[0].n, 200);
+  await Promise.all(Array.from({ length: 200 }, (_, i) => sql.begin((tx) => markDue(tx, i % 3 ? "all" : i % 2 ? a : [...a].reverse()))));
+  assert.equal((await sql`select wanted from repo_writes where (bioc_version, repo) = ('3.25', 'bioc')`)[0].wanted, 200);
 });

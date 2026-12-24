@@ -776,7 +776,7 @@ test("#261: a failure-only package files under its newest publication's reposito
   const drained = await drain({ BUCKET: store.bucket, GITHUB_TOKEN: "t" }, sql, { fetch: github, logs: 200, checks: 0 });
   assert.ok(drained.status === "drained");
   assert.deepEqual(drained.touched.map((t) => t.join("/")).sort(), ["3.24/bioc", "3.24/data/experiment", "3.25/data/experiment"]);
-  assert.deepEqual((await writeDue(store.bucket, sql)).written.sort(), ["3.24/bioc", "3.24/data/experiment", "3.25/data/experiment"]);
+  await writeDue(store.bucket, sql);
 
   // Listed without waiting for r-universe's feed to change, each under its repository.
   assert.ok(checks("3.24", "data/experiment").includes("HMP2Data"));
