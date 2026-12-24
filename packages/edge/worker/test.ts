@@ -622,15 +622,16 @@ test("a redirect upstream marks temporary is a 302, every other one a 301 (issue
   ]) assert.equal(status(p), 302, p);
   for (const p of ["/BioC2015/", "/pub/MiMB", "/docs/", "/pub/RBioinf/foo.pdf", "/developers/how-to/git-mirror/"])
     assert.equal(status(p), 301, p);
-  // All of them, so that neither status can spread unnoticed.
-  const temporary = [
-    ...Object.entries(rs.exact).filter(([, r]) => typeof r !== "string").map(([from]) => from),
-    ...rs.prefix.filter((r) => r.status).map((r) => r.from.replace(/^\/packages\/3\.\d\d\//, "/packages/<v>/")),
-  ];
-  assert.deepEqual([...new Set(temporary)].sort(), [
-    "/BioC2016/", "/BioC2017/", "/bioc2013", "/packages", "/packages/",
-    "/packages/<v>/container-binaries/", "/packages/<v>/container-binaries/src/",
+  // All of them, by path, so that neither status can spread unnoticed.
+  const temporary = Object.fromEntries([
+    ...Object.entries(rs.exact).flatMap(([from, r]) => typeof r === "string" ? [] : [[from, r.status]]),
+    ...rs.prefix.filter((r) => r.status).map((r) => [r.from, r.status]),
   ]);
+  const versions = Array.from({ length: 16 }, (_, i) => `3.${i + 10}`); // 3.10 to 3.25, as gen-redirects.ts
+  assert.deepEqual(temporary, Object.fromEntries([
+    "/BioC2016/", "/BioC2017/", "/bioc2013", "/packages", "/packages/",
+    ...versions.flatMap((v) => [`/packages/${v}/container-binaries/`, `/packages/${v}/container-binaries/src/`]),
+  ].map((from) => [from, 302])));
 });
 
 test("/packages/ redirects to the BiocViews page, like master (issue #140)", () => {
