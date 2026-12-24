@@ -161,7 +161,9 @@ sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
 # Symlinks are not passed (`>f` excludes rsync's `cL`), and rclone would skip
 # them anyway without --links. That is intended: R2 has no symlinks and the
 # Worker resolves them. Regenerate the map with `find $DEST -type l`.
-# rclone types by extension, so these would upload as octet-stream and
+#
+# Files with no extension go up first, on their own, typed text/plain.
+# rclone types by extension, so they would otherwise upload as octet-stream and
 # download rather than render -- and the Worker's contentType() fallback
 # cannot save them, because it only fires when the type is *missing*, not
 # when it is wrong.
@@ -171,7 +173,7 @@ sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
 # indexes R itself reads -- VIEWS, PACKAGES, DESCRIPTION. text/plain is the
 # honest answer for all of them.
 #
-# Uploaded first: the --checksum copy below then sees them as current and
+# First, because the --checksum copy below then sees them as current and
 # will not overwrite the type.
 awk -F/ '$NF !~ /\./' "$cand" > "$extless"
 
