@@ -47,25 +47,46 @@ test("firstFailure: a failed source build, then the worst gating job, never an a
   assert.equal(firstFailure(pkg({ jobs: [bioc, job("linux-devel-arm64", "ERROR")] })), null);
 });
 
+const refused = (...failed: [string, string][]) => ({ version: "1.1.0", propagate: false, archs: [], decided_at: "2026-11-28T03:15:53Z",
+  reasons: [{ rule: "version-parse", ok: true, detail: "1.1.0" }, ...failed.map(([rule, detail]) => ({ rule, ok: false, detail }))] });
+
 test("problems: the gate's reason first, and a job of the same version never as that reason", () => {
-  const refused = (rule: string, detail: string) => ({ version: "1.1.0", propagate: false, archs: [],
-    reasons: [{ rule: "version-parse", ok: true }, { rule, ok: false, detail }], decided_at: "2026-11-28T03:15:53Z" });
   // DNAfusion, 3.25: turned down in November, the same version and commit rebuilt in December.
-  const rebuilt = problems(pkg({ gate: refused("build-status", "failure"), jobs: [job("source", "ERROR", { job: 7 })] }), "4.7");
+  const rebuilt = problems(pkg({ gate: refused(["build-status", "failure"]), jobs: [job("source", "ERROR", { job: 7 })] }));
   assert.deepEqual(rebuilt, [
-    { text: "The gate turned down 1.1.0 on 2026-11-28: the source build failed." },
-    { text: "Separately, in the results below, the source build failed. The gate may have judged an earlier run.",
+    { text: 'The gate turned down 1.1.0 on 2026-11-28: the build\'s status was "failure", not "success".' },
+    { text: "Separately, in the results below, the source job failed. The gate may have judged another run.",
       job: 7, link: "Open the source job (ERROR)" }]);
-  // chevreulPlot, 3.25: a missing dependency, and a later rebuild that failed.
-  const later = problems(pkg({ gate: refused("deps", "needs x, which is nowhere"), jobs: [job("source", "OK")],
-    failure: { version: "1.1.0", commit: "c", job: 9, config: "source" } }), "4.7");
-  assert.deepEqual(later.map((x) => [x.text, x.job]), [
-    ["The gate turned down 1.1.0 on 2026-11-28: it needs x, which is nowhere.", undefined],
-    ["Separately, a later build of the same commit, 1.1.0 (c), failed on source before producing a build, so the results below are for the build before it.", 9]]);
   // Nothing turned down: the failed job stands alone. Nothing failed: nothing to say.
-  assert.deepEqual(problems(pkg({ jobs: [job("linux-devel-x86_64", "FAIL", { gating: true, job: 3 })] }), "4.7").map((x) => x.text),
-    ["In the results below, a target platform failed."]);
-  assert.deepEqual(problems(pkg({ gate: gate("1.1.0", true), jobs: [job("source", "OK")] }), "4.7"), []);
+  assert.deepEqual(problems(pkg({ jobs: [job("linux-devel-x86_64", "FAIL", { gating: true, job: 3 })] })).map((x) => x.text),
+    ["In the results below, a gating job failed."]);
+  assert.deepEqual(problems(pkg({ gate: gate("1.1.0", true), jobs: [job("source", "OK")] })), []);
+});
+
+test("problems: each rule says what the gate recorded, not what the results show now", () => {
+  const why = (...failed: [string, string][]) => problems(pkg({ gate: refused(...failed),
+    // BeadArrayUseCases, 3.24: Linux passed, but its family did not, since source is in it too.
+    jobs: [job("source", "ERROR", { gating: true }), job("linux-release-x86_64", "WARNING", { gating: true })] }))[0].text
+    .replace("The gate turned down 1.1.0 on 2026-11-28: ", "");
+  assert.equal(why(["build-status", "failure"], ["families", "no family passed on R 4.6"]),
+    'the build\'s status was "failure", not "success"; no platform family passed on R 4.6.');
+  // BamScale, 3.25: the registry has published the dependency since.
+  assert.equal(why(["deps", "needs GenomicAlignments, which is not in this repository, CRAN or Bioconductor's data repositories"]),
+    "it needed GenomicAlignments, which was not in the new registry, CRAN or Bioconductor's data repositories.");
+  assert.equal(why(["deps", "needs x (>= 1.2), published 1.1"]), "it needed x (>= 1.2), published 1.1.");
+  assert.equal(why(["manifest-state", "orphaned"]), "manifest-state: orphaned.");
+});
+
+test("problems: a failed build names the results below only when there are some", () => {
+  const failure = { version: "1.1.0", commit: "d", job: 9, config: "source" };
+  const text = (o: Partial<Pkg>) => problems(pkg({ failure, ...o })).at(-1)!.text;
+  const jobs = [job("source", "OK")];
+  assert.equal(text({ jobs }), // ORFik, 3.25: a newer commit of the same version
+    "A newer commit, 1.1.0 (d), failed on source and left no package to check, so the results below are for 1.1.0 (c).");
+  assert.equal(text({ jobs, gate: refused(["deps", "needs x"]), failure: { ...failure, commit: "c" } }),
+    "Separately, a later build of the same commit, 1.1.0 (c), failed on source and left no package to check, so the results below are for the build before it.");
+  assert.equal(text({ gate: { ...refused(["build-status", "failure"]), version: "1.0.0" } }), // Cepo, 3.25
+    "Separately, a build of 1.1.0 (d) failed on source and left no package to check.");
 });
 
 test("jobName says the package, platform, verdict and whether the job gates", () => {

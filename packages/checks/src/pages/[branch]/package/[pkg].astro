@@ -53,10 +53,10 @@ const base = import.meta.env.BASE_URL;
 
   <section class={`status ${s}`}>
     <h2>{headline}</h2>
-    {problems(p, gating_r).map((x) => <p>{x.text} {x.job ? <a class="go" href={`${base}job/?id=${x.job}`}>{x.link} →</a> : <a href="#gate">Every rule it applied</a>}</p>)}
+    {problems(p).map((x) => <p>{x.text} {x.job ? <a class="go" href={`${base}job/?id=${x.job}`}>{x.link} →</a> : <a href="#gate">Every rule it applied</a>}</p>)}
     <p>{usersGet}</p>
     {p.published && <p>The new registry published {p.published.version} {ago(p.published.published_at)} ({p.published.published_at.slice(0, 10)}).</p>}
-    {!p.jobs.length && <p>No builds recorded for this version.</p>}
+    {!p.jobs.length && <p>There are no current build results for Bioconductor {version}.</p>}
   </section>
 
   <section class="versions">
