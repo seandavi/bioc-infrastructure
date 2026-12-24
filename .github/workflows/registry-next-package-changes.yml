@@ -1,7 +1,8 @@
 name: registry-next / package changes
 # Rebuilds history/package_changes.parquet in the bioc-registry bucket from its obs/
 # snapshots (packages/registry-next/scripts/package_changes.py; README "Package history"),
-# served at registry.bioconductor.org/data/history/package_changes.parquet. Transitional
+# served at registry.bioconductor.org/data/history/package_changes.parquet, and writes its entry
+# in the data catalog, history/package_changes.resource.json, beside it. Transitional
 # (#343). Incremental and idempotent: a run takes only snapshots newer than the file's newest row.
 on:
   schedule:

@@ -69,7 +69,8 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
 | `src/archive.ts` | the metadata of releases 1.8 to 3.22, from their `VIEWS` files ([below](#archived-releases-metadata)) |
 | `src/import.ts` | **temporary:** one version's `data/annotation` imported from master.bioconductor.org ([below](#temporary-annotation-import-from-masterbioconductororg)) |
-| `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)) |
+| `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)), and its [catalog](#data-catalog) entry |
+| `scripts/sample-catalog.ts` | CI only: the catalog of a small sample bucket, for the `frictionless` validator |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
 | `scripts/install-canary.R` | the daily check that what the repositories list installs and loads ([below](#install-canary)) |
@@ -104,6 +105,7 @@ branches, never r-universe universes: those stay inside the poller and the bucke
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
 | `PUT /v1/builds/{id}/jobs/{job_id}/log`<br>`PUT /v1/builds/{id}/jobs/{job_id}/check` | What one job of the build wrote, gzipped, with `Content-Type: application/gzip` and its `Content-Length`: its log as plain text, or its check output as a JSON object of file name to text. Same token. 200 `{job_id, kind, status: "stored"}`, repeated or not: once it is stored, sending it again changes nothing. 401, 403 and 503 as above; 404 before the record is pushed; 413 past a [limit](#logs-and-check-output); 422 for a job the record does not name, a wrong header, or a body that is not whole gzip or not such JSON. |
 | `GET /v1/builds/{id}` | Public: `{id, status, builder, gh_repo, run_id, run_attempt, package, version, trust, reasons, missing, outputs_missing, received_at, stored_at, publication}`. `publication` is `{outcome, reasons: [{rule, ok, detail}], decided_at}`: whether and why the build was or was not published, `published` meaning that the repository's files are written ([below](#publishing-a-pushed-build)). 404 for a build that was not pushed. |
+| `GET /data/datapackage.json` | The [data catalog](#data-catalog): the files under `/data/`, a Data Package 2.0 descriptor. Five minutes of cache. 404 `{error}` until a producer has described its file. |
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations in order: each in a transaction of its own, waiting at most 5 seconds for a table another transaction holds; an `online` one (an index built concurrently, a constraint validated) statement by statement. On a 500, call it again: it goes on from what is applied. Needs `x-maint-key`, as every `/admin` route does. |
@@ -1068,6 +1070,40 @@ after=; while :; do
   jq -r '.builds[] | [.id, .package, .version, .outcome, (.failed // [] | join(",")), (.left_out // [] | join(","))] | @tsv' <<< "$r"
   after=$(jq -r '.next // empty' <<< "$r"); [ "$after" ] || break
 done
+```
+
+## Data catalog
+
+`GET /data/datapackage.json` lists the bulk data products
+([#345](https://github.com/seandavi/bioc-infrastructure/issues/345)), as a
+[Data Package 2.0](https://datapackage.org/standard/data-package/) descriptor with one resource per product. Each has the
+standard's `path` (the file's full address, since DuckDB cannot glob over HTTP), `format`, `mediatype`, `bytes`, `hash`
+(`sha256:…`) and `schema` (the columns), and these of our own:
+
+| Property | |
+|---|---|
+| `grain` | what one row is |
+| `refresh` | how often the producer runs |
+| `last_updated` | when the file was last written; a run that finds nothing new does not write it |
+| `stability` | `transitional`: another product will replace this one |
+| `schema_version` | raised when a column is renamed, removed, or changes its type or meaning |
+
+**Each producer writes its own entry**, a JSON object beside its file: `history/package_changes.resource.json` for
+`history/package_changes.parquet`. The route puts together the entries that `ENTRIES` in `src/index.ts` names, leaves out
+one that is not there yet, and never lists the bucket.
+
+The file is written first and described from what is then stored. For a moment, and for five minutes of cache, `bytes` and
+`hash` can be those of the file before; if a run dies between the two, until the next run, which writes the entry whether
+or not it finds anything new.
+
+`registry-next / test` validates a sample: the producer's self-test leaves a small bucket, the Worker's own route makes its
+catalog, and `frictionless` checks the descriptor, and the columns against the file. It does not count the bytes of a Parquet
+file, and reports that as an error, so those two checks are off here and the self-test makes them itself.
+
+```bash
+uv run --script scripts/package_changes.py --selftest "$DIR"   # a new directory
+node --experimental-strip-types scripts/sample-catalog.ts "$DIR"
+uvx --from 'frictionless[pandas,parquet]==5.21.0' frictionless validate "$DIR/datapackage.json" --skip-errors byte-count,hash-count
 ```
 
 ## Package history (transitional)

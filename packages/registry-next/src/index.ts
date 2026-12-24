@@ -107,6 +107,8 @@ const HOME = `<!doctype html>
     <h2>Start here</h2>
     <ul>
       <li><a href="/docs">API reference</a>: every route, with examples you can try (<a href="/openapi.json">OpenAPI</a>)</li>
+      <li><a href="/data/datapackage.json">Data catalog</a>: the bulk data files, with their columns and when each was last updated,
+        as a <a href="https://datapackage.org">Data Package</a></li>
       <li><a href="/status">Status</a>: is it running, is the build record keeping up, how many packages are published or blocked</li>
       <li><a href="/api/v1/packages/release/limma">One package</a>: its publication, history, gate decisions and checks (here, limma in the current release)</li>
       <li><a href="https://bioc-checks.seandavi.workers.dev">Build and check results</a>: pages built from this registry (pilot)</li>
@@ -157,6 +159,8 @@ app.doc("/openapi.json", {
     "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
     "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021), and its jobs are at the same",
     "  routes as r-universe's.",
+    "- **Bulk data:** [`/data/datapackage.json`](/data/datapackage.json), the catalog of the files under `/data/`: address, columns,",
+    "  refresh, size, sha256 and stability of each.",
     "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
     "",
@@ -170,6 +174,7 @@ app.doc("/openapi.json", {
 const VERSION = z.string().regex(/^(\d+\.\d+|release|devel|RELEASE_\d+_\d+)$/)
   .openapi({ description: "A Bioconductor version, release or devel, or a branch (RELEASE_3_24)", example: "3.24" });
 const Err = z.object({ error: z.string() });
+const TS = z.string().openapi({ format: "date-time" });
 const json = <T extends z.ZodType>(schema: T, description: string) =>
   ({ content: { "application/json": { schema } }, description });
 
@@ -600,6 +605,41 @@ app.openapi(createRoute({
   "content-type": "application/vnd.apache.parquet", "cache-control": "public, max-age=300",
 }) as never);
 
+// The catalog (#345): each producer writes its product's entry beside its file, and this only puts them together.
+// A new product is a line here; the bucket is never listed.
+const ENTRIES = ["history/package_changes.resource.json"];
+const DataPackage = z.object({
+  $schema: z.string(), name: z.string(), title: z.string(), description: z.string(), homepage: z.string(),
+  resources: z.array(z.object({
+    name: z.string(), title: z.string(), description: z.string(),
+    path: z.string().openapi({ format: "uri", description: "The file's address" }),
+    format: z.string(), mediatype: z.string(),
+    grain: z.string().openapi({ description: "What one row is" }),
+    refresh: z.string(), last_updated: TS.openapi({ description: "When the file was last written" }),
+    bytes: z.number(), hash: z.string().openapi({ description: "sha256:<hex> of the file" }),
+    stability: z.string().openapi({ description: "transitional: will be replaced by another product" }),
+    schema_version: z.number().openapi({ description: "Raised when a column is renamed, removed, or changes its type or meaning" }),
+    schema: z.object({ fields: z.array(z.object({ name: z.string(), type: z.string(), description: z.string() })) })
+      .openapi({ description: "The columns, as a Table Schema" }),
+  }).passthrough()),
+}).openapi("DataPackage");
+app.openapi(createRoute({
+  method: "get", path: "/data/datapackage.json",
+  summary: "The catalog of the files under /data/, a Data Package 2.0 descriptor (datapackage.org)",
+  description: "A file is described right after it is written, so for a moment, or until the next run when that failed, an entry can be of the file before.",
+  responses: { 200: json(DataPackage, "One resource per data product"), 404: json(Err, "No product is described yet") },
+}), async (c) => {
+  const entries = await Promise.all(ENTRIES.map(async (key) => (await c.env.BUCKET.get(key))?.json<z.infer<typeof DataPackage>["resources"][number]>()));
+  const resources = entries.filter((e) => e !== undefined);
+  if (!resources.length) return c.json({ error: "not found" }, 404);   // a package without a resource is not a valid one
+  return c.json({
+    $schema: "https://datapackage.org/profiles/2.0/datapackage.json",
+    name: "bioconductor-registry", title: "Bioconductor package registry",
+    description: "Bulk data from the Bioconductor package registry.",
+    homepage: `https://${PUBLIC_HOST}/`, resources,
+  }, 200, { "cache-control": "public, max-age=300" });
+});
+
 reads(createRoute({
   method: "get", path: "/api/v1/jobs/{job}",
   summary: "One build job: its verdict, its branch, the other configs of the same version, the last passing job of its config, and what is captured",
@@ -618,7 +658,6 @@ reads(createRoute({
 // fixed error codes only. The cron writes the snapshot to status.json once per tick, so a request
 // never queries the database. A contract, documented in README.md ("GET /status"); packages/health
 // reads it.
-const TS = z.string().openapi({ format: "date-time" });
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({

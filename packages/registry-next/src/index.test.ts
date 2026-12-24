@@ -180,7 +180,7 @@ test("GET / is a landing page pointing at the docs and status", async () => {
   const res = await app.request("/", {}, env);
   assert.equal(res.status, 200);
   const html = await res.text();
-  for (const link of ['href="/docs"', 'href="/status"', 'href="/openapi.json"']) assert.ok(html.includes(link), link);
+  for (const link of ['href="/docs"', 'href="/status"', 'href="/openapi.json"', 'href="/data/datapackage.json"']) assert.ok(html.includes(link), link);
 });
 
 test("POST /intake/hint is gone: a plain 404", async () => {
@@ -208,6 +208,7 @@ test("GET /openapi.json is generated from the routes", async () => {
     "/api/v1/packages/{bioc_version}/{package}",
     "/builds/{job}",
     "/checks/{job}",
+    "/data/datapackage.json",
     "/data/history/package_changes.parquet",
     "/gate",
     "/logs/{job}",
@@ -309,6 +310,23 @@ test("GET /data/history/package_changes.parquet: whole, by range, HEAD, CORS, an
   const head = await get({}, "HEAD");
   assert.equal(head.status, 200);
   assert.equal(head.headers.get("content-length"), "20");
+});
+
+test("GET /data/datapackage.json: the producers' entries as stored, without listing the bucket; 404 before the first", async () => {
+  const { bucket } = testBucket();
+  bucket.list = () => { throw new Error("listed"); };
+  const get = () => app.request("https://registry.bioconductor.org/data/datapackage.json", {}, { ...env, BUCKET: bucket });
+  await bucket.put("history/package_changes.parquet", "PAR1");
+  const none = await get();
+  assert.deepEqual([none.status, await none.json()], [404, { error: "not found" }], "a file whose producer has not described it yet");
+  const entry = { name: "package-changes", path: "https://registry.bioconductor.org/data/history/package_changes.parquet", stability: "transitional", other: 1 };
+  await bucket.put("history/package_changes.resource.json", JSON.stringify(entry));
+  const res = await get();
+  assert.deepEqual([res.status, res.headers.get("access-control-allow-origin"), res.headers.get("cache-control")], [200, "*", "public, max-age=300"]);
+  const doc = await body(res);
+  assert.equal(doc.$schema, "https://datapackage.org/profiles/2.0/datapackage.json");
+  assert.deepEqual(doc.resources, [entry]);
+  assert.match((await body(await app.request("/openapi.json", {}, env))).info.description, /\(\/data\/datapackage\.json\)/);
 });
 
 // The build record of 3.24 (built by bioc-release, so branch RELEASE_3_24) over two observations:

@@ -13,15 +13,20 @@ rather than shared, so neither package names the other's source; that copy goes 
                                                       # R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY
     uv run scripts/package_changes.py --limit 500     # at most 500 snapshots per universe this run
     uv run scripts/package_changes.py --root DIR      # local tree laid out like the bucket
-    uv run scripts/package_changes.py --selftest
+    uv run scripts/package_changes.py --selftest [DIR]   # leaves its small bucket in DIR (new or empty)
 
 Incremental: each run reads the current file, takes the snapshots newer than the
 newest obs_ts it holds, and rewrites the file. Rerunning over the same snapshots adds
 nothing. The bucket starts from the current registry's file, copied in on 2026-11-26, so the
 first run catches up from there.
+
+Every run then writes the file's entry in the data catalog, OUT_KEY's name with .resource.json: one
+resource of /data/datapackage.json (README, "Data catalog"), described from the file as stored, so a
+run that finds nothing new writes the same entry again, and one after a failed write puts it right.
 """
 import argparse
 import gzip
+import hashlib
 import json
 import os
 import re
@@ -33,6 +38,7 @@ import duckdb
 
 UNIVERSES = ["bioc", "bioc-release"]
 OUT_KEY = "history/package_changes.parquet"
+ENTRY_KEY = "history/package_changes.resource.json"
 # A snapshot is ~31MB of JSON, and a batch is parsed whole: 35 at once peaked at
 # 7.2GB, 8 fit under a 2GB memory limit.
 BATCH = 8
@@ -47,6 +53,35 @@ CREATE TABLE changes (
   -- extension type, and a plain string reads the same everywhere.
   record VARCHAR
 )"""
+
+# The catalog entry, a Data Resource of the Data Package standard 2.0 (datapackage.org), without what is read
+# from the file. grain, refresh, stability and schema_version are ours: the standard allows other properties.
+# Raise schema_version when a column is renamed, removed, or changes its type or meaning.
+ENTRY = {
+    "name": "package-changes",
+    "title": "Changes to each package's r-universe record",
+    "description": "Both r-universe universes, since 2026-08-08. Transitional: a build history, one row per build"
+    " attempt from every builder, will replace it (https://github.com/seandavi/bioc-infrastructure/issues/347).",
+    "type": "table",
+    "path": f"https://registry.bioconductor.org/data/{OUT_KEY}",
+    "format": "parquet",
+    "mediatype": "application/vnd.apache.parquet",
+    "grain": "One row each time a package's record changed, or the package disappeared, in a universe",
+    "refresh": "daily",
+    "stability": "transitional",
+    "schema_version": 1,
+}
+# column: (its Table Schema type, what it is)
+COLUMNS = {
+    "universe": ("string", "The r-universe universe: bioc builds devel, bioc-release the release"),
+    "obs_ts": ("datetime", "When the snapshot that first showed the change was taken (UTC)"),
+    "package": ("string", "The package's name"),
+    "version": ("string", "Its version; null when removed, or when it never built"),
+    "sha256": ("string", "Its source package's sha256; null when removed, or when it never built"),
+    "record_md5": ("string", "md5 of record; null when removed"),
+    "removed": ("boolean", "Whether the package was gone from the universe"),
+    "record": ("string", "r-universe's whole record as JSON text, in r-universe's shape; null when removed"),
+}
 
 # One universe, one batch of snapshots. A package's rows are numbered by snapshot
 # (seq), with its latest row from earlier runs as seq 0. A snapshot row is a change
@@ -104,9 +139,11 @@ def run(root: str | None, limit: int | None) -> None:
     db, base = connect(root)
     out = f"{base}/{OUT_KEY}"
     db.execute(SCHEMA)
+    exists = True
     try:
         db.execute(f"INSERT INTO changes SELECT * FROM read_parquet('{out}')")
     except duckdb.IOException:
+        exists = False
         print(f"no {out} yet: starting from the first snapshot", file=sys.stderr)
 
     added = 0
@@ -130,22 +167,46 @@ def run(root: str | None, limit: int | None) -> None:
             added += n
             print(f"{u} {TS.search(batch[0]).group(1)}: {len(batch)} snapshots, {n} rows", file=sys.stderr)
 
-    if not added:
+    if added:
+        if root:
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+        # Sorted so a reader after one package touches only that package's row groups;
+        # small row groups because a record is ~10KB of JSON.
+        db.execute(
+            f"COPY (SELECT * FROM changes ORDER BY universe, package, obs_ts) TO '{out}'"
+            " (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 4096)"
+        )
+        print(f"wrote {out}: +{added} rows", file=sys.stderr)
+    else:
         print("nothing new", file=sys.stderr)
-        return
-    if root:
-        Path(out).parent.mkdir(parents=True, exist_ok=True)
-    # Sorted so a reader after one package touches only that package's row groups;
-    # small row groups because a record is ~10KB of JSON.
-    db.execute(
-        f"COPY (SELECT * FROM changes ORDER BY universe, package, obs_ts) TO '{out}'"
-        " (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 4096)"
-    )
-    print(f"wrote {out}: +{added} rows", file=sys.stderr)
+    if added or exists:
+        write_entry(db, base)
 
 
-def selftest() -> None:
-    root = Path(tempfile.mkdtemp())
+def write_entry(db: duckdb.DuckDBPyConnection, base: str) -> None:
+    # Read back, so the entry describes what is stored, whichever run wrote it.
+    size, sha256, updated = db.execute(
+        "SELECT octet_length(content), sha256(content), strftime(last_modified AT TIME ZONE 'UTC', '%Y-%m-%dT%H:%M:%SZ')"
+        f" FROM read_blob('{base}/{OUT_KEY}')"
+    ).fetchone()
+    entry = {
+        **ENTRY,
+        "last_updated": updated,
+        "bytes": size,
+        "hash": f"sha256:{sha256}",
+        "schema": {"fields": [{"name": n, "type": t, "description": d} for n, (t, d) in COLUMNS.items()]},
+    }
+    db.execute(f"COPY (SELECT encode(?)) TO '{base}/{ENTRY_KEY}' (FORMAT blob)", [json.dumps(entry, indent=2) + "\n"])
+    print(f"wrote {base}/{ENTRY_KEY}: the file is {size} bytes, last updated {updated}", file=sys.stderr)
+
+
+def selftest(root: Path) -> None:
+    out, entry = root / OUT_KEY, root / ENTRY_KEY
+
+    def described() -> dict:
+        e = json.loads(entry.read_text())
+        assert (e["bytes"], e["hash"]) == (out.stat().st_size, "sha256:" + hashlib.sha256(out.read_bytes()).hexdigest()), e
+        return e
 
     def snap(ts: str, pkgs: list[dict], gz: bool = True) -> None:
         d = root / "obs" / "bioc" / f"dt={ts[:10]}"
@@ -159,14 +220,20 @@ def selftest() -> None:
     a2 = {"Package": "A", "Version": "1.0", "_jobs": [{"job": 2, "check": "OK"}]}  # a rerun
     b = {"Package": "B", "Version": "2.0"}
     c = {"Package": "C", "_type": "failure", "_failure": {"job": None}}  # never built
+    run(str(root), limit=None)  # an empty bucket: no file, so no entry
+    assert not out.exists() and not entry.exists()
     snap("2026-08-08T00:00:00.000Z", [a1, b], gz=False)
     snap("2026-08-08T00:15:00.000Z", [a1, b, c])  # one batch, both forms
     snap("2026-08-09T00:00:00.000Z", [a2, c])  # B gone
     run(str(root), limit=2)  # two runs, so state has to carry across them
     run(str(root), limit=None)
-    run(str(root), limit=None)  # nothing new: must add nothing
+    before = described()
+    entry.unlink()  # as before the first run that writes one, or after a run that died between the two
+    run(str(root), limit=None)  # nothing new: must add nothing, and still describe the file
+    assert described() == before
     snap("2026-08-10T00:00:00.000Z", [a2, b, c])  # B back
     run(str(root), limit=None)
+    assert described()["hash"] != before["hash"]
 
     db = duckdb.connect()
     db.execute("SET TimeZone = 'UTC'")
@@ -182,6 +249,9 @@ def selftest() -> None:
         ("09T00:00", "B", True, None),
         ("10T00:00", "B", False, None),
     ], got
+    types = {"VARCHAR": "string", "BOOLEAN": "boolean", "TIMESTAMP WITH TIME ZONE": "datetime"}
+    cols = db.execute(f"DESCRIBE SELECT * FROM '{out}'").fetchall()
+    assert [(c[0], types[c[1]]) for c in cols] == [(f["name"], f["type"]) for f in described()["schema"]["fields"]], cols
     print("selftest ok", file=sys.stderr)
 
 
@@ -189,6 +259,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", help="local directory laid out like the bucket")
     ap.add_argument("--limit", type=int, help="at most this many snapshots per universe")
-    ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--selftest", nargs="?", const="", metavar="DIR", help="test on a small bucket, left in DIR if given")
     a = ap.parse_args()
-    selftest() if a.selftest else run(a.root, a.limit)
+    if a.selftest is None:
+        run(a.root, a.limit)
+    else:
+        selftest(Path(a.selftest or tempfile.mkdtemp()))
