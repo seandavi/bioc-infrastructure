@@ -24,9 +24,9 @@
 -- change as its day goes on, after its bucket was stored.
 CREATE OR REPLACE MACRO rollup_rule_version(grain) AS CASE grain WHEN 'day' THEN 'v1' ELSE 'v0' END;
 
--- Where a tier ends. The day tier stops at the last UTC midnight: v1 on an unfinished day calls
--- too many requests human (8% too many for 2026-12-22 as of 10:30 UTC).
-CREATE OR REPLACE MACRO rollup_end(grain, t) AS CASE grain WHEN 'day' THEN date_trunc('day', t) ELSE t END;
+-- Where a tier brought up to t ends: at t in v0, at the UTC midnight before it in v1, which calls
+-- too many requests of an unfinished day human (8% too many for 2026-12-22 as of 10:30 UTC).
+CREATE OR REPLACE MACRO rollup_end(t, version) AS CASE version WHEN 'v0' THEN t ELSE date_trunc('day', t) END;
 
 -- The one rule_version in a stored tier. An incremental run continues in it, so a tier changes
 -- version only when --full rebuilds all of it.
@@ -71,7 +71,8 @@ CREATE OR REPLACE MACRO package_download_v0(uri, status, method) AS
     AND status IN ('200', '301', '302', '307', '308') AND method <> 'HEAD';
 
 -- Production requests of the UTC days d0..d1, classified by version, with every rollup dimension
--- derived. version must be a constant or a variable, so that only its own branch is scanned.
+-- derived. The classifier is picked by name through query(), so v0 never binds v1, which fails
+-- without ipref.py's data. version must be a constant or a variable.
 CREATE OR REPLACE MACRO hits(d0, d1, version) AS TABLE
 SELECT ts,
        -- ponytail: a 64-bit hash of client_id for count(DISTINCT); collisions ~n²/2^65, nil
@@ -93,11 +94,7 @@ SELECT ts,
             THEN regexp_extract(cs_uri_stem, '/([^/_]+)_[^/]*\.(tar\.gz|zip|tgz)$', 1) END AS package,
        CASE WHEN package_download_v0(cs_uri_stem, sc_status, cs_method)
             THEN regexp_extract(cs_uri_stem, '^/+packages/+([^/]+)/', 1) END AS bioc_version
-FROM (FROM classified_access_v0(d0, d1)
-      WHERE CASE WHEN version IN ('v0', 'v1') THEN version = 'v0'
-                 ELSE error('no such rule_version: ' || coalesce(version, 'NULL')) END
-      UNION ALL
-      FROM classified_access_v1(d0, d1) WHERE version = 'v1')
+FROM query('FROM classified_access_' || version || '(DATE ''' || d0 || ''', DATE ''' || d1 || ''')')
 WHERE production;
 
 -- Tier windows: minute grain for 6 h, hour for 30 d, day for 90 d.
@@ -110,8 +107,8 @@ CREATE OR REPLACE MACRO rollup_window(grain) AS CASE grain
 -- How far back an incremental run recomputes: whatever upstream can have rewritten since the
 -- last run. The 15-min Parquet timer rewrites the current and previous UTC hour, so hourly runs
 -- redo 3 hours; the 08:00 UTC re-seal rewrites yesterday, so the daily run (after it) redoes
--- yesterday, for the day tier and, with --since-yesterday, the hour tier. Change these with the
--- Parquet timers.
+-- yesterday and today, for the day tier and, with --since-yesterday, the hour tier. Change
+-- these with the Parquet timers.
 CREATE OR REPLACE MACRO rollup_late(grain) AS CASE grain
     WHEN 'hour' THEN INTERVAL 2 HOUR
     WHEN 'day' THEN INTERVAL 1 DAY

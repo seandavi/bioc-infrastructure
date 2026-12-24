@@ -31,8 +31,8 @@ Some of what it turns up:
 The numbers above and below come from classifier v0; the rules are in plain SQL
 (`sql/client_class.sql`). v1 (`sql/client_class_v1.sql`) adds ASN for both eras, the crawlers'
 published address ranges and per-day behavior by address and /24. It needs whole UTC days, so
-only the day rollup and its 90-day distinct clients can use it, and they end at the last UTC
-midnight. The minute and hour rollups and the download stats use v0. Every number carries its
+only the day rollup and its 90-day distinct clients can use it, and in v1 they end at the last
+UTC midnight. The minute and hour rollups and the download stats use v0. Every number carries its
 rule version, so history recomputes when the rules improve.
 
 ## What it produces
@@ -68,18 +68,19 @@ checks the SQL and the rollup recipes on made-up rows.
 
 **What caused a spike?** `just spike '2026-12-22 14:00' '2026-12-22 15:00'` (UTC, at most a day)
 lists the networks, user-agent families and paths that grew most against the same clock time on
-the 7 days before. It prints aggregates only, never addresses.
+the 7 days before. It prints aggregates only, and an IPv4 or IPv6 address that a client wrote in
+a path shows as `(address)`.
 
 ### Moving the day tier to v1
 
 A scheduled run keeps the rule version the stored day tier already has, and refuses a tier that
-holds two. So updating the clone changes no class: the day tier and its window clients stay v0,
-and say so, until someone rebuilds the tier with `just rollup day --full`. Before that, measure
+holds two. So updating the clone changes nothing in the day tier or its window clients: they stay
+v0, today's unfinished row included, and need none of v1's address data, until someone rebuilds the tier with `just rollup day --full`. Before that, measure
 the 90-day distinct-client scan, which the nightly job then runs in v1 every day. It has not been
 measured, and what it spills goes to a disk other jobs share. Run it when that disk is quiet:
 
 ```sh
-just ipref                                     # v1 needs current DB-IP and crawler ranges
+just ipref                                     # DB-IP and crawler ranges, in effect from today on
 export BIOC_ROLLUPS=$(mktemp -d /data/davsean/tmp/rollups-v1.XXXXXX)   # not the live directory
 time just rollup-clients                       # v1, since there is no stored day tier here
 du -sh /data/davsean/tmp/duckdb-rollups        # in another shell, repeatedly, while it runs
@@ -87,17 +88,31 @@ du -sh /data/davsean/tmp/duckdb-rollups        # in another shell, repeatedly, w
 
 The nightly unit has one hour for everything. If the scan does not fit in that, or the disk
 cannot take the spill every night, stop here and leave the tier on v0. Otherwise build the tier in
-the same directory and move it into place, not around 10:30 UTC when the nightly job runs:
+the same directory and move it into place, not around 10:30 UTC when the nightly job runs. The
+tier and its window clients are four files that must be of one version, so save and swap all four:
 
 ```sh
 live=/data/davsean/bioc-traffic-rollups
 cp $live/overall_day.parquet $BIOC_ROLLUPS/    # or it is recomputed from 2020
 just rollup day --full                         # the tier and its window clients, v1
-cp $live/day.parquet /data/davsean/day-v0.parquet          # to go back, copy this over the live one
+v0=/data/davsean/bioc-traffic-day-v0; mkdir $v0
+cp $live/{day,window_clients}.{parquet,json} $v0/
 mv $BIOC_ROLLUPS/{day,window_clients}.{parquet,json} $live/
 ```
 
-After going back, the next run continues in v0.
+A v1 tier has no row for the unfinished day, so its newest row is 24 hours older. Raise the day
+limits of `rollup_age_hours` in [`packages/health/config.toml`](../health/config.toml) by 24, to
+`day = [60.0, 72.0]`, at the same time, or the health report calls the tier late every day.
+
+A new DB-IP release or crawler list counts from the day it arrives, so it never changes the class
+of a stored day.
+
+To go back, restore the four files, and the health limits. The next nightly run continues in v0
+from the last day they hold:
+
+```sh
+cp /data/davsean/bioc-traffic-day-v0/{day,window_clients}.{parquet,json} /data/davsean/bioc-traffic-rollups/
+```
 
 ## Related
 

@@ -8,7 +8,7 @@ mv sql/check_fixture.sql sql/access.sql
 sed -i "s#/data/davsean/tmp#$tmp#g" justfile sql/*.sql
 mkdir -p bin ipref/dbip ipref/crawlers out
 printf '#!/bin/sh\necho no-salt\n' > bin/gcloud; chmod +x bin/gcloud
-export PATH="$tmp/bin:$PATH" CHECK_IPREF="$tmp/ipref" BIOC_ROLLUPS="$tmp/out"
+export PATH="$tmp/bin:$PATH" CHECK_IPREF=ipref BIOC_ROLLUPS="$tmp/out"
 export TZ=UTC   # so that current_date below is the rollups' UTC day
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -22,8 +22,12 @@ versions="SELECT string_agg(DISTINCT rule_version, ',') FROM 'out/%s.parquet'"
 hosting="SELECT DISTINCT client_class FROM 'out/%s.parquet' WHERE dimension = 'page' AND value = '/page1' AND client_class IS NOT NULL"
 clients="SELECT string_agg(DISTINCT grain || ' ' || rule_version, ',' ORDER BY grain || ' ' || rule_version) FROM 'out/window_clients.parquet'"
 
+# What the timers run while the day tier is v0 must not need ipref.py's data.
+export CHECK_IPREF=no-such-directory
 just rollup minute
 just rollup hour --full
+just rollup hour
+just rollup hour --since-yesterday
 is "minute is v0" "$(printf "$versions" minute)" v0
 is "hour is v0" "$(printf "$versions" hour)" v0
 is "hour.json is v0" "SELECT rule_version FROM 'out/hour.json'" v0
@@ -39,20 +43,42 @@ just rollup day --since-yesterday
 is "a stored v0 day tier stays v0" "$(printf "$versions" day)" v0
 is "and day.json says so" "SELECT rule_version FROM 'out/day.json'" v0
 is "and its window clients too" "$clients" "day v0,hour v0"
-is "no row for the unfinished day" "SELECT max(t) = current_date - 1 FROM 'out/day.parquet'" true
-is "finished days are unchanged" "SELECT count(*) FROM ((FROM 'out/day.parquet' EXCEPT ALL (FROM 'v0.parquet' WHERE t < current_date))
+is "and it still has a row for today" "SELECT max(t) = current_date FROM 'out/day.parquet'" true
+is "and its window clients count today" "SELECT requests = (SELECT sum(requests) FROM 'out/day.parquet' WHERE dimension = 'overall' AND client_class IS NULL)
+   FROM 'out/window_clients.parquet' WHERE grain = 'day' AND client_class IS NULL" true
+is "finished days are unchanged" "SELECT count(*) FROM (((FROM 'out/day.parquet' WHERE t < current_date) EXCEPT ALL FROM 'v0.parquet')
    UNION ALL ((FROM 'v0.parquet' WHERE t < current_date) EXCEPT ALL FROM 'out/day.parquet'))" 0
 
+export CHECK_IPREF=ipref
 just rollup day --full
 is "--full moves the day tier to v1" "$(printf "$versions" day)" v1
 is "and day.json" "SELECT rule_version FROM 'out/day.json'" v1
 is "and its window clients, not the hour tier's" "$clients" "day v1,hour v0"
+is "no row for the unfinished day" "SELECT max(t) = current_date - 1 FROM 'out/day.parquet'" true
 is "v1 calls the hosting ASN automated" "$(printf "$hosting" day)" likely_automated
-is "window clients count whole days" "SELECT requests, clients FROM 'out/window_clients.parquet' WHERE grain = 'day' AND client_class IS NULL" "190|4"
-cp out/day.parquet v1.parquet
+is "window clients count whole days" "SELECT requests, clients FROM 'out/window_clients.parquet' WHERE grain = 'day' AND client_class IS NULL" "197|4"
+cp out/day.parquet v1.parquet; cp out/window_clients.parquet v1_clients.parquet
+day_diff="SELECT count(*) FROM ((FROM 'out/day.parquet' EXCEPT ALL FROM 'v1.parquet')
+   UNION ALL (FROM 'v1.parquet' EXCEPT ALL FROM 'out/day.parquet'))"
+clients_diff="SELECT count(*) FROM ((FROM 'out/window_clients.parquet' WHERE grain = 'day' EXCEPT ALL FROM 'v1_clients.parquet')
+   UNION ALL (FROM 'v1_clients.parquet' WHERE grain = 'day' EXCEPT ALL FROM 'out/window_clients.parquet'))"
 just rollup day --since-yesterday
-is "an incremental v1 run = --full" "SELECT count(*) FROM ((FROM 'out/day.parquet' EXCEPT ALL FROM 'v1.parquet')
-   UNION ALL (FROM 'v1.parquet' EXCEPT ALL FROM 'out/day.parquet'))" 0
+is "an incremental v1 run = --full" "$day_diff" 0
+
+# This month's DB-IP release arrives today and calls the person's network a hosting one: finished
+# days keep their class, in the stored tier, in a rebuild and in the window clients.
+release=$(q "SELECT strftime(current_date - 1, '%Y-%m')")
+q "COPY (SELECT * REPLACE ('$release' AS dbip_release, CASE asn WHEN 7922 THEN 150436 ELSE asn END AS asn,
+                           replace(as_org, 'Comcast', 'Byteplus') AS as_org)
+         FROM 'ipref/dbip/dbip-2026-09.parquet')
+   TO 'ipref/dbip/dbip-$release.built-$(q 'SELECT current_date').parquet' (FORMAT parquet)"
+is "a new release counts from today" "$(cat sql/ipref.sql) SET VARIABLE ipref_root = 'ipref';
+   SELECT dbip_release_for(current_date - 1), dbip_release_for(current_date)" "2026-09|$release"
+just rollup day --since-yesterday
+is "it leaves the stored v1 tier alone" "$day_diff" 0
+is "and its window clients" "$clients_diff" 0
+just rollup day --full
+is "and a rebuild says the same" "$day_diff" 0
 
 # Two versions in one tier: refuse, and leave the stored files alone.
 q "COPY (FROM 'v1.parquet' WHERE t >= current_date - 5 UNION ALL FROM 'v0.parquet' WHERE t < current_date - 5) TO 'out/day.parquet'"
@@ -70,11 +96,13 @@ echo "ok: mixed versions are refused"
 day=$(q "SELECT current_date - 1")
 just spike "$day 14:00" "$day 15:00" | tee spike.md
 squash() { tr -s ' ' < spike.md; }
-for row in '| overall | all | 51 | 1.0 | 51.0 |' '| asn | AS150436 Byteplus | 50 | 0.0 | NULL |' \
-           '| ua_family | spikebot | 50 | 0.0 | NULL |' '| path | /spike | 50 | 0.0 | NULL |'; do
+for row in '| overall | all | 58 | 1.0 | 58.0 |' '| asn | AS150436 Byteplus | 57 | 0.0 | NULL |' \
+           '| ua_family | spikebot | 56 | 0.0 | NULL |' '| ua_family | (address)-bot | 1 | 0.0 | NULL |' \
+           '| path | /spike | 50 | 0.0 | NULL |' '| path | /ip/(address) | 6 | 0.0 | NULL |' \
+           '| path | /ip/host-(address) | 1 | 0.0 | NULL |'; do
   squash | grep -qF "$row" || fail "spike: no row $row"
 done
-if grep -q '45\.78\.192\.10' spike.md; then fail "spike printed an address"; fi
+if grep -Eqi '78.{1,3}192|2001.{1,3}db8' spike.md; then fail "spike printed an address"; fi
 # 25 hours would overlap its own baseline.
 if just spike "$day 00:00" "$(q 'SELECT current_date') 01:00" > /dev/null 2> err; then fail "spike took 25 hours"; fi
 grep -q 'at most 24 hours' err || fail "wrong error: $(cat err)"

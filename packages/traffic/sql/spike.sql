@@ -4,6 +4,15 @@
 --   FROM spike('spike_hits');
 -- spike_hits holds addresses, so keep it in memory; spike() returns only aggregates.
 
+-- s with every IPv4 or IPv6 address written in it replaced by '(address)', since clients put
+-- addresses in URLs too: dots or colons, also percent-encoded, and IPv4 with dashes or
+-- underscores as in host names. Better one too many (a four-part version number, a::b) than one
+-- too few. Known ceiling: other spellings (one integer, percent-encoded digits) get through.
+CREATE OR REPLACE MACRO spike_redact_(s) AS regexp_replace(s,
+    '[0-9a-f]{0,4}((:|%(25)*3a)[0-9a-f]{0,4}){2,}((\.|%(25)*2e)[0-9]{1,3}){0,3}'
+    || '|[0-9]{1,3}(((\.|%(25)*2e)[0-9]{1,3}){3}|(-[0-9]{1,3}){3}|(_[0-9]{1,3}){3})',
+    '(address)', 'gi');
+
 -- Production requests in [t0, t1), days_back 0, and in the same window 1..days days earlier.
 CREATE OR REPLACE MACRO spike_window(t0, t1, days := 7) AS TABLE
 SELECT date, year, month, c_ip, cf_asn,
@@ -23,7 +32,8 @@ CREATE OR REPLACE MACRO spike(src, top_n := 15) AS TABLE
 WITH org AS (SELECT asn, arg_max(as_org, dbip_release) AS as_org FROM dbip('*') GROUP BY asn),
 h AS (
     SELECT days_back, 'all' AS overall,
-           coalesce('AS' || ad.asn || coalesce(' ' || as_org, ''), '(unknown)') AS asn, ua_family, path
+           coalesce('AS' || ad.asn || coalesce(' ' || as_org, ''), '(unknown)') AS asn,
+           spike_redact_(ua_family) AS ua_family, spike_redact_(path) AS path
     FROM query_table(src) s
     LEFT JOIN client_address_v1(DATE '2020-01-01', DATE '9999-12-31', src := src) ad USING (date, c_ip)
     LEFT JOIN org ON org.asn = ad.asn

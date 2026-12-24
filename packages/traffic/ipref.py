@@ -19,10 +19,13 @@ cross-check (sql/ipref_agreement.sql). Queried through sql/ipref.sql.
    this month's, or last month's while this month's is not out (404). DB-IP serves the
    previous month's files too, so --release <last month> works once.
 
-   <root>/dbip/dbip-<release>.parquet is the two files merged into non-overlapping ranges
+   <root>/dbip/dbip-<release>.built-<date>.parquet is the two files merged into non-overlapping ranges
    covering each address space (NULLs where DB-IP has nothing), with a dbip_release column,
    so one ASOF join is an exact lookup. Addresses are UBIGINT hi/lo halves: DuckDB writes
-   UHUGEINT to Parquet as DOUBLE. Built only if missing; delete it to rebuild.
+   UHUGEINT to Parquet as DOUBLE. <date> is the UTC date it was built, and it is in effect
+   from that date on (dbip_release_for), so a new release never reclassifies a day that is
+   over. Built only if missing; delete it to rebuild, which moves that date: then rebuild a
+   v1 day tier too (just rollup day --full).
 
 2. Crawler lists (CRAWLERS), fetched every run: <root>/raw/crawlers/<date>/<operator>-<list>.json
    and <root>/crawlers/crawlers-<date>.parquet, one row per published prefix. The
@@ -105,9 +108,9 @@ def land_dbip(root, release):
     return True
 
 
-def build_dbip(con, root, release):
-    """<root>/dbip/dbip-<release>.parquet from the landed CSVs."""
-    out = root / "dbip" / f"dbip-{release}.parquet"
+def build_dbip(con, root, release, date):
+    """<root>/dbip/dbip-<release>.built-<date>.parquet from the landed CSVs."""
+    out = root / "dbip" / f"dbip-{release}.built-{date}.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     cols = {"asn": "{'f': 'VARCHAR', 'l': 'VARCHAR', 'asn': 'BIGINT', 'as_org': 'VARCHAR'}",
             "country": "{'f': 'VARCHAR', 'l': 'VARCHAR', 'country': 'VARCHAR'}"}
@@ -195,8 +198,8 @@ def main():
     else:
         sys.exit("no DB-IP release to load")
     con = connect()
-    if not (a.root / "dbip" / f"dbip-{release}.parquet").exists():
-        build_dbip(con, a.root, release)
+    if not list((a.root / "dbip").glob(f"dbip-{release}*.parquet")):
+        build_dbip(con, a.root, release, today.isoformat())
     land_crawlers(con, a.root, today.isoformat())
 
 
@@ -238,10 +241,10 @@ def self_check():
 
     with tempfile.TemporaryDirectory(dir=SCRATCH) as tmp:
         root = pathlib.Path(tmp)
-        for release in ("2026-09", "2026-10"):
+        for release, built in (("2026-09", "2026-09-03"), ("2026-10", "2026-10-23")):
             land(dbip_raw(root, "asn", release), csv(asn))
             land(dbip_raw(root, "country", release), csv(country))
-            build_dbip(con, root, release)
+            build_dbip(con, root, release, built)
         con.execute(f"SET VARIABLE ipref_root = '{root}'")
         probes = ["0.0.0.0", "0.255.255.255", "1.0.0.0", "1.0.0.255", "1.0.1.0", "1.0.2.0", "1.0.3.9",
                   "1.0.5.255", "1.0.6.0", "1.0.8.0", "255.255.255.255", "::", "::1", "2000::", "2001::",
@@ -260,8 +263,9 @@ def self_check():
                                GROUP BY 1 ORDER BY 1""").fetchall()
         assert cover == [(4, "0", str(2 ** 32 - 1), 0), (6, "0", str(2 ** 128 - 1), 0)], cover
         assert con.execute("SELECT DISTINCT dbip_release FROM dbip('*') ORDER BY 1").fetchall() == [("2026-09",), ("2026-10",)]
-        got = con.execute("SELECT dbip_release_for(DATE '2020-01-01'), dbip_release_for(DATE '2026-09-30'), "
-                          "dbip_release_for(DATE '2026-10-01'), dbip_release_for(DATE '2027-03-01')").fetchone()
+        # In effect from the day it was built, not from the start of its month.
+        got = con.execute("SELECT dbip_release_for(DATE '2020-01-01'), dbip_release_for(DATE '2026-10-22'), "
+                          "dbip_release_for(DATE '2026-10-23'), dbip_release_for(DATE '2027-03-01')").fetchone()
         assert got == ("2026-09", "2026-09", "2026-10", "2026-10"), got
 
         rows = crawler_rows("openai", "gptbot", {"creationTime": "t", "prefixes": [

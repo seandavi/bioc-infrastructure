@@ -79,7 +79,7 @@ rollup_limits := "SET memory_limit = '32GB'; SET threads = 16; SET temp_director
 # sql/rollup_tier.sql, or from yesterday with --since-yesterday, which the daily run uses after
 # the re-seal) and keep the rest, in the stored tier's rule_version. --full rebuilds the tier
 # in the version rollup_rule_version names (day v1, the others v0): after a classifier version
-# bump or a fix. day ends at the last UTC midnight, the others now.
+# bump or a fix. A v1 tier ends at the last UTC midnight, a v0 one now.
 # `day` also runs rollup-overall and rollup-clients.
 # Dashboard rollups (#10, #19): just rollup minute|hour|day [--full|--since-yesterday]
 rollup tier mode="":
@@ -90,10 +90,10 @@ rollup tier mode="":
     case "{{tier}} {{mode}}" in
       "minute ")
         rows="FROM rollup_tier('minute', getvariable('t0'), getvariable('t1'))"
-        ti="NULL"; version="NULL" ;;
+        ti="NULL"; version="rollup_rule_version('minute')" ;;
       "hour --full" | "day --full")
         rows="FROM rollup_tier('{{tier}}', getvariable('t0'), getvariable('t1'), per_bucket := true)"
-        ti="NULL"; version="NULL" ;;
+        ti="NULL"; version="rollup_rule_version('{{tier}}')" ;;
       "hour " | "day " | "hour --since-yesterday" | "day --since-yesterday")
         [ -f "$out.parquet" ] || { echo "no $out.parquet: run with --full first" >&2; exit 1; }
         rows="FROM rollup_merge('{{tier}}', '$out.parquet', getvariable('t0'), getvariable('ti'),
@@ -117,15 +117,16 @@ rollup tier mode="":
       note="'Window rows (t null) sum the per-t rows. Top-N is per t, so page, referrer, '
             || 'ua_family and package window values are approximate: a value never in the top N '
             || 'of any single t is in (other). clients is null there on purpose: distinct '
-            || 'clients do not add. Exact window clients: window_clients.json.'"
-      [ {{tier}} != day ] || note="$note || ' Whole UTC days only: today has no row until it is over.'"
+            || 'clients do not add. Exact window clients: window_clients.json.'
+            || CASE getvariable('version') WHEN 'v0' THEN ''
+                    ELSE ' Whole UTC days only: today has no row until it is over.' END"
     fi
     just duckdb -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c "
       SET VARIABLE now = now() AT TIME ZONE 'UTC';
-      SET VARIABLE t1 = rollup_end('{{tier}}', getvariable('now'));
+      SET VARIABLE version = $version;
+      SET VARIABLE t1 = rollup_end(getvariable('now'), getvariable('version'));
       SET VARIABLE t0 = date_trunc('{{tier}}', getvariable('t1') - rollup_window('{{tier}}'));
       SET VARIABLE ti = $ti;
-      SET VARIABLE version = $version;
       COPY ($rows) TO '$out.parquet.tmp' (FORMAT parquet, COMPRESSION zstd);
       COPY (SELECT '{{tier}}' AS grain, getvariable('t0') AS window_start,
                    getvariable('now') AS generated_at,
@@ -149,12 +150,12 @@ rollup-clients:
     set -euo pipefail
     mkdir -p {{rollups}}
     out={{rollups}}/window_clients
-    version="NULL"
+    version="rollup_rule_version('day')"
     [ ! -f {{rollups}}/day.parquet ] || version="rollup_stored_version('{{rollups}}/day.parquet')"
     just duckdb -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c "
       SET VARIABLE now = now() AT TIME ZONE 'UTC';
       SET VARIABLE version = $version;
-      COPY (FROM rollup_window_clients('day', rollup_end('day', getvariable('now')),
+      COPY (FROM rollup_window_clients('day', rollup_end(getvariable('now'), getvariable('version')),
                                        version := getvariable('version'))
             UNION ALL
             FROM rollup_window_clients('hour', getvariable('now')))
@@ -191,7 +192,7 @@ rollup-overall:
 # What made a spike: requests by ASN, UA family and path in a window of at most a day (UTC),
 # against the same clock time on the 7 days before. baseline is the mean of those days, fold is
 # requests / baseline, and each dimension lists the 15 values that grew most, by requests.
-# Aggregates only, no addresses. AS names are DB-IP's: credit them if you publish the output.
+# Aggregates only; an address written in a path shows as (address). AS names are DB-IP's: credit them if you publish the output.
 # Top ASNs, UA families and paths in a window vs its baseline: just spike '2026-12-22 14:00' '2026-12-22 15:00'
 spike from to:
     @just duckdb -markdown -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c ".read sql/spike.sql" \

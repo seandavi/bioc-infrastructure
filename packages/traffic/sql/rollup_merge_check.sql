@@ -15,7 +15,7 @@ COPY (FROM rollup_tier('hour', date_trunc('hour', getvariable('h_prev') - getvar
 SET VARIABLE hi = rollup_start('hour', getvariable('h0'), getvariable('t1'),
     (SELECT max(t) FROM '/data/davsean/tmp/rollup_merge_check_hour.parquet'));
 
-SET VARIABLE d1 = rollup_end('day', getvariable('t1'));
+SET VARIABLE d1 = rollup_end(getvariable('t1'), rollup_rule_version('day'));
 SET VARIABLE d_prev = getvariable('d1') - INTERVAL 1 DAY;
 SET VARIABLE d0 = getvariable('d1') - getvariable('retain');
 COPY (FROM rollup_tier('day', date_trunc('day', getvariable('d_prev') - getvariable('retain')),
