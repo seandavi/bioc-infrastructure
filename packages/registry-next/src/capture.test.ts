@@ -5,7 +5,7 @@ import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
 import { randomBytes } from "node:crypto";
 import { gunzipSync } from "node:zlib";
-import { putGzipStream } from "./compress.ts";
+import { PART_BYTES, putGzipStream } from "./compress.ts";
 
 const db = await testDb();
 after(() => db.close());
@@ -513,5 +513,23 @@ test("drain: the subrequest budget running out releases what is left, without an
   assert.deepEqual((await queue()).filter((q) => q.kind === "check").map((q) => [q.status, q.attempts, q.wait_min]),
     [["pending", 0, 0]]);
   assert.equal((await db.sql`select count(*)::int as n from capture_queue where lease is not null`)[0].n, 0);
+  await db.sql`delete from capture_queue`;
+});
+
+test("drain: a log that grows gzipped is not saved without its manifest when the budget is one short", async () => {
+  const { bucket, objects } = testBucket();
+  // Three parts' worth exactly, of bytes gzip can only add to: stored, it takes four.
+  const install = Buffer.from(JOB_LOG + "\n"), whole = Buffer.concat([install, randomBytes(3 * PART_BYTES - install.length)]);
+  const f = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
+  const env = { BUCKET: bucket, GITHUB_TOKEN: "t" };
+  await enqueue(70, "log");
+  // R2 head, the API and its redirect, the upload's start, four parts and its end, and the manifest: 10.
+  assert.deepEqual(await drain(env, db.sql, { fetch: f, budget: 9 }),
+    { status: "out_of_subrequests", done: 0, gone: 0, present: 0, touched: [], released: 1 });
+  assert.deepEqual([...objects.keys()], [], "neither: the next drain would take the log for a finished capture");
+  assert.deepEqual(await drain(env, db.sql, { fetch: f, budget: 10 }), { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
+  assert.ok(objects.get("logs/bioc/70.txt")!.bytes.length > 3 * PART_BYTES, "it did grow");
+  const [row] = await db.sql`select status, env_bytes::int from capture_queue where job = 70`;
+  assert.deepEqual({ ...row }, { status: "done", env_bytes: objects.get("builds/bioc/70.json")!.bytes.length });
   await db.sql`delete from capture_queue`;
 });

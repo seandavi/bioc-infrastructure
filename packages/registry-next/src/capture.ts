@@ -59,9 +59,10 @@ export async function captureLog(
     // and reading that as text exceeded the isolate's 128MB on every run, wedging
     // the bioc cursor from 2026-10-26 to 2026-11-12. The manifest is read from the
     // head, which is where the dependency installs are, kept as it streams past.
-    // At most one part per PART_BYTES of log (text does not grow gzipped), the upload's
-    // start and end, and the manifest.
-    if (left() < Math.ceil(len / PART_BYTES) + 3) {
+    // At most one part per PART_BYTES of log and one more (gzip adds under 0.1% to bytes it cannot
+    // compress), the upload's start and end, and the manifest: a log saved without its manifest
+    // is taken for a finished capture by the next drain.
+    if (left() < Math.ceil(len / PART_BYTES) + 4) {
       await gh.body.cancel().catch(() => {});
       throw new OutOfSubrequests(`job ${job} log: ${len} bytes need more subrequests than are left`);
     }
