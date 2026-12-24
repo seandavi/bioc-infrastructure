@@ -1,6 +1,7 @@
 // node --test worker/test.ts
 import test from "node:test";
 import { execFileSync } from "node:child_process";
+import { registerHooks } from "node:module";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,7 @@ import assert from "node:assert/strict";
 import {
   candidates,
   cacheControl,
+  cacheUrl,
   contentType,
   decodePath,
   notModified,
@@ -361,6 +363,77 @@ test("raw-results/ and its builder directories list, in production and dev (issu
     const key = keys.find((k) => listablePrefix(k));
     assert.ok(key && !lookup.includes(key), p);
   }
+});
+
+/** The Worker itself, over a fake R2 bucket and edge cache. Node lacks `cloudflare:workers` and wants an attribute on JSON imports. */
+async function workerOver(objects: Record<string, string>) {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export class WorkflowEntrypoint {}", shortCircuit: true };
+      const found = next(specifier, context);
+      return specifier.endsWith(".json") ? { ...found, importAttributes: { type: "json" } } : found;
+    },
+  });
+  const { default: worker } = await import("./src/index.ts");
+  hooks.deregister();
+
+  const lists: string[] = [];
+  const BUCKET = {
+    get: async (key: string) => (key in objects ? { text: async () => objects[key], json: async () => JSON.parse(objects[key]) } : null),
+    head: async () => null,
+    list: async ({ prefix }: { prefix: string }) => {
+      lists.push(prefix);
+      const under = Object.keys(objects).filter((k) => k.startsWith(prefix));
+      return { delimitedPrefixes: [], objects: under.map((key) => ({ key, size: objects[key].length })), truncated: false };
+    },
+  };
+  const entries = new Map<string, Response>();
+  const cache = {
+    match: async (url: string) => entries.get(url)?.clone(),
+    put: async (url: string, res: Response) => void entries.set(url, res),
+  };
+  Object.assign(globalThis, { caches: { default: cache } });
+  const send = async (path: string, init?: RequestInit) => {
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) } as unknown as ExecutionContext;
+    const res = await worker.fetch(new Request(`https://bioconductor.org${path}`, init), { BUCKET } as never, ctx);
+    await Promise.all(pending);
+    return res;
+  };
+  return { send, cache, lists };
+}
+
+test("the Worker corrects a cached .dcf's type, and a slashless listing fills the cache (issues #138, #142)", async (t) => {
+  t.mock.method(console, "log", () => {}); // the access log
+  const dir = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
+  const { send, cache, lists } = await workerOver({
+    "_routes.json": JSON.stringify(PROD_ROUTES),
+    "site/latest": "abc123",
+    [`${dir}nebbiolo2/checksrc-out.txt`]: "log",
+  });
+
+  // Only in the cache, so anything but a hit is a 404.
+  await cache.put(cacheUrl("https://bioconductor.org", `${dir}info.dcf`),
+    new Response("Package: limma", { headers: { "content-type": "application/octet-stream", etag: '"x"' } }));
+  for (const [init, status, body] of [
+    [{}, 200, "Package: limma"],
+    [{ method: "HEAD" }, 200, ""],
+    [{ headers: { "if-none-match": '"x"' } }, 304, ""],
+  ] as const) {
+    const res = await send(`/${dir}info.dcf`, init);
+    assert.equal(res.status, status);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", JSON.stringify(init));
+    assert.equal(await res.text(), body);
+  }
+
+  const builder = `/${dir}nebbiolo2`;
+  const redirect = await send(builder);
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get("location"), `${builder}/`);
+  const page = await send(`${builder}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /checksrc-out\.txt/);
+  assert.deepEqual(lists, [`${dir}nebbiolo2/`], "one LIST, for the first request");
 });
 
 test("renderIndex links absolutely and sorts", () => {
