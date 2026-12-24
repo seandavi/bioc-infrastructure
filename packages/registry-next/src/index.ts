@@ -17,8 +17,8 @@ import { BUILDERS, RecordV2, assignedTo } from "./record.ts";
 import repo, { serveBytes } from "./repo.ts";
 import { captureResponse } from "./compress.ts";
 import {
-  CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, jobDoc, knownExternal, packageDoc, pendingBinaryChecks,
-  published, repoRows,
+  CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, isObservation, jobDoc, knownExternal, observationsSince,
+  packageDoc, pendingBinaryChecks, published, repoRows,
 } from "./store.ts";
 import { unresolvable } from "./unresolvable.ts";
 
@@ -71,11 +71,11 @@ app.use("/admin/*", async (c, next) => {
 });
 
 // The public routes are readable from any page.
-for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status"]) app.use(path, cors());
+for (const path of ["/", "/openapi.json", "/gate", "/api/*", "/logs/*", "/checks/*", "/builds/*", "/status", "/v1/observations"]) app.use(path, cors());
 // A pushed build's state too; pushing one is not for browsers.
 app.use("/v1/builds/*", cors({ allowMethods: ["GET"] }));
 // Bulk files are read by range from the browser too (DuckDB-WASM), which needs these headers.
-app.use("/data/*", cors({ exposeHeaders: ["content-range", "content-length", "etag", "accept-ranges"] }));
+for (const path of ["/data/*", "/raw/*"]) app.use(path, cors({ exposeHeaders: ["content-range", "content-length", "etag", "accept-ranges"] }));
 
 // Every error is {error}, as a schema failure is (a malformed JSON body never reaches the
 // schema). A 500's message can name internals, so it goes to the log, not the caller.
@@ -156,7 +156,8 @@ app.doc("/openapi.json", {
     "  and `/api/v1/metadata/{version}/tree.json` (the biocViews category hierarchy).",
     "- **Changes:** `/api/v1/changes/{version}?since=N`, what was published after revision N.",
     "- **Not installable:** `/api/v1/unresolvable/{version}`, the published packages whose hard dependencies cannot be resolved.",
-    "- **Builds:** `/api/v1/jobs/{job}`, `/logs/{job}`, `/checks/{job}`, `/builds/{job}`.",
+    "- **Builds:** `/api/v1/jobs/{job}`, with links to the job's `/raw/logs/{job}`, `/raw/checks/{job}` and `/raw/builds/{job}`.",
+    "- **Snapshots:** `/v1/observations?universe=&since=`, r-universe's package records as archived, each with its `/raw/obs/…` link.",
     "- **Pushed builds:** `GET /v1/builds/{id}`; a builder pushes with `POST /v1/builds` (ADR 0021), and its jobs are at the same",
     "  routes as r-universe's.",
     "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
@@ -589,9 +590,10 @@ const CAPTURES = [
   { path: "builds", ext: "json", type: "application/json", what: "One job's build environment: {image, repos, deps}" },
 ] as const;
 const JOB = z.string().regex(/^\d{1,15}$/).openapi({ description: "A GitHub Actions job id", example: "142412622371" });
-for (const k of CAPTURES)
+// The first is a route's address; the one without /raw is from before it, and stays (#346).
+for (const base of ["/raw", ""]) for (const k of CAPTURES)
   app.openapi(createRoute({
-    method: "get", path: `/${k.path}/{job}`, summary: k.what,
+    method: "get", path: `${base}/${k.path}/{job}`, summary: base ? k.what : `${k.what}: the same as /raw/${k.path}/{job}`,
     request: { params: z.object({ job: JOB }) },
     responses: {
       200: { content: { [k.type]: { schema: k.ext === "txt" ? z.string() : Doc } }, description: k.what },
@@ -609,6 +611,71 @@ for (const k of CAPTURES)
     }
     return c.json({ error: "not found" }, 404);
   });
+
+// ---------- observations ----------
+
+const SNAPSHOT = Object.fromEntries(["application/gzip", "application/json"].map((t) => [t, { schema: z.string().openapi({ format: "binary" }) }]));
+app.openapi(createRoute({
+  method: "get", path: "/raw/obs/{universe}/{day}/{file}",
+  summary: "One archived r-universe snapshot, as stored: gzipped when the name ends in .gz, else JSON",
+  description: "Take the address from /v1/observations. No Content-Encoding is set for a .gz file: what arrives is a gzip file, also in a browser.",
+  request: { params: z.object({
+    universe: z.enum(UNIVERSES),
+    day: z.string().regex(/^dt=\d{4}-\d\d-\d\d$/).openapi({ example: "dt=2026-12-24" }),
+    file: z.string().regex(/^[\w:.-]+\.json(\.gz)?$/).openapi({ example: "2026-12-24T01:45:41.714Z-0123456789ab.json.gz" }),
+  }), headers: z.object({
+    range: z.string().optional().openapi({ description: "One byte range. Anything else is ignored, and the snapshot sent whole.", example: "bytes=0-1023" }),
+  }) },
+  responses: {
+    200: { content: SNAPSHOT, description: "The whole snapshot" },
+    206: { content: SNAPSHOT, description: "The byte range asked for, named in Content-Range" },
+    404: json(Err, "Not a snapshot that /v1/observations lists"),
+    416: { description: "The range starts past the end; Content-Range has the size. No body" },
+  },
+}), async (c) => {
+  const { universe, day, file } = c.req.valid("param"), key = `obs/${universe}/${day}/${file}`;
+  if (!await retry(c, (sql) => isObservation(sql, universe, key))) return c.json({ error: "not found" }, 404);
+  const res = await serveBytes(c.req.header("range"), c.env.BUCKET, key, {
+    // By name: the stored type of a .gz object is that of what is in it.
+    "content-type": file.endsWith(".gz") ? "application/gzip" : "application/json",
+    // The bytes never change, but the address is retired when poll() moves the row to a new key.
+    "cache-control": "no-store", "x-content-type-options": "nosniff",
+  });
+  return (res.status === 404 ? c.json({ error: "not found" }, 404) : res) as never;
+});
+
+reads(createRoute({
+  method: "get", path: "/v1/observations",
+  summary: "The archived r-universe snapshots, oldest first, each with where it is served",
+  description: "A snapshot is archived when a universe's package records changed. One identical to an earlier one replaces it here, under its new time and address. "
+    + "since filters by time and is not a change feed: a snapshot can be listed after a newer one, and a reader already past its time never gets it. "
+    + "To keep up, ask again from well before the newest one you have, and leave out each url you have seen.",
+  request: { query: z.object({
+    universe: z.enum(UNIVERSES).optional().openapi({ description: "Only this r-universe universe's" }),
+    since: z.union([z.iso.date(), z.iso.datetime()]).default("1970-01-01")
+      .openapi({ description: "Only those after this time (UTC, a date or a timestamp ending in Z)", example: "2026-12-01" }),
+    limit: z.string().regex(/^\d{1,4}$/).default("100").refine((v) => Number(v) >= 1 && Number(v) <= 1000, "limit must be 1..1000")
+      .openapi({ description: "1..1000", example: "100" }),
+  }) },
+  responses: {
+    200: json(z.object({
+      observations: z.array(z.object({
+        universe: z.string(), obs_ts: z.string().openapi({ format: "date-time" }),
+        digest: z.string().openapi({ description: "sha256 of the snapshot's JSON, uncompressed" }),
+        url: z.string().openapi({ format: "uri", description: "The snapshot; gzipped when it ends in .gz" }),
+      })),
+      next: z.string().nullable().openapi({ format: "date-time", description: "Pass as since for the next page; null when this page was not full" }),
+    }), "At most limit snapshots, and any others of the last one's time"),
+    400: json(Err, "A malformed parameter"),
+  },
+}), async (c) => {
+  const q = c.req.valid("query"), limit = Number(q.limit);
+  // Nothing is from before 1970, and PostgreSQL has no year 0.
+  const since = new Date(Math.max(0, Date.parse(q.since)));
+  const observations = (await observationsSince(c.get("sql"), { universe: q.universe, since, limit }))
+    .map((o) => ({ ...o, obs_ts: o.obs_ts.toISOString() }));
+  return c.json({ observations, next: observations.length < limit ? null : observations.at(-1)!.obs_ts }, 200);
+});
 
 // ---------- bulk data ----------
 
@@ -631,6 +698,7 @@ app.openapi(createRoute({
 reads(createRoute({
   method: "get", path: "/api/v1/jobs/{job}",
   summary: "One build job: its verdict, its branch, the other configs of the same version, the last passing job of its config, and what is captured",
+  description: "raw has the addresses of the job's log, check output and build environment. They are always given; one with nothing stored answers 404.",
   request: { params: z.object({ job: JOB }) },
   responses: { 200: json(Doc, "The job"), 404: json(Err, "Never seen") },
 }), async (c) => {

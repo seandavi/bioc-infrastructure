@@ -512,6 +512,7 @@ test("a build that failed at source is stored at once, and its log and check out
   assert.deepEqual(doc, { builder: toy.id, build_id: "50-1", job: 502, package: "Toy", version: "1.0.0", src_sha256: null, config: "source", r: "4.7.0",
     check: "ERROR", time_s: 150, artifact: null, bioc_version: "3.25", branch: "devel", commit: "a".repeat(40), failure: false,
     built_at: "2026-12-22T03:02:30.000Z", expires_at: null, captured: { log: "done", check: "done" },
+    raw: Object.fromEntries(["log", "check", "build"].map((k) => [k, `https://registry.bioconductor.org/raw/${k}s/502`])),
     siblings: [{ config: "source", check: "ERROR", r: "4.7.0", time_s: 150, job: 502, failure: false }], last_pass: null });
 });
 
