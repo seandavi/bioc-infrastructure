@@ -90,15 +90,16 @@ def main():
         body = {"image": image, "image_tag": os.environ.get("IMAGE_TAG") or None, "arch": arch,
                 "results": results[i:i + BATCH]}
         try:
-            # Replayed whole on an error: it records the same rows and rewrites the repositories' files again, so
-            # it also heals a try that did the first and not the second.
+            # Replayed whole on an error: it records the same rows.
             reply = request(f"{origin}/admin/binary-checks", {**UA, "content-type": "application/json", "x-maint-key": key},
                             json.dumps(body).encode(), timeout=300)
         except (OSError, http.client.HTTPException, ValueError) as e:
             failed += 1
             print(f"::error::batch {i // BATCH + 1} not confirmed: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
             continue
-        print(f"recorded {reply.get('recorded')}; materialized {', '.join(reply.get('materialized', []))}", flush=True)
+        # `materialized` is the answer of a registry from before #369, which wrote the files at once.
+        done = "; ".join(f"{k}: {', '.join(reply[k])}" for k in ("due", "materialized") if k in reply)
+        print(f"recorded {reply.get('recorded')}; {done}", flush=True)
     if failed:
         sys.exit(f"{failed} batches not confirmed. What was not recorded is still pending. If a batch was recorded and "
                  f"the files were not rewritten, POST /admin/materialize does that, as does the repository's next change.")

@@ -629,6 +629,28 @@ create table unresolvable (
 );
 `,
   },
+  {
+    id: "0028_repo_writes",
+    sql: `
+-- The repositories whose files are to be written, and are not yet (due.ts, #369). wanted goes up by one in every
+-- transaction that changes what a repository's files show (markDue(), store.ts); written is what it was when the
+-- last whole rewrite began, so the repository is due while wanted is higher. tried_at: when one last began.
+create table repo_writes (
+  bioc_version text not null,
+  repo         text not null,
+  wanted       integer not null default 0,
+  written      integer not null default 0,
+  tried_at     timestamptz,
+  primary key (bioc_version, repo)
+);
+-- One row: until when one cron tick alone may write repository files. No row: no tick has asked yet, so the Worker
+-- of before, which does not ask, may still be writing.
+create table repo_writer (
+  one          boolean primary key default true check (one),
+  leased_until timestamptz not null
+);
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so

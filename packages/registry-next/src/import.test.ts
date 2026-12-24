@@ -92,19 +92,19 @@ test("a version whose annotation PACKAGES is a 404 is absent", async () => {
   assert.deepEqual(await importLegacy({ BUCKET: bucket }, sql, "3.24", { fetch: f }), { status: "absent" });
 });
 
-test("an import stores the tarball with its URL, publishes origin bioconductor, bumps the revision and writes the files; again does nothing", async () => {
+test("an import stores the tarball with its URL, publishes origin bioconductor, bumps the revision and leaves the files due; again does nothing", async () => {
   const gz = tgz("org.Xx.eg.db", "3.23.0");
   offer(["org.Xx.eg.db", "3.23.0", gz]);
   const before = await revision();
   const res = await call("bioc_version=devel&repo=data/annotation");
   assert.equal(res.status, 200);
-  const r = await res.json() as any;
-  assert.deepEqual({ ...r, written: undefined }, {
+  const { due, ...r } = await res.json() as any;
+  assert.ok(due.includes("3.25/data/annotation"));
+  assert.deepEqual(r, {
     status: "done", imported: [{ package: "org.Xx.eg.db", version: "3.23.0" }], reused: 0, downloaded: 1, failed: [],
-    remaining: 0, next: "org.Xx.eg.db", touched: [["3.25", "data/annotation"]], written: undefined,
+    remaining: 0, next: "org.Xx.eg.db", touched: [["3.25", "data/annotation"]],
   });
-  assert.ok(r.written.includes("packages/3.25/data/annotation/src/contrib/PACKAGES"));
-  assert.match(new TextDecoder().decode(objects.get("packages/3.25/data/annotation/src/contrib/PACKAGES")!.bytes), /Package: org.Xx.eg.db/);
+  assert.ok(![...objects.keys()].some((k) => /^(packages|pkg)\//.test(k)), "no route writes a repository's files");
   assert.equal(hits[`${B}/org.Xx.eg.db_3.23.0.tar.gz`], 2, "hashed, then stored");
   assert.ok(objects.has(`cas/${sha(gz)}`));
   const [cas] = await sql`select source_url from cas_objects where sha256 = ${sha(gz)}`;

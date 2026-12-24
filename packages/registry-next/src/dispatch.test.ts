@@ -6,7 +6,7 @@ import {
   BINARY_CHECK, CHECKS_PUBLISH, MIN_GAP, SAFETY_NET, binaryCheckDue, checksPublishDue, dispatchBinaryCheck,
   dispatchChecksPublish, dispatchWorkflow,
 } from "./dispatch.ts";
-import { publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
+import { markDue, publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
 import { testDb } from "./testdb.ts";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -100,16 +100,45 @@ test("dispatchBinaryCheck: the devel version's unchecked binaries, at most once 
   assert.equal(gh.sent.length, 2);
 });
 
+// As if the cron had written every repository's files (due.ts).
+const written = () => sql`update repo_writes set written = wanted`;
+
 test("dispatchChecksPublish: when a live version's revision moved; a refused dispatch is not recorded", async () => {
   const gh = github();
+  await written();
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW)).status, "dispatched", "never dispatched");
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP)).status, "not_due", "nothing moved");
   await put("old", "3.23");
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP)).status, "not_due", "3.23 is not live");
   await put("new", "3.25");
+  await written();
   const refused = github(401);
   await assert.rejects(dispatchChecksPublish(env, sql, refused.f, NOW + MIN_GAP), /HTTP 401/);
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP)).status, "dispatched", "3.25 moved, retried");
   assert.equal((await dispatchChecksPublish(env, sql, gh.f, NOW + MIN_GAP + SAFETY_NET)).status, "dispatched", "the safety net");
   assert.deepEqual(gh.sent.map((s) => s.workflow), [CHECKS_PUBLISH, CHECKS_PUBLISH, CHECKS_PUBLISH]);
+});
+
+test("dispatchChecksPublish: a revision whose files are not written is neither dispatched for nor taken for done", async () => {
+  await sql`truncate workflow_dispatches`;
+  await written();
+  const gh = github(), at = (n: number) => dispatchChecksPublish(env, sql, gh.f, NOW + n * MIN_GAP).then((r) => r.status);
+  assert.equal(await at(0), "dispatched");
+  await put("late", "3.25");
+  assert.equal(await at(1), "not_due", "the pages would be built from the files of before");
+  await sql`update repo_writes set written = wanted where bioc_version = '3.24'`;
+  // The other version's moves meanwhile and is dispatched for, and so does the safety net: 3.25's stays to be done.
+  await sql`update version_revisions set revision = revision + 1 where bioc_version = '3.24'`;
+  assert.equal(await at(2), "dispatched");
+  assert.equal(await at(8), "dispatched", "the safety net");
+  await written();
+  assert.equal(await at(9), "dispatched", "3.25's, now that the files are there");
+  assert.equal(await at(10), "not_due");
+  // 3.25 is due for something else than a revision, which was dispatched for: that stays known.
+  await markDue(sql, [["3.25", "bioc"]]);
+  await sql`update version_revisions set revision = revision + 1 where bioc_version = '3.24'`;
+  await sql`update repo_writes set written = wanted where bioc_version = '3.24'`;
+  assert.equal(await at(11), "dispatched");
+  await written();
+  assert.equal(await at(12), "not_due");
 });

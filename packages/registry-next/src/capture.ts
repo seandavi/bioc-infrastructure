@@ -6,7 +6,7 @@ import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
 import { PART_BYTES, gzip, putGzipStream, readHead } from "./compress.ts";
 import { branchVersion } from "./observe.ts";
-import { biocVersions, checkRows } from "./store.ts";
+import { biocVersions, checkRows, markDue } from "./store.ts";
 import type { BiocVersion } from "./store.ts";
 
 // GitHub allows 5,000 requests an hour per token, and the current registry spends ~2,400 of
@@ -398,7 +398,7 @@ type Claimed = {
   failure: boolean;   // the job is a failed build's, whose Bioconductor version its log decides
 };
 // touched: the (bioc_version, repo) pairs whose checks.json lists a failed build this drain gave
-// its Bioconductor version, for the caller to rewrite.
+// its Bioconductor version, which are due for it.
 type Counts = { done: number; gone: number; present: number; touched: [string, string][] };
 export type DrainResult =
   | { status: "skipped"; reason: string }
@@ -482,14 +482,20 @@ export async function drain(
         const { ref, branch } = logBuild(log, c.universe);
         versions ??= await biocVersions(sql);
         const v = branchVersion(branch ?? undefined, versions) ?? null;
-        const set = await sql`update job_runs set bioc_version = case when commit = ${ref} then ${v}::text end
-          where builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and failure
-          returning package, bioc_version`;
-        // Its repository as checkRows places it: that checks.json now lists the failure.
-        for (const { package: pkg, bioc_version } of set)
-          if (pkg && bioc_version)
-            for (const row of await checkRows(sql, bioc_version, null, pkg))
-              touched.set(`${bioc_version}\0${row.repo}`, [bioc_version, row.repo]);
+        const repos = await sql.begin(async (tx) => {
+          const run = tx`builder = ${c.builder} and universe = ${c.universe} and job = ${c.job} and failure`;
+          const [was] = await tx`select bioc_version from job_runs where ${run} for update`;
+          const set = await tx`update job_runs set bioc_version = case when commit = ${ref} then ${v}::text end
+            where ${run} returning package, bioc_version`;
+          // Its repository as checkRows places it: that checks.json now lists the failure.
+          const found: [string, string][] = [];
+          for (const { package: pkg, bioc_version } of set)
+            if (pkg && bioc_version)
+              for (const row of await checkRows(tx, bioc_version, null, pkg)) found.push([bioc_version, row.repo]);
+          if (set.length && set[0].bioc_version !== was.bioc_version) await markDue(tx, "all");
+          return found;
+        }) as [string, string][];
+        for (const r of repos) touched.set(r.join("\0"), r);
       }
       await sql`update capture_queue set status = ${saved ? "done" : "gone"}, done_at = now(), last_error = null,
         bytes = ${bytes}, env_bytes = ${env_bytes}, lease = null where ${mine}`;

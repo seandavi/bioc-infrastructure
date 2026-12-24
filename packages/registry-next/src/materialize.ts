@@ -80,14 +80,11 @@ export function packageFiles(
   return out;
 }
 
-// Pointer changes one rewrite may make (filestore.ts): steady state is a handful, and a backfill
-// is POST /admin/materialize in a loop.
-export const POINTERS_PER_CALL = 1000;
-
-// Returns the keys of the index files it wrote; pointer changes are counted in pointer_sync.
-// `budget` may be shared by several calls, each taking what it uses.
+// Writes a repository's files whole, making at most `budget.pointers` pointer changes (filestore.ts); what is left of
+// those is in pointer_sync. Returns the keys of the index files it wrote. Two of these must never overlap for one
+// repository, so only writeDue() (due.ts) calls it.
 export async function materialize(
-  bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string, budget = { pointers: POINTERS_PER_CALL },
+  bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string, budget = { pointers: Infinity },
 ): Promise<string[]> {
   const rows = await repoRows(sql, bioc_version, repo);
   const base = `packages/${bioc_version}/${repo}/`;
@@ -118,27 +115,19 @@ export async function materialize(
     // Not a directory the Worker serves (written by hand, or by an older layout): left alone.
     const sel = parseRepoDir(dir.split("/"));
     if (!sel) return;
-    const text = packagesDcf(rows, sel);
+    // Made before the first is written: a put that fails while nothing awaits it yet is an unhandled rejection.
+    const text = packagesDcf(rows, sel), gz = await gzip(enc.encode(text));
+    const rds = await packagesRds(packagesRecords(rows, sel), packagesFields);
     await Promise.all([
       put(bucket, `${base}${dir}/PACKAGES`, text, TEXT, written),
-      put(bucket, `${base}${dir}/PACKAGES.gz`, await gzip(enc.encode(text)), "application/gzip", written),
-      put(bucket, `${base}${dir}/PACKAGES.rds`, await packagesRds(packagesRecords(rows, sel), packagesFields),
-        "application/octet-stream", written),
+      put(bucket, `${base}${dir}/PACKAGES.gz`, gz, "application/gzip", written),
+      put(bucket, `${base}${dir}/PACKAGES.rds`, rds, "application/octet-stream", written),
     ]);
   }));
   await put(bucket, `${base}VIEWS`, viewsDcf(rows, (await biocVersion(sql, bioc_version))?.r_minor ?? null), TEXT, written);
-  written.push(...await materializeChecks(bucket, sql, bioc_version, repo));
+  await put(bucket, `${base}checks.json`, JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);
   if (stale.length) await setPointersPending(sql, bioc_version, repo, left + await unpublishStale(bucket, stale, budget));
   return written.sort();
-}
-
-// A repository's checks.json alone, for what changes only it: a failed build given its version
-// by capture.ts. Returns the key when written.
-export async function materializeChecks(bucket: R2Bucket, sql: Sql, bioc_version: string, repo: string): Promise<string[]> {
-  const written: string[] = [];
-  await put(bucket, `packages/${bioc_version}/${repo}/checks.json`,
-    JSON.stringify(await checksDoc(sql, bioc_version, repo)), "application/json", written);
-  return written;
 }
 
 export async function materializeVersions(bucket: R2Bucket, sql: Sql): Promise<string[]> {

@@ -125,10 +125,13 @@ The rules a reader may rely on:
   - **From that deploy on**, it deletes them last, after the index files. As long as a repository's
     rewrites do not overlap, no pointer is deleted before the indexes that replace the ones naming
     its file are written, even when a rewrite stops partway.
-- Nothing stops two rewrites of a repository from overlapping yet
-  ([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). One can then delete a pointer
-  that the other's indexes need, and `pending` can say 0. The next rewrite of the repository that
-  overlaps no other puts it back, budget permitting.
+- Until that same deploy, nothing stops two rewrites of a repository from overlapping. One can then
+  delete a pointer that the other's indexes need, and `pending` can say 0. The next rewrite of the
+  repository that overlaps no other puts it back, budget permitting. From that deploy on, only one step
+  of registry-next's cron rewrites repositories, one tick at a time, so a change can take until the
+  next tick to show, as a rule 15 minutes. One case is left: a request to R2 of a tick that died can land after
+  the next one has written. What it makes wrong stays so until the repository is next written, at the latest when its
+  turn comes after the next daily refresh that succeeds.
 - An index can name a file that has no pointer yet, or whose pointer still names the bytes it
   replaced: a rewrite changes at most a budget of pointers, and writes the index files even when that
   ran out. Later rewrites write the rest. This can happen to a new publication after the backfill

@@ -131,13 +131,12 @@ test("knownExternal is undefined until a version has names, then exactly the las
   await setKnownExternal(sql, "3.24", []);
 });
 
-test("putCasObject is idempotent and fills a missing md5, never replaces one", async () => {
+test("putCasObject: a second put changes nothing, not even a missing md5: PACKAGES shows it, and nothing would be marked", async () => {
   const sha = hex("cas-1");
   await putCasObject(sql, { sha256: sha, size_bytes: 5 });
   await putCasObject(sql, { sha256: sha, size_bytes: 5, md5: "a".repeat(32) });
-  await putCasObject(sql, { sha256: sha, size_bytes: 5, md5: "b".repeat(32) });
   const [row] = await db.sql`select md5 from cas_objects where sha256 = ${sha}`;
-  assert.equal(row.md5, "a".repeat(32));
+  assert.equal(row.md5, null);
 });
 
 test("publish: first, no-op, upgrade, and every refusal of the version rule", async () => {
@@ -244,7 +243,7 @@ test("recordDecisions stores a decision only when it changed", async () => {
 });
 
 test("published, repoRows, packageDoc and casDoc read the current state", async () => {
-  const sha = await source("S4Vectors", "0.50.1"), w = await blob("s4-win");
+  const sha = await source("S4Vectors", "0.50.1"), w = hex("s4-win with an md5");
   await putCasObject(sql, { sha256: w, size_bytes: 10, md5: "c".repeat(32) });
   await publish(sql, { ...pub(sha), bioccheck: "OK",
     binaries: [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: "S4Vectors_0.50.1.zip", sha256: w }] });

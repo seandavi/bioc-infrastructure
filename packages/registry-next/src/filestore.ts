@@ -43,7 +43,7 @@ export async function resolveFile(bucket: R2Bucket, path: string): Promise<Packa
 // Making the pointers under `prefix` ("3.24/bioc/") exactly `files` takes two calls, with the index
 // files written between them: publishChanged() before, for what the new indexes name, and
 // unpublishStale() after, for what the old ones did. So an index never names a file already gone,
-// wherever a rewrite stops (#368), unless another rewrite of the repository overlaps it (#369).
+// wherever a rewrite stops (#368). No two rewrites of a repository overlap (due.ts, #369).
 // Together they make at most `budget.pointers` changes (each may be one R2 call, and a Worker
 // invocation has a subrequest limit); the budget is decremented by what was done, so callers can
 // share one.
