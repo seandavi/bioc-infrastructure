@@ -8,8 +8,6 @@ worker/tail.json
 sync-*.log
 sync-*.log.*
 sync.uploaded
-finish-load-*.log
-finish-load-*.out
 cutover-diff-*/
 mirror.urls
 *.urls
