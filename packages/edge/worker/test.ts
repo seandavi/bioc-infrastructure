@@ -37,6 +37,7 @@ import {
   stagingPath,
   renderIndex,
   servedType,
+  withServedType,
   accessRecord,
   withLiveVersions,
   linuxBinaryPath,
@@ -179,6 +180,17 @@ test("a known text extension beats a stored octet-stream; nothing else does (iss
   // Stored without a type: contentType(), as before.
   assert.equal(servedType("BiocInstaller.dcf", null), "text/plain; charset=utf-8");
   assert.equal(servedType("books/OSCA", null), "text/html; charset=utf-8");
+});
+
+test("a copy cached with the old type is corrected on a hit (issue #142)", async () => {
+  const cached = (type: string) => new Response("body", { headers: { "content-type": type, etag: '"x"' } });
+  const out = withServedType("checkResults/3.22/bioc-LATEST/limma/raw-results/info.dcf", cached("application/octet-stream"));
+  assert.equal(out.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(out.headers.get("etag"), '"x"');
+  assert.equal(await out.text(), "body");
+  // Nothing to correct: the cached response itself.
+  const pkg = cached("application/octet-stream");
+  assert.equal(withServedType("packages/3.22/bioc/src/contrib/a_1.0.tar.gz", pkg), pkg);
 });
 
 test("the live build's release/devel override the mirror's package aliases only", () => {
@@ -343,6 +355,12 @@ test("raw-results/ and its builder directories list, in production and dev (issu
   const old = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
   assert.deepEqual(listed(`/${old}`, siteConfig("dev")), { prefix: old, slash: false });
   assert.equal(listed(`/${dir}`, siteConfig("dev")), null);
+  // The other listings stay out of it with "/" routed: a cached one could shadow a build's page.
+  for (const p of ["/rss/", "/packages/3.24/bioc/src/contrib/Archive/"]) {
+    const { keys, lookup } = requestKeys(p, links, PROD_ROUTES, "abc123", siteConfig());
+    const key = keys.find((k) => listablePrefix(k));
+    assert.ok(key && !lookup.includes(key), p);
+  }
 });
 
 test("renderIndex links absolutely and sorts", () => {

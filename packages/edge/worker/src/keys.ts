@@ -528,6 +528,20 @@ export function servedType(key: string, stored: string | null): string {
 }
 
 /**
+ * An edge-cached response with servedType()'s answer. Entries cached before a
+ * type was corrected live for up to a year, and nothing purges an archived
+ * release's files, so the correction has to apply to hits as well.
+ */
+export function withServedType(key: string, res: Response): Response {
+  const stored = res.headers.get("content-type");
+  const type = servedType(key, stored);
+  if (type === stored) return res;
+  const out = new Response(res.body, res);
+  out.headers.set("content-type", type);
+  return out;
+}
+
+/**
  * Query string for logging: no leading `?`, and bounded.
  *
  * Bounded is the load-bearing part. Analytics Engine caps the total size of a
