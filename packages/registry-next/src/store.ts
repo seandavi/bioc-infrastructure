@@ -217,20 +217,25 @@ export async function knownExternal(sql: Db, bioc_version: string): Promise<Set<
 
 // What the gate goes by changed here, for one version or for all, and r-universe may show nothing new for
 // hours (#230): the newest observation of the universe that builds it is to be planned again. `replan` is a new
-// value each time, and observe() clears only the one it read before it planned, so a change made while it runs
-// is planned by the next call. A version no universe builds is never planned.
+// value each time, and planned() clears only the one observe() read before it planned, so a change made while it
+// runs is planned by the next call. A version no universe builds is never planned.
 const planAgain = (tx: Db, bioc_version?: string) => tx`update bioc_versions set replan = gen_random_uuid()
   where universe is not null ${bioc_version ? tx`and bioc_version = ${bioc_version}` : tx``}`;
 
-// Replaces a version's names. Only a changed set is planned again: refresh() calls this daily.
+// observe() did all that `replan`, read before it planned, asked for.
+export async function planned(sql: Db, replan: string): Promise<void> {
+  await sql`update bioc_versions set replan = null where replan = ${replan}`;
+}
+
+// Replaces a version's names, and has it planned again whether they changed or not. refresh() calls this daily,
+// so that also bounds how long anything planAgain() was not called for can wait.
 export async function setKnownExternal(sql: Sql, bioc_version: string, names: string[]): Promise<void> {
   await sql.begin(async (tx) => {
-    const list = tx`jsonb_array_elements_text(${tx.json(names)}) as n(name)`;
-    const gone = await tx`delete from known_external_deps k where bioc_version = ${bioc_version}
-      and not exists (select 1 from ${list} where n.name = k.name) returning 1`;
-    const added = await tx`insert into known_external_deps (bioc_version, name)
-      select ${bioc_version}, n.name from ${list} on conflict do nothing returning 1`;
-    if (gone.length || added.length) await planAgain(tx, bioc_version);
+    await tx`delete from known_external_deps where bioc_version = ${bioc_version}`;
+    await tx`insert into known_external_deps (bioc_version, name)
+      select ${bioc_version}, n from jsonb_array_elements_text(${tx.json(names)}) as n
+      on conflict do nothing`;
+    await planAgain(tx, bioc_version);
   });
 }
 
@@ -817,10 +822,9 @@ export async function recordObservation(sql: Sql, o: {
   }) as Promise<boolean>;
 }
 
-// `replan` is the observation's as it was read before planning: one set since then stays.
-export async function markProcessed(sql: Db, universe: string, digest: string, replan: string | null): Promise<void> {
-  await sql`with r as (update bioc_versions set replan = null where replan = ${replan})
-    update observations set processed_at = now()
+// Planned again, it keeps the time it was first processed.
+export async function markProcessed(sql: Db, universe: string, digest: string): Promise<void> {
+  await sql`update observations set processed_at = now()
     where universe = ${universe} and digest = ${digest} and processed_at is null`;
 }
 

@@ -984,20 +984,50 @@ test("observe: a two-level chain is published once its bottom is seeded, with no
   assert.equal((await look()).status, "unchanged", "nor r-universe's build, which only observe() publishes");
 });
 
-test("observe: a new external name publishes what waits for it, with no new observation; the same names plan nothing", async () => {
+test("observe: a new external name publishes what waits for it, with no new observation, and another version's plans nothing", async () => {
   await setKnownExternal(sql, "3.24", ["Matrix", "oldCran"]);
   await observed("bioc-release", [await source("bioc-release", "NeedsCran", "1.0", { imports: ["newCran"] })]);
   const look = () => observe(env, sql, "bioc-release", { fetch: ru });
   assert.deepEqual([(await look()).published, (await look()).status], [[], "unchanged"]);
-  await setKnownExternal(sql, "3.24", ["oldCran", "Matrix", "Matrix"]);
   await setKnownExternal(sql, "3.25", ["newCran"]);
-  assert.equal((await look()).status, "unchanged", "the same names, and another version's");
+  assert.equal((await look()).status, "unchanged");
   await setKnownExternal(sql, "3.24", ["Matrix", "newCran"]);
   assert.deepEqual([...(await knownExternal(sql, "3.24"))!].sort(), ["Matrix", "newCran"]);
   assert.deepEqual((await look()).published!.map((p) => p.package), ["NeedsCran"]);
   assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: the next refresh makes up for a name that the Worker of before 0026 wrote", async () => {
   await setKnownExternal(sql, "3.24", ["Matrix"]);
-  assert.equal((await look()).status, "processed", "a name that is gone changes the set too");
+  await observed("bioc-release", [await source("bioc-release", "Rollout", "1.0", { imports: ["rolloutCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual((await look()).published, []);
+  await db.sql`insert into known_external_deps values ('3.24', 'rolloutCran')`; // as it did: nothing says to plan again
+  assert.equal((await look()).status, "unchanged");
+  await setKnownExternal(sql, "3.24", ["Matrix", "rolloutCran"]); // the same names
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["Rollout"]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: planned again, it is so until what waits is recorded too", async () => {
+  await db.sql`delete from waiting_builds`;
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Unlisted", "1.0", { imports: ["unlistedCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  await look();
+  assert.deepEqual(await states("Unlisted"), [["1.0", true, false]]);
+  await setKnownExternal(sql, "3.24", ["Matrix", "unlistedCran"]);
+  await db.sql`alter table waiting_files rename to waiting_files_away`;
+  try {
+    await assert.rejects(look(), /waiting_files/);
+  } finally {
+    await db.sql`alter table waiting_files_away rename to waiting_files`;
+  }
+  assert.ok((await current("3.24")).includes("bioc/Unlisted@1.0"));
+  assert.deepEqual(await states("Unlisted"), [["1.0", true, false]]);
+  assert.equal((await look()).status, "processed");
+  assert.deepEqual(await states("Unlisted"), [["1.0", false, false]]);
+  assert.equal((await look()).status, "unchanged");
 });
 
 test("observe: a dependency that arrives while it runs is planned by the next call", async () => {

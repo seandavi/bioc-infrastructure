@@ -607,8 +607,8 @@ create unique index retention_reports_open on retention_reports (kind) where fin
     id: "0026_replan",
     sql: `
 -- Set, to a new value each time, when what the gate goes by changed in the registry itself (planAgain(),
--- store.ts, #230): the newest observation of the version's universe is then planned again. observe() sets it
--- back to null, if it is still the value it read before it planned.
+-- store.ts, #230): the newest observation of the version's universe is then planned again. observe() ends by
+-- setting it back to null, if it is still the value it read before it planned.
 alter table bioc_versions add column replan uuid;
 `,
   },
