@@ -11,10 +11,10 @@ import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
 import type { Assignment } from "./record.ts";
 import {
-  biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
+  biocVersions, biocViewsVocab, dueRepos, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
   setKnownExternal, statusSnapshot,
 } from "./store.ts";
-import { materialize, materializeChecks } from "./materialize.ts";
+import { writeDue } from "./due.ts";
 import { drain } from "./capture.ts";
 import { FILES_PER_TICK, copyWaiting } from "./waiting.ts";
 import { FILE_DAYS, dueFiles } from "./retention.ts";
@@ -348,22 +348,26 @@ test("observe: a tarball holding another package is refused", async () => {
   assert.deepEqual(await current("3.25"), ["bioc/Px@1.0", "bioc/Qx@1.0", "bioc/Rx@1.0", "bioc/Sx@1.0"]);
 });
 
-test("observe: the files are written before the observation is processed, and all of them when it is", async () => {
+test("observe: what is published is due with it, whatever becomes of the rest of the observation", async () => {
   const U = await source("bioc", "Uu", "1.0", { RemoteRef: "HEAD" });
   const V = await source("bioc", "Vv", "1.0", { RemoteRef: "HEAD", repository: "workflows" });
   const digest = await observed("bioc", [U, V]);
-  const calls: [string, string][][] = [];
-  const fails = async (t: [string, string][]) => { calls.push(t); throw new Error("R2 is down"); };
-  // Two publications, one per call; the second call's write fails.
-  const one = await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork, write: async (t) => (calls.push(t), ["k"]) });
-  assert.deepEqual([one.status, one.written, calls], ["partial", ["k"], [[["3.25", "bioc"]]]]);
-  await assert.rejects(observe(env, sql, "bioc", { limit: 1, fetch: noNetwork, write: fails }), /R2 is down/);
+  const written = () => db.sql`update repo_writes set written = wanted`;
+  assert.equal((await observe(env, sql, "bioc", { limit: 0, fetch: noNetwork })).status, "partial");
+  assert.ok((await dueRepos(sql)).includes("3.25/bioc"), "for its jobs and the gate's decisions");
+  await written();
+  assert.equal((await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork })).status, "partial");
+  assert.ok((await dueRepos(sql)).includes("3.25/bioc"));
+  await written();
+  // The next one stops after its publication.
+  await db.sql`alter table observations add constraint nope check (processed_at is null) not valid`;
+  await assert.rejects(observe(env, sql, "bioc", { limit: 1, fetch: noNetwork }), /nope/);
+  await db.sql`alter table observations drop constraint nope`;
+  assert.ok((await dueRepos(sql)).includes("3.25/workflows"));
   assert.equal((await db.sql`select processed_at from observations where digest = ${digest}`)[0].processed_at, null);
-  // Nothing left to publish, but the observation is complete: every repository is rewritten.
-  calls.length = 0;
-  const done = await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork, write: async (t) => (calls.push(t), []) });
-  assert.deepEqual([done.status, done.published], ["processed", []]);
-  assert.deepEqual(calls.map((t) => t.map((x) => x.join("/")).sort()), [["3.25/bioc", "3.25/workflows"]]);
+  await written();
+  const done = await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork });
+  assert.deepEqual([done.status, done.published, await dueRepos(sql)], ["processed", [], []], "nothing left to publish, and nothing new to write");
 });
 
 test("observe: a new observation replaces the universe's jobs and tops up a published version", async () => {
@@ -399,7 +403,7 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
   assert.notEqual(bins[0][3], winA);
 });
 
-test("observe: a new version in another repository supersedes, a reclassified version moves, both repositories rewritten", async () => {
+test("observe: a new version in another repository supersedes, a reclassified version moves, both repositories due", async () => {
   const [{ src_sha256: bx }] = await db.sql`select src_sha256 from publications
     where bioc_version = '3.24' and package = 'Bx' and superseded_at is null`;
   await observed("bioc-release", [
@@ -737,8 +741,7 @@ test("#261: a failure-only package files under its newest publication's reposito
     await putPackageVersion(sql, { src_sha256: s, package: pkg, version, description: { Package: pkg, Version: version } });
     await publish(sql, { bioc_version: v, repo, src_sha256: s, origin: "bioconductor", archs: [] });
   }
-  const write = async (t: [string, string][]) =>
-    (await Promise.all(t.map(([v, repo]) => materialize(store.bucket, sql, v, repo)))).flat();
+  await db.sql`insert into repo_writer (leased_until) values ('epoch')`;
   const checks = (v: string, repo: string) => {
     const o = store.objects.get(`packages/${v}/${repo}/checks.json`);
     return o ? Object.keys(JSON.parse(new TextDecoder().decode(o.bytes)).packages) : [];
@@ -746,7 +749,8 @@ test("#261: a failure-only package files under its newest publication's reposito
   await observed("bioc-release", RELEASE_FAILURES);
   await observed("bioc", DEVEL_FAILURES);
   for (const u of ["bioc-release", "bioc"])
-    assert.equal((await observe(env, sql, u, { fetch: noNetwork, write })).status, "processed");
+    assert.equal((await observe(env, sql, u, { fetch: noNetwork })).status, "processed");
+  await writeDue(store.bucket, sql);
   // Not yet attributed: in no checks.json, and counted unresolved.
   assert.ok(!checks("3.24", "data/experiment").includes("HMP2Data"));
   assert.deepEqual((await statusSnapshot(sql)).unresolved_failures,
@@ -772,8 +776,7 @@ test("#261: a failure-only package files under its newest publication's reposito
   const drained = await drain({ BUCKET: store.bucket, GITHUB_TOKEN: "t" }, sql, { fetch: github, logs: 200, checks: 0 });
   assert.ok(drained.status === "drained");
   assert.deepEqual(drained.touched.map((t) => t.join("/")).sort(), ["3.24/bioc", "3.24/data/experiment", "3.25/data/experiment"]);
-  for (const [v, repo] of drained.touched)
-    assert.deepEqual(await materializeChecks(store.bucket, sql, v, repo), [`packages/${v}/${repo}/checks.json`]);
+  assert.deepEqual((await writeDue(store.bucket, sql)).written.sort(), ["3.24/bioc", "3.24/data/experiment", "3.25/data/experiment"]);
 
   // Listed without waiting for r-universe's feed to change, each under its repository.
   assert.ok(checks("3.24", "data/experiment").includes("HMP2Data"));
@@ -946,10 +949,16 @@ test("observe: an observation processed before waiting builds were recorded is p
   assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "processed");
 });
 
+// A client on which `meanwhile` runs when observe() has published what it planned, right before it marks the observation processed.
+const beforeProcessed = (meanwhile: () => Promise<unknown>) => new Proxy(sql, {
+  apply: (t, self, args) => String(args[0]).includes("update observations set processed_at")
+    ? meanwhile().then(() => Reflect.apply(t, self, args)) : Reflect.apply(t, self, args),
+}) as typeof sql;
+
 // The first call has planned `records` and is held up there while `meanwhile` runs, then finishes.
 const heldUp = async (records: ObsRecord[], meanwhile: () => Promise<unknown>) => {
   await observed("bioc-release", records);
-  return observe(env, sql, "bioc-release", { fetch: ru, write: async () => { await meanwhile(); return []; } });
+  return observe(env, beforeProcessed(meanwhile), "bioc-release", { fetch: ru });
 };
 const states = async (pkg: string) => (await db.sql`select version, waiting, replaced_at is not null as replaced from waiting_builds
   where package = ${pkg} order by version`).map((x) => [x.version, x.waiting, x.replaced]);
@@ -1068,8 +1077,8 @@ test("observe: a dependency that arrives while it runs is planned by the next ca
   await observed("bioc-release", [await source("bioc-release", "Overlap", "1.0", { imports: ["lateCran"] })]);
   // Committed after the call read what the gate goes by, and before it marks the observation processed: once
   // in the observation's first plan, and once in a plan that an earlier change asked for.
-  const during = (names: string[]) => observe(env, sql, "bioc-release",
-    { fetch: ru, write: async () => { await setKnownExternal(sql, "3.24", names); return []; } });
+  const during = (names: string[]) =>
+    observe(env, beforeProcessed(() => setKnownExternal(sql, "3.24", names)), "bioc-release", { fetch: ru });
   assert.deepEqual((await during(["Matrix", "other"])).published, []);
   assert.deepEqual((await during(["Matrix", "lateCran"])).published, []);
   const look = () => observe(env, sql, "bioc-release", { fetch: ru });

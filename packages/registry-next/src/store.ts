@@ -131,6 +131,10 @@ export async function setBiocVersions(sql: Sql, configYaml: string): Promise<Bio
     universe: bioc_version === c.ruRelease ? "bioc-release" : bioc_version === c.ruDevel ? "bioc" : null,
   }));
   await sql.begin(async (tx) => {
+    // VIEWS and checks.json go by a version's R line and the universe that builds it.
+    const changed = await tx`select b.bioc_version from bioc_versions b
+      left join jsonb_to_recordset(${tx.json(rows)}) as x(bioc_version text, r_minor text, universe text) using (bioc_version)
+      where (coalesce(x.r_minor, b.r_minor), x.universe) is distinct from (b.r_minor, b.universe)`;
     // Roles and universes move first: their unique indexes are checked row by row, so a version
     // taking one in the upsert must not collide with the one giving it up.
     await tx`update bioc_versions b set role = null, universe = null
@@ -145,6 +149,7 @@ export async function setBiocVersions(sql: Sql, configYaml: string): Promise<Bio
       on conflict (bioc_version) do update set r_minor = excluded.r_minor, role = excluded.role,
         universe = excluded.universe, released = coalesce(excluded.released, bioc_versions.released),
         updated_at = now()`;
+    if (changed.length) await markDue(tx, [], changed.map((r) => r.bioc_version));
   });
   return biocVersions(sql);
 }
@@ -322,6 +327,26 @@ export async function archivedSources(sql: Db, bioc_version: string, repo: strin
     order by p.package, p.version, p.id desc`) as unknown as ArchivedSource[];
 }
 
+// ---------- the repositories whose files are due ----------
+
+// In the transaction that changes what repositories' files show, and last in it: their files are to be written.
+// due.ts writes them, and nothing else does. `versions`: every repository of those versions that was ever marked. The
+// rows are locked in one order, and nothing is locked after them, so two transactions that mark cannot deadlock.
+export async function markDue(tx: Db, repos: [string, string][], versions: string[] = []): Promise<void> {
+  await tx`insert into repo_writes as w (bioc_version, repo, wanted)
+    select v, r, 1 from (select x->>0, x->>1 from jsonb_array_elements(${tx.json(repos)}) x
+      union select bioc_version, repo from repo_writes
+        where bioc_version in (select jsonb_array_elements_text(${tx.json(versions)}))) m(v, r)
+    order by v, r
+    on conflict (bioc_version, repo) do update set wanted = w.wanted + 1`;
+}
+
+// "3.25/bioc": changed in the database, and its files not written since, or not all of them.
+export async function dueRepos(sql: Db): Promise<string[]> {
+  return (await sql`select bioc_version || '/' || repo as r from repo_writes where wanted > written
+    order by bioc_version, repo`).map((x) => x.r as string);
+}
+
 // What a repository's last rewrite left of its pointer changes (filestore.ts), for /status.
 export async function setPointersPending(sql: Db, bioc_version: string, repo: string, pending: number): Promise<void> {
   await sql`insert into pointer_sync (bioc_version, repo, pending) values (${bioc_version}, ${repo}, ${pending})
@@ -433,6 +458,7 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
       if (cur.repo === p.repo) return { changed: false, publication_id: cur.id };
       await tx`with r as (${bump(tx, p.bioc_version)})
         update publications set repo = ${p.repo}, revision = r.revision from r where id = ${cur.id}`;
+      await markDue(tx, [[p.bioc_version, cur.repo], [p.bioc_version, p.repo]]);
       return { changed: true, publication_id: cur.id };
     }
     // The same rule gate() applied. r-universe's build replaces a seed at its own version; a seed does not,
@@ -452,6 +478,9 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
     await insertBinaries(tx, row.id, p.binaries ?? []);
     // Only observe() publishes r-universe's builds, and its plan has their dependents in it already.
     if (p.origin !== "r-universe") await planAgain(tx, p.bioc_version);
+    // A package's first publication can take it out of another repository's checks.json, where its jobs or its gate
+    // decisions had it (checkRows()).
+    await markDue(tx, [[p.bioc_version, p.repo], [p.bioc_version, cur?.repo ?? p.repo]], cur ? [] : [p.bioc_version]);
     return cur ? { changed: true, publication_id: row.id, superseded: cur.id }
       : { changed: true, publication_id: row.id };
   }) as never;
@@ -481,6 +510,7 @@ export async function addBinaries(
     if (added || row.repo !== old.repo || JSON.stringify(row.archs) !== JSON.stringify(old.archs)) {
       const [r] = await bump(tx, row.bioc_version);
       await tx`update publications set revision = ${r.revision} where id = ${publication_id}`;
+      await markDue(tx, [[row.bioc_version, old.repo], [row.bioc_version, row.repo]]);
     }
     return { added, archs: row.archs };
   }) as never;
@@ -519,7 +549,7 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
   if (!rows.length) return 0;
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(7203115)`;
-    return (await tx`insert into gate_decisions
+    const stored = await tx`insert into gate_decisions
       (bioc_version, repo, package, version, origin, propagate, archs, reasons)
     select x.bioc_version, x.repo, x.package, x.version, x.origin, x.propagate,
       array(select jsonb_array_elements_text(x.archs)), x.reasons
@@ -531,7 +561,10 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
         where d.bioc_version = x.bioc_version and d.package = x.package and d.version = x.version
         order by d.decided_at desc, d.id desc limit 1) l
       where l.repo = x.repo and l.propagate = x.propagate and to_jsonb(l.archs) = x.archs and l.reasons = x.reasons)
-    returning 1`).length;
+    returning bioc_version`;
+    // checks.json has a package's latest decision, which can also say which repository's file the package is in.
+    if (stored.length) await markDue(tx, [], stored.map((r) => r.bioc_version));
+    return stored.length;
   }) as never;
 }
 
@@ -571,7 +604,7 @@ export const IMAGE_BY_DIGEST = /^[a-z0-9][a-z0-9._\/-]*@sha256:[0-9a-f]{64}$/;
 export type BinaryCheck = { sha256: string; ok: boolean; detail: string | null };
 
 // Upserts one image's load checks and returns the (version, repository) pairs whose current
-// publications hold those binaries, for the caller to re-materialize. Throws UnknownBinaries,
+// publications hold those binaries, whose files are then due. Throws UnknownBinaries,
 // writing nothing, when a sha256 is not a published Linux binary.
 export class UnknownBinaries extends Error {}
 export async function recordBinaryChecks(sql: Sql, image: string, image_tag: string | null, arch: string,
@@ -591,7 +624,9 @@ export async function recordBinaryChecks(sql: Sql, image: string, image_tag: str
       join published_artifacts a on a.publication_id = p.id
       where p.superseded_at is null and a.sha256 in (select jsonb_array_elements_text(${shas}))
       order by 1, 2`;
-    return touched.map((t): [string, string] => [t.bioc_version, t.repo]);
+    const repos = touched.map((t): [string, string] => [t.bioc_version, t.repo]);
+    await markDue(tx, repos);
+    return repos;
   }) as never;
 }
 
@@ -810,6 +845,9 @@ export async function recordObservation(sql: Sql, o: {
     const [mine] = await tx`update observations set recorded_at = now()
       where universe = ${o.universe} and digest = ${o.digest} and recorded_at is null returning 1`;
     if (!mine) return false;
+    // The versions whose checks.json changes: those of the jobs there were and of the new ones, and the universe's own.
+    const versions = await tx`select bioc_version from bioc_versions where universe = ${o.universe}
+      union select bioc_version from jobs where universe = ${o.universe} and bioc_version is not null`;
     await tx`with x as (
         select * from jsonb_to_recordset(${tx.json(jobs as never)}) as x(package text, repo text, config text,
           bioc_version text, version text, r text, "check" text, time_s integer, job bigint, artifact text)),
@@ -846,6 +884,7 @@ export async function recordObservation(sql: Sql, o: {
       union all
       select builder, universe, job, 'check', artifact, expires_at from runs where fresh and artifact is not null
       on conflict do nothing`;
+    await markDue(tx, [], [...new Set([...versions.map((r) => r.bioc_version as string), ...jobs.flatMap((j) => j.bioc_version ?? [])])]);
     return true;
   }) as Promise<boolean>;
 }

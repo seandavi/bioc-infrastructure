@@ -12,9 +12,9 @@ import type { BuildRow } from "./builds.ts";
 import { OutOfSubrequests } from "./capture.ts";
 import { observe } from "./observe.ts";
 import { ASSIGNMENTS, BUILDERS, RecordV2, assignedTo } from "./record.ts";
-import { materialize } from "./materialize.ts";
+import { writeDue } from "./due.ts";
 import {
-  addBinaries, biocVersions, pendingBinaryChecks, publish, putCasObject, putPackageVersion, setBiocVersions, setKnownExternal, syncAssignments,
+  addBinaries, biocVersions, dueRepos, pendingBinaryChecks, publish, putCasObject, putPackageVersion, setBiocVersions, setKnownExternal, syncAssignments,
 } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -133,13 +133,20 @@ async function build(run: number, o: O = {}): Promise<Rec> {
 }
 
 const env = () => ({ HYPERDRIVE: { connectionString: db.url }, BUCKET: store.bucket, MAINT_KEY: "k" });
-const written: string[][] = [];
 // A tick: the cron takes the list over first (admin.test.ts).
-const step = async (o: { limit?: number; bucket?: R2Bucket; write?: (r: [string, string][]) => Promise<string[]> } = {}) => {
+const step = async (o: { limit?: number; bucket?: R2Bucket } = {}) => {
   await syncAssignments(sql);
-  return publishBuilds({ BUCKET: o.bucket ?? store.bucket }, sql, { limit: o.limit, fetch: git, write: o.write ?? (async (r) => { written.push(...r); return []; }) });
+  return publishBuilds({ BUCKET: o.bucket ?? store.bucket }, sql, { limit: o.limit, fetch: git });
 };
-const files = (r: [string, string][]) => Promise.all(r.map(([v, repo]) => materialize(store.bucket, sql, v, repo))).then((x) => x.flat());
+// The cron's step that writes the files, which comes before publishBuilds() in a tick.
+const files = (budget?: number) => writeDue(store.bucket, sql, budget);
+// What a build is decided in, then the files, then the look that finds them written. Returns the first.
+const steps = async () => {
+  const r = await step();
+  await files();
+  await step();
+  return r;
+};
 const get = async (path: string, init: RequestInit = {}) => {
   const res = await app.request(path, init, env());
   return { status: res.status, body: await res.json() as any };
@@ -164,14 +171,14 @@ async function published(pkg: string, version: string, o: { bioc_version?: strin
 
 beforeEach(async () => {
   store = testBucket();
-  await sql`truncate cas_objects, build_runs, gate_decisions, observations, jobs, job_runs, known_external_deps, assignments, pointer_sync, repo_writes cascade`;
+  await sql`truncate cas_objects, build_runs, gate_decisions, observations, jobs, job_runs, known_external_deps, assignments, pointer_sync, repo_writes, repo_writer cascade`;
+  await sql`insert into repo_writer (leased_until) values ('epoch')`;
   BUILDERS[0] = { ...toy, trust: "publish" };
   ASSIGNMENTS.length = 0;
   heads = { "gesel/devel": HEAD, "gesel/RELEASE_3_24": "b".repeat(40) };
   gitDown = false;
   asked = [];
   onAsk = () => {};
-  written.length = 0;
 });
 
 // ---------- the lists ----------
@@ -283,7 +290,7 @@ const LINUX = GESEL.binaries.map((b: Rec) => `binary/${b.config}`).filter((c: st
 test("no Linux binary of a pushed build is served, or handed to the load check", async () => {
   assign("gesel");
   await build(1, { files: { "linux-devel-arm64": built("gesel", "1.1.1", "4.7.0", "linux", "") } });
-  await step({ write: files });
+  await steps();
   assert.equal(LINUX.length, 2);
   for (const rule of LINUX) assert.match(await why(1, rule), /^left out: no pushed build's Linux binary is published yet/);
   assert.equal((await sql`select count(*)::int as n from published_artifacts where os = 'linux'`)[0].n, 0);
@@ -298,7 +305,7 @@ test("no Linux binary of a pushed build is served, or handed to the load check",
 test("a build of an assigned package is published, with what the registry read itself", async () => {
   assign("gesel");
   const rec = await build(1);
-  const r = await step({ write: files });
+  const r = await steps();
   assert.deepEqual([r.considered, r.failed, r.published], [1, [], [{ id: "1-1", bioc_version: "3.25", repo: "bioc", package: "gesel", version: "1.1.1" }]]);
   assert.deepEqual(await current(), [{ package: "gesel", version: "1.1.1", origin: toy.id, bioc_version: "3.25", build_id: "1-1" }]);
 
@@ -497,7 +504,7 @@ test("a binary that is not what the record says is left out, with the reason; th
     const run = 100 + i;
     await sql`truncate build_runs, publications cascade`;
     await build(run, o);
-    const r = await step();
+    const r = await steps();
     assert.deepEqual([r.published.length, r.failed], [1, []], String(detail));
     const [outcome, not] = await fate(run);
     assert.deepEqual([outcome, [...new Set(not)]], ["published", GESEL.binaries.map((b: Rec) => `binary/${b.config}`)
@@ -608,39 +615,20 @@ test("stopped before the publication, or before the files: nothing half said, an
   assert.deepEqual(await fate(1), ["waiting", [...LINUX, "registry"]]);
   assert.doesNotMatch(JSON.stringify((await get("/v1/builds/1-1")).body), /nope/);
 
-  const lost = await step({ write: async () => { throw new Error("R2 is down"); } });
-  assert.deepEqual([lost.published.length, lost.failed.length, await rows()], [1, 1, 1]);
+  assert.deepEqual([(await step()).published.length, await rows(), await dueRepos(sql)], [1, 1, ["3.25/bioc"]]);
   assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]], "not published until the files are there");
   assert.equal((await get("/v1/builds/1-1")).body.publication.reasons.filter((x: any) => x.rule === "commit").length, 1);
   const [before] = await sql`select id, published_at from publications`;
   // Its assignment gone meanwhile, its files are still written.
   ASSIGNMENTS.length = 0;
-  assert.deepEqual([(await step()).considered, written], [0, [["3.25", "bioc"]]]);
-  assert.deepEqual(await fate(1), ["published", LINUX]);
-  written.length = 0;
+  assert.equal((await step()).considered, 0);
+  assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]]);
+  assert.deepEqual((await files()).written, ["3.25/bioc"]);
   await step();
-  assert.deepEqual(written, []);
+  assert.deepEqual(await fate(1), ["published", LINUX]);
+  assert.deepEqual(await dueRepos(sql), []);
   assert.deepEqual(await sql`select id, published_at from publications`.then((x) => [...x]), [before]);
   assert.equal((await sql`select src_sha256 from package_versions`)[0].src_sha256, rec.tarball.sha256);
-});
-
-test("files that a rewrite left for the next one are not written yet", async () => {
-  assign("gesel");
-  await build(1);
-  const pending = (n: number) => async () => {
-    await sql`insert into pointer_sync (bioc_version, repo, pending) values ('3.25', 'bioc', ${n}) on conflict (bioc_version, repo) do update set pending = excluded.pending`;
-    return [];
-  };
-  await step({ write: pending(3) });
-  assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]]);
-  // Left to another call that is rewriting the repository, whose count of 0 is not about this build.
-  await sql`insert into repo_writes (bioc_version, repo, lease, leased_until) values ('3.25', 'bioc', gen_random_uuid(), now() + interval '1 minute')`;
-  await pending(0)();
-  await step({ write: files });
-  assert.deepEqual(await fate(1), ["waiting", [...LINUX, "files"]]);
-  await sql`update repo_writes set leased_until = now()`;
-  await step({ write: files });
-  assert.deepEqual(await fate(1), ["published", LINUX]);
 });
 
 test("the branch moves on while the files are read: git is asked again right before the write", async () => {
@@ -802,7 +790,7 @@ test("checks.json keeps what a pushed build's own jobs said apart from r-univers
     values ('bioc', 'gesel', 'bioc', 'linux-devel-x86_64', '3.25', '1.1.0', '4.7.0', 'ERROR', 7, now())`;
   await published("limma", "1.0.0");
   await build(1);
-  await step({ write: files });
+  await steps();
   const { packages } = JSON.parse(await (await store.bucket.get("packages/3.25/bioc/checks.json"))!.text());
   assert.deepEqual(packages.gesel.jobs.map((j: any) => [j.version, j.config, j.check]), [["1.1.0", "linux-devel-x86_64", "ERROR"]]);
   const { jobs, ...pushed } = packages.gesel.pushed;
@@ -846,7 +834,7 @@ test("GET /admin/builds/preview: what would be decided and every reason, writing
   const [p] = (await get("/admin/builds/preview?id=2-1", key)).body.builds;
   assert.deepEqual([p.outcome, p.failed], ["publish", []]);
   assign("gesel");
-  await step();
+  await steps();
   const now = (await get("/v1/builds/2-1")).body.publication;
   assert.deepEqual([now.outcome, now.reasons], ["published", p.reasons]);
 });

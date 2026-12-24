@@ -67,10 +67,12 @@ export async function pendingBinaryCount(sql: Sql): Promise<{ bioc_version: stri
   return { bioc_version: v.bioc_version, pending };
 }
 
-// The release and devel versions' revisions (ADR 0015), which the checks pages are built from.
+// The release and devel versions' revisions (ADR 0015), of those whose repository files are all written: the checks
+// pages are built from the files, so a revision that they do not show yet is not one to build for.
 export async function liveRevisions(sql: Sql): Promise<Record<string, number>> {
   const rows = await sql`select r.bioc_version, r.revision::float8 as revision from version_revisions r
-    join bioc_versions v using (bioc_version) where v.role is not null`;
+    join bioc_versions v using (bioc_version) where v.role is not null
+      and not exists (select 1 from repo_writes w where w.bioc_version = r.bioc_version and w.wanted > w.written)`;
   return Object.fromEntries(rows.map((r) => [r.bioc_version, r.revision]));
 }
 
@@ -95,10 +97,10 @@ export async function dispatchChecksPublish(env: Pick<Env, "GITHUB_DISPATCH_TOKE
   now = Date.now()): Promise<DispatchResult> {
   const token = dispatchToken(env);
   if (!token) return { status: "skipped" };
-  const revisions = await liveRevisions(sql);
-  if (!checksPublishDue(revisions, await lastDispatch(sql, CHECKS_PUBLISH), now))
+  const revisions = await liveRevisions(sql), last = await lastDispatch(sql, CHECKS_PUBLISH);
+  if (!checksPublishDue(revisions, last, now))
     return { status: "not_due", counts: { dispatched: 0 } };
   await dispatchWorkflow(token, CHECKS_PUBLISH, {}, f);
-  await recordDispatch(sql, CHECKS_PUBLISH, now, revisions);
+  await recordDispatch(sql, CHECKS_PUBLISH, now, { ...last?.revisions, ...revisions });
   return { status: "dispatched", counts: { dispatched: 1 } };
 }

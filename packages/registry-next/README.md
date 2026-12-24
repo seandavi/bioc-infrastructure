@@ -51,7 +51,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, the repository paths and the Linux listing rule, pure |
 | `src/metadata.ts` | `packages.json` and `tree.json`, the landing pages' metadata, rendered from the current publications (and the biocViews vocabulary), pure |
 | `src/materialize.ts` | writes a repository's files to R2 from the database, only when their bytes changed |
-| `src/lease.ts` | one rewrite of a repository's files at a time, and the rewrites that are due ([below](#one-rewrite-at-a-time)) |
+| `src/due.ts` | the cron's step that writes the files of the repositories that are due, and the only one that does ([below](#who-writes-them-and-when)) |
 | `src/filestore.ts` | the package-file pointers (`pkg/`): the only code that writes or reads them |
 | `src/repo.ts` | serves those files at `/packages/{version}/{repo}/…`; reads R2 only, except the `Archive/` fallback |
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
@@ -116,20 +116,20 @@ are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, th
 | `GET /data/history/package_changes.parquet` | **Transitional.** Every change to a package's r-universe record, both universes, one Parquet file; whole or by byte range, CORS-open. 404 until first built. See [Package history](#package-history-transitional). |
 | `GET /status` | Is the registry healthy and is the build record keeping up: the cron's last outcome per step, the capture queue, the newest observation per universe and the release and devel versions' coverage, as of the cron's last tick (`status.json` in the bucket; 503 `{error}` before the first). Counts, timestamps and fixed error codes only; a minute of cache. A contract: see [GET /status](#get-status). |
 | `POST /admin/migrate` | Applies pending migrations in order: each in a transaction of its own, waiting at most 5 seconds for a table another transaction holds; an `online` one (an index built concurrently, a constraint validated) statement by statement. On a 500, call it again: it goes on from what is applied. Needs `x-maint-key`, as every `/admin` route does. |
-| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)), and that of any other version with publications that has none; one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written}`. |
+| `POST /admin/refresh` | Reads bioconductor.org's `config.yaml` into `bioc_versions`, then the package names CRAN and Bioconductor's other repositories publish into `known_external_deps`, per version r-universe builds. Per version, every source must list packages (or all four Bioconductor ones 404: no names yet); otherwise the previous names are kept. Then each such version's biocViews vocabulary into `biocviews_vocab` ([tree.json](#treejson)), and that of any other version with publications that has none; one that fails or has no terms keeps the previous. Returns `{versions, known, vocab, written, due}`, `written` being `versions.json` when it changed. |
 | `POST /admin/poll?universe=bioc\|bioc-release` | Fetches the universe's records from r-universe and, when they differ from the newest observation, archives them to `obs/` and records the observation. Returns `{status: "archived"\|"unchanged", digest, key?}`. |
-| `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, written}`. The files a call changed are written before the observation is marked processed, and the call that completes it rewrites every repository of its versions. |
-| `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Then rewrites the `checks.json` of each repository whose failed builds the drain gave a version. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, written, stopped?, released?}` (`touched`: those `[bioc_version, repo]` pairs; `written`: the keys that changed), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
+| `POST /admin/observe?universe=bioc\|bioc-release&limit=10` | Brings the database and the store up to date with the newest observation `poll` archived, at most `limit` publications and top-ups per call. Returns `{status, digest, published, topped_up, failed, remaining, touched, due}`. `due`, here and below: the [repositories whose files the cron has still to write](#who-writes-them-and-when), whoever changed them. |
+| `POST /admin/capture?logs=50&checks=50&budget=1500` | Copies at most `logs` (0..200) logs and `checks` (0..100) check outputs from GitHub, failed builds' logs first, then soonest to expire, within `budget` (0..9500) subrequests. Returns `{status: "drained"\|"stopped"\|"out_of_subrequests", done, gone, present, touched, due, stopped?, released?}` (`touched`: the `[bioc_version, repo]` pairs whose `checks.json` lists a failed build that the drain gave its version), or `{status: "skipped"}` without `GITHUB_TOKEN`. See [Build record and capture](#build-record-and-capture). |
 | `POST /admin/capture-sizes?prefix=logs&pages=20&after=` | One-time: the sizes of captures stored before they were recorded, from listing `logs/`, `checks/` or `builds/`, `pages` (1..100) of 1,000 objects a call. Returns `{listed, updated, unmatched, next}` (`unmatched`: objects no row is about); pass `next` back as `after` until it is null. See [Retention](#retention). |
 | `POST /admin/retention-report` | [The dry run](#the-dry-run)'s report of what a cleanup would delete now: `{due: [{class, builder, objects, bytes, unsized}]}`. Kept for `/status`. Deletes nothing. |
 | `POST /admin/store-check?pages=20` | Compares `cas/` with `cas_objects`, `pages` (1..100) of 1,000 objects a call, going on where the last call stopped. Returns `{status: "partial"\|"finished", note, listed, orphans, missing}`, the last two `{objects, bytes, examples}` with the first 100 names, all of them candidates to verify again and never a list to delete; a call after `finished` begins anew. Deletes nothing. |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
-| `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image), then rewrites every repository whose current publications hold one of those binaries. Returns `{recorded, materialized: ["3.25/bioc"], due: []}`; `due` has those left to [another call](#one-rewrite-at-a-time). 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
-| `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org, then rewrites that repository's files. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, written}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
+| `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image). Returns `{recorded, due: ["3.25/bioc"]}`: every repository whose current publications hold one of those binaries, which the [cron](#who-writes-them-and-when) then writes. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
+| `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, due}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
 | `POST /admin/import-archive?bioc_version=3.22&repo=bioc` | Imports one repository of an archived release (up to 3.22) from its `VIEWS`, metadata only. Returns `{bioc_version, repo, status: "imported"\|"unchanged", records, sha256, repeated}`, or `{…, status: "absent"}` when there is no such `VIEWS`. `repeated` lists each package of this repository that the release lists more than once: `{package, listings: [{repo, version}]}`. 400 for any other version or an unknown repository. 409, and nothing changed, for a file that is not the one imported before or that cannot be read whole. See [Archived releases' metadata](#archived-releases-metadata). |
-| `POST /admin/materialize?bioc_version=3.24&repo=bioc&pointers=1000` | Rewrites one repository's files from the database, making at most `pointers` (0..5000) [pointer](#package-file-pointers) changes. Returns `{written, pointers_pending}`. While [another call](#one-rewrite-at-a-time) is rewriting the repository it writes nothing, leaves the rewrite to that one, and answers 202 with `pointers_pending` null: ask again. `observe` and `refresh` already write what they change; this is for a change to how the files are rendered, and for the pointer backfill. |
+| `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Has one repository's files written from the database by the [cron](#who-writes-them-and-when): 202 `{due}`. What changes a repository does this itself; this is for a change to how the files are rendered. |
 | `GET /admin/builds/preview?limit=10&after=` | What the cron would decide about pushed builds were each package assigned to the builder that built it, with every rule that fails and not only the first. Writes nothing. The newest stored build of each package and branch after `after` (`<package>@<branch>`), `limit` (1..10) of them, or the builds named by `id=<run_id>-<run_attempt>` (repeated or comma-separated, at most 10). Returns `{assumes, builds, next}`; pass `next` back as `after`. See [Preview](#preview). |
-| `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe. |
+| `GET /admin/status` | Current publications per version, repository and origin; stored objects and bytes; the latest observation per universe; `due`, as `["3.25/bioc"]`. |
 
 ### GET /status
 
@@ -190,11 +190,11 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   `code` is null when `ok`. A step is not ok when it threw, and also: `refresh` when any version's
   external names or biocViews vocabulary failed (the previous ones are kept), `observe` when any package failed (one left
   for the next tick by the batch limit is fine), `capture` when the drain stopped on an error or was
-  skipped, `retention` when the last report failed (the step stays so until the next is made, a day later), `dispatch/*` when GitHub refused the dispatch or it was skipped, `rewrites` when any repository failed, `builds` when any build or
+  skipped, `retention` when the last report failed (the step stays so until the next is made, a day later), `rewrites` when a repository failed, or some are due while another tick [holds the lease](#who-writes-them-and-when) (`held`), `dispatch/*` when GitHub refused the dispatch or it was skipped, `builds` when any build or
   repository failed (one that waits is fine), `copy` when a file could not be copied (one r-universe no longer has is
   counted `gone`, and is fine). The code is the first failure's. `counts` per step (empty when the step threw):
   `assignments` `{assigned, changed}` (`changed` 1 when the list was not what the last tick had), `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
-  `observe` `{published, topped_up, failed, remaining}`, `rewrites` `{due, failed}` repositories, `dispatch/binary-check` `{pending, dispatched}`,
+  `observe` `{published, topped_up, failed, remaining}`, `rewrites` `{due, written, failed}` repositories, `dispatch/binary-check` `{pending, dispatched}`,
   `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
   `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files,
   `unresolvable` `{checked}` versions (0 when nothing changed since the last check), `retention` `{reported, due}` (`reported` 1 in the tick that made a report, and only then `due`, its objects), `store-check`
@@ -253,8 +253,8 @@ listing rule allows ([Linux binaries](#linux-binaries)).
 md5 differs from the stored etag, so unchanged files keep their etag. The repository's
 new [pointers](#package-file-pointers) are written first, then `index.json`, then the other files, and
 the pointers of files no longer served are deleted last, so a rewrite that stops partway has not
-deleted a pointer that `PACKAGES` or `VIEWS` still needs. That holds for [one rewrite at a
-time](#one-rewrite-at-a-time). `PACKAGES` and `VIEWS` can also
+deleted a pointer that `PACKAGES` or `VIEWS` still needs. That holds because [no two rewrites
+overlap](#who-writes-them-and-when). `PACKAGES` and `VIEWS` can also
 name a file the budget left without a pointer, which the Worker resolves through `index.json`. The
 files are never edited by hand and never read back to decide anything.
 
@@ -285,7 +285,7 @@ or null; its log and check output are at `/logs/{job}` and `/checks/{job}`). Whe
 [pushed build](#publishing-a-pushed-build) is what is published there is also `pushed`, `{build_id,
 builder, jobs}`: what that build's own jobs said, kept apart from r-universe's `jobs`. A failed build is
 in a version's file only once its own log has named that version's branch
-([Build record and capture](#build-record-and-capture)). It is written with the other files, so it follows each processed observation, and alone after a capture that gave a failed build its version. Fields may
+([Build record and capture](#build-record-and-capture)). It is written with the other files. Fields may
 be added; none will be renamed.
 
 `GET`/`HEAD /packages/{version}/{repo}/…` serves them, `version` being a number or
@@ -301,29 +301,36 @@ it, so the load checker can download it.
 `src/contrib/Archive/{package}/{package}_{version}.tar.gz` serves a superseded source; its
 fallback is the one route that queries the database.
 
-### One rewrite at a time
+### Who writes them, and when
 
-Of two rewrites of a repository that overlap, one could put older files over the other's, or delete a pointer
-that the other's `PACKAGES` needs ([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). So
-`materialize` and `materializeChecks` take a lease on the repository, a row of `repo_writes` (`src/lease.ts`),
-from before they read its rows until the stale pointers are deleted and `pending` is written. Nothing is held in
-the database meanwhile: taking, renewing and releasing it are single statements.
+One step of the cron, `rewrites` (`src/due.ts`), and nothing else
+([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). Of two rewrites of a repository that overlap, one
+could put older files over the other's, or delete a pointer that the other's `PACKAGES` needs.
 
-- **Every call counts itself first** (`wanted`), after its own changes are committed. The holder reads that count
-  before it reads the rows, and records it as `written` when it is done. A rewrite is due while `wanted` is higher.
-- **A call that finds the lease held leaves**, having written nothing. The holder looks at the count in the statement
-  that would release the lease, and writes once more if it went up. After that second time, or after `checks.json`
-  alone, what is due is left to the cron, whose step `rewrites` does it after observing: at its next tick, as a rule
-  within 15 minutes. So a call's own `written` can be empty, and a pushed build is not `published` until no rewrite is due.
-- **A rewrite that fails** waits for the writes it has under way, releases the lease and stays due. One that dies
-  holds the repository until its lease runs out, ten minutes after it was last renewed.
-- **A holder renews the lease before each phase**: the pointers (and again every 400 of them), `pending` with `index.json`, all the
-  `PACKAGES`, `VIEWS` with `checks.json`, and the deletion. If another call has taken it, it stops there and asks for one more rewrite.
-  What remains is one phase that takes longer than ten minutes: the rest of it is still written or deleted over the
-  new holder's files, which can be wrong until that further rewrite. If the late holder then dies as well, before it can ask, they stay so
-  until the repository's next rewrite.
+- **What changes a repository marks it, in the same transaction** (`markDue()`, `src/store.ts`; the table `repo_writes`): a
+  publication, a top-up or a move, load checks, gate decisions, an observation's jobs, a failed build given its version, a
+  version's R line or universe. So nothing that was committed can be left out of the files because a call failed or died.
+- **A tick writes the repositories that are due**, right after it has observed. It counts the marks before it reads the rows,
+  so a change made while it writes leaves the repository due. So does a pointer that is still pending.
+- **One tick at a time.** The step holds one lease, for 20 minutes. Cloudflare ends a scheduled invocation after
+  [15 minutes](https://developers.cloudflare.com/workers/platform/limits/#wall-time-limits-by-invocation-type), so when a
+  lease has run out its holder is dead. The other five are for a request to R2 that was on its way then; R2 names no limit for
+  those. An HTTP request has no such end, which is why no `/admin` route writes repository files. (`refresh` writes
+  `versions.json`, which is no repository's file: every tick compares it and puts it right.)
+- **The budget** is 5,000 subrequests a tick, or what the invocation has left if that is less, known before the first
+  repository is begun. Each gets an even share, and what it does not use goes to the next. The one without a try for the longest is
+  first, so what a tick does not reach comes first in a later one.
+- **When a repository fails**, the others are still written and it stays due. The lease is then left to run out, because a
+  write may still be on its way, so the next tick writes nothing (`held`) and the one after it tries again.
 
-The Worker of before #369 takes no lease; [Operations](#operations) says what its deploy needs.
+So a change shows in the files at the tick that made it, when `observe` did, and otherwise at the next: within 15 minutes as a
+rule, and up to 45 after a failure or a tick that died. That goes for what the `/admin` routes, the load checker, the capture step and
+pushed builds change. Each route answers with what is `due`; to wait for the files:
+
+```bash
+until curl -sf -H "x-maint-key: $MAINT_KEY" "https://bioc-registry-next.seandavi.workers.dev/admin/status" \
+  | jq -e '.due == []'; do sleep 60; done
+```
 
 ### Package-file pointers
 
@@ -345,27 +352,22 @@ described source, each binary in every directory it lands in, listed in `PACKAGE
 superseded sources of the packages at home in the repository, the repository of their current
 publication, else of their newest) to publish what is new or changed, then writes the index files,
 then calls the second to delete what is no longer served. Together they make at most a budget of
-changes per call, and delete nothing while a new pointer is left to write. The budget is 1,000
-shared by the repositories one call rewrites (`observe`, `binary-checks`, `import-legacy`, the
-cron's observe step), or `pointers` on `/admin/materialize`. What is left is
-`pending` in `pointer_sync`, which `/status` reports.
+changes per rewrite, the repository's [share](#who-writes-them-and-when) of the tick less 300 for its other files, and delete
+nothing while a new pointer is left to write. What is left is
+`pending` in `pointer_sync`, which `/status` reports, and the repository stays due.
 
-**Backfill.** After the deploy that adds pointers, `POST /admin/migrate` (0014 adds
-`pointer_sync`), then rewrite every version and repository that `/status`'s `pointers` lists
-until nothing is pending. A call lists the repository's pointers (a page per 1,000) and makes at
-most 5,000 changes, well inside the 10,000 subrequests of an invocation:
+**Backfill**, also after a change to how the files are rendered: mark every version and repository that `/status`'s
+`pointers` lists, once, then wait until nothing is [due](#who-writes-them-and-when).
 
 ```bash
 for vr in 3.24/bioc 3.24/data/experiment …; do  # every row of /status's `pointers`
-  v=${vr%%/*} repo=${vr#*/}
-  until curl -sf -X POST -H "x-maint-key: $MAINT_KEY" \
-      "https://bioc-registry-next.seandavi.workers.dev/admin/materialize?bioc_version=$v&repo=$repo&pointers=5000" \
-    | tee /dev/stderr | grep -q '"pointers_pending":0'; do sleep 5; done   # null: another call is at it
+  curl -sf -X POST -H "x-maint-key: $MAINT_KEY" \
+    "https://bioc-registry-next.seandavi.workers.dev/admin/materialize?bioc_version=${vr%%/*}&repo=${vr#*/}"
 done
 ```
 
-Safe to repeat and to interrupt; the cron's own rewrites converge the same way, more slowly.
-`/status` shows the result after the next cron tick. Then
+A tick makes at most 4,700 pointer changes, so if all of them change, 3.24's `bioc` alone (27,500 files on 2026-12-23) takes an
+hour and a half. Then
 [#330](https://github.com/seandavi/bioc-infrastructure/issues/330) deletes the fallback.
 
 `publish()` in `src/store.ts` takes a per-package lock,
@@ -396,7 +398,7 @@ is allowed), and it has no compiled code (no `arch`, or `NeedsCompilation: no`) 
 `binary_checks` row is `ok`. `binary_checks` holds one row per binary and image digest: did the
 binary install and `library()` load in that `bioconductor_docker` image. The checker (a GitHub
 Actions workflow) asks `GET /api/v1/binary-checks/pending` what to check, downloads each binary
-from its `path` here, and reports through `POST /admin/binary-checks`, which rewrites the
+from its `path` here, and reports through `POST /admin/binary-checks`; the next tick writes the
 repositories holding those binaries. A binary that fails stays unlisted, and R installs the
 package from source.
 
@@ -542,6 +544,8 @@ until curl -sf -X POST -H "x-maint-key: …" "https://bioc-registry-next.seandav
   | tee /dev/stderr | grep -Eq '"status":"(processed|unchanged)"'; do :; done
 ```
 
+That is the database's part. The files follow, and the backfill is done when nothing is [due](#who-writes-them-and-when) any more.
+
 Run one universe at a time. Each call parses a 30 MB observation, and two calls that land in the
 same isolate exceed its memory: both fail with error 1102 (seen on 2026-11-25; the loop above just
 retries). Measured on the first backfill with `limit=25`: about 3.5 seconds a package when its
@@ -582,7 +586,7 @@ while it waits. Copying publishes nothing and changes no decision.
 
 The cron first takes over the [assignments](#publishing-a-pushed-build) if they changed. Then it refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
-state and a release roll's rebuild wave), does the [rewrites that are due](#one-rewrite-at-a-time), [dispatches](#workflow-dispatch) the workflows that are
+state and a release roll's rebuild wave), writes [the files that are due](#who-writes-them-and-when), [dispatches](#workflow-dispatch) the workflows that are
 due, drains the capture queue, publishes [pushed builds](#publishing-a-pushed-build), makes
 [the dry run](#the-dry-run)'s reports when they are due and copies files of
 [builds that wait](#builds-that-wait-for-a-dependency). A failed step is logged and does not stop the next; a failed poll still
@@ -614,7 +618,7 @@ tarball is streamed once to hash it and check the md5, then again into `cas/{sha
 URL as `source_url`, and its DESCRIPTION and file inventory are read from the stored bytes. Then
 it goes through `publish()` with `origin: "bioconductor"`, no `archs`, no
 `bioccheck`, no build record and no commit, so the version's revision moves and the repository's
-files are rewritten. A tarball over 5 GB, R2's limit for one put, goes up as a multipart upload
+files are [due](#who-writes-them-and-when). A tarball over 5 GB, R2's limit for one put, goes up as a multipart upload
 in 512 MiB parts, hashed on the way and aborted unless the sha256 matches the first pass.
 A current publication from a real build is never replaced, at any version; an older import is.
 A real build of that version or newer replaces an import (`publish()`'s seed rule). The
@@ -650,7 +654,7 @@ re-running it with the same `after` and `limit=1` takes the large ones one at a 
 candidates are recomputed, so nothing published is repeated); then back to 50. If one package
 alone exceeds a call's CPU, pass its name as `after` to skip it and report it. Finally run the
 loop once more with no `after`: it retries only what failed. `GET /admin/status` and `/status`'s
-`origin_bioconductor` count the result.
+`origin_bioconductor` count the result. The files are written when nothing is [due](#who-writes-them-and-when) any more.
 
 ## Archived releases' metadata
 
@@ -742,8 +746,8 @@ only when the commit is the failure's. An empty `UPSTREAMBRANCH` is devel in the
 (the version it builds then, as a `HEAD` source's is) and unknown in `bioc-release`. A version the
 log does not establish stays null: the job is still at `/api/v1/jobs/{job}`, under no version.
 `GET /api/v1/packages/…` sees a version set this way at once, and the drain returns the
-`(bioc_version, repo)` pairs whose `checks.json` now lists such a failure, which the cron's capture
-step (and `/admin/capture`) rewrites right after it: one `checks.json` per repository, in the same tick.
+`(bioc_version, repo)` pairs whose `checks.json` is to list such a failure, which the next tick
+[writes](#who-writes-them-and-when).
 Migration `0013` repaired the rows recorded before this: it forgets every failed build's version,
 requeues the log of each one captured, and has each universe's newest observation recorded and
 planned again (which publishes nothing that is already published).
@@ -783,8 +787,8 @@ nothing that another drain or `/admin/import-jobs` has since settled.
 Every fetch (each redirect hop included) and every R2 call is a subrequest, and Workers Paid
 allows 10,000 an invocation (`limits.subrequests` is not set in `wrangler.jsonc`). A drain counts
 its own against a budget and stops short of it, releasing the rest of its batch with no attempt
-counted (`out_of_subrequests`). The cron counts what refresh, poll and observe spent and gives
-the drain the rest, less a margin of 500; by hand the default is 1,500. The cron drains 50 logs and 50 checks a tick, about 400 GitHub API calls an hour,
+counted (`out_of_subrequests`). The cron counts what refresh, poll, observe and the repository files spent and gives
+the drain the rest, less a margin of 500 and what the steps after it are to have; by hand the default is 1,500. The cron drains 50 logs and 50 checks a tick, about 400 GitHub API calls an hour,
 next to the current registry's ~2,400 on the same token (GitHub allows 5,000).
 
 Capture needs the read-only GitHub token as the Worker secret `GITHUB_TOKEN`; without it the
@@ -1192,7 +1196,7 @@ repository's workflows itself with `workflow_dispatch` on `main`
 | Workflow | Dispatched when |
 |---|---|
 | `registry-next-binary-check.yml` | the devel version has compiled Linux binaries not yet checked in the image last used for their architecture (every one, before the first check), with `bioc_version` the devel version |
-| `checks-publish.yml` | a release or devel revision moved since the last dispatch, or 6 hours passed |
+| `checks-publish.yml` | a release or devel revision moved since the last dispatch and none of that version's repository files is [due](#who-writes-them-and-when), or 6 hours passed |
 
 Neither is dispatched within an hour of its last dispatch (`workflow_dispatches` keeps the time,
 and the revisions checks-publish was dispatched for), and each workflow's concurrency group makes
@@ -1299,9 +1303,7 @@ well-formed results for binaries that list still names, and sends them to `POST 
 batches of 25 (`scripts/binary-check-report.py`). Both jobs try a request again for about five minutes when the
 connection fails or the registry answers with a 5xx, with the same body; a batch that still fails does not stop
 the next ones, and fails the job. Recording and rewriting the repository's files are two steps: when the first
-worked and the second did not, the binary is no longer pending, so no later check repeats it. The retry does, the
-cron does when the rewrite had begun ([due](#one-rewrite-at-a-time)), and so does anything that rewrites that repository later, since the files are always written whole from the
-database: a publication in it, the results of another check, or by hand `POST /admin/materialize`. A binary that newly enters the first `limit` pending
+is done the repository is [due](#who-writes-them-and-when), and the cron does the second. A binary that newly enters the first `limit` pending
 between the two jobs has its result dropped and is checked again next run. The workflow skips both jobs
 while the secret is not set.
 
@@ -1408,11 +1410,23 @@ curl -sf -X POST -H "x-maint-key: $MAINT_KEY" "https://bioc-registry-next.seanda
 The next tick then plans every version whose `known` in the answer is a number; call it again for one that says
 `failed`. Without this step the daily refresh does the same, up to a day later.
 
-The deploy that applies `0028_repo_writes` has one too, for the same reason: the Worker it replaces takes no
-[lease](#one-rewrite-at-a-time), so a tick it began can still overlap the new one's rewrites, for up to 15 minutes. 20
-minutes after the deploy, run the loop under [Backfill](#package-file-pointers) once, for each repository of the
-versions r-universe builds. It repairs whatever such an overlap left, and changes nothing if there was none. Going back to an
-older version brings the overlaps back, and leaves what is due undone until the next rewrite.
+The deploy that applies `0028_repo_writes` goes from a Worker that writes repository files in every tick and in `/admin`
+requests, without a [lease](#who-writes-them-and-when), to one that has it:
+
+1. Before the last line above, see that nobody runs a loop over `/admin` and that
+   `gh run list --workflow registry-next-binary-check.yml --status in_progress` lists nothing. Cloudflare sets no end to an HTTP
+   request, so nothing else guards against one that the old Worker is still at. Deploy to 100%, never to a part of the traffic.
+2. Then wait. The new Worker's first tick writes no files: it takes the lease, and marks every repository. The old Worker's last tick
+   began before it, so has ended when that lease runs out 20 minutes later. `/status` shows `rewrites` as `held` for
+   two ticks. The third, as a rule, writes every repository from the database, which also puts right whatever overlap there ever was. What is
+   published in that half hour shows after it.
+3. Check that `rewrites` is ok and that `due` in `GET /admin/status` is `[]`. Then 3.25, whose Linux binaries bioconductor.org
+   serves from here: `gh workflow run registry-next-binary-check.yml -f dry_run=true -f limit=20` downloads and loads some and
+   posts nothing, and `gh workflow run registry-next-install.yml` does the other platforms.
+
+**Going back** to a version from before it: the old Worker ignores the new tables, does not wait for a tick of the new one that is
+still writing, and does not know what is due. So 20 minutes after, rewrite every repository with the loop that version's README has under
+"Backfill". **Before going forward again**, run `delete from repo_writer` on the database, so that step 2 happens again.
 
 | Resource | Name |
 |---|---|

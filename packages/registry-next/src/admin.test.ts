@@ -6,6 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cron, errorCode } from "./admin.ts";
+import { writeDue } from "./due.ts";
 import app from "./index.ts";
 import { ASSIGNMENTS } from "./record.ts";
 import { testDb } from "./testdb.ts";
@@ -44,6 +45,7 @@ const env = { HYPERDRIVE: { connectionString: db.url }, MAINT_KEY: "k", BUCKET: 
 const call = (path: string, method = "POST", key = "k") =>
   app.request(path, { method, headers: { "x-maint-key": key } }, env);
 const body = (r: Response) => r.json() as Promise<any>;
+const repoFiles = () => [...store.objects.keys()].filter((k) => /^(pkg|packages\/[^/]+)\//.test(k));
 
 // One source tarball in r-universe's store, and bioc-release reporting it.
 mkdirSync(join(tmp, "demo"));
@@ -82,22 +84,20 @@ test("POST /admin/refresh, /admin/poll, /admin/observe and GET /admin/status dri
     assert.equal((await call(`/admin/observe?universe=bioc&limit=${limit}`)).status, 400, `limit=${limit}`);
   const res = await call("/admin/observe?universe=bioc-release&limit=5");
   assert.equal(res.status, 200);
-  const { written, ...observed } = await body(res);
-  assert.deepEqual(observed, {
+  assert.deepEqual(await body(res), {
     status: "processed", digest: d1, topped_up: 0, failed: [], remaining: 0, touched: [["3.24", "bioc"]],
     published: [{ bioc_version: "3.24", repo: "bioc", repo_by: "r-universe", package: "demo", version: "1.0.0" }],
+    due: ["3.24/bioc"],
   });
-  // The repository's files are rewritten by the call that changed it, and by nothing else.
-  assert.ok(written.includes("packages/3.24/bioc/src/contrib/PACKAGES"));
-  assert.ok(written.includes("packages/3.24/bioc/index.json"));
   assert.deepEqual(await body(await call("/admin/observe?universe=bioc-release")),
-    { status: "unchanged", digest: d1, written: [] });
+    { status: "unchanged", digest: d1, due: ["3.24/bioc"] });
   assert.equal((await call("/admin/materialize?bioc_version=3.24&repo=nope")).status, 400);
-  assert.equal((await call("/admin/materialize?bioc_version=3.24&repo=bioc&pointers=5001")).status, 400);
-  // observe wrote the source's pointer with the index files.
-  assert.deepEqual(await body(await call("/admin/materialize?bioc_version=3.24&repo=bioc")), { written: [], pointers_pending: 0 });
+  const asked = await call("/admin/materialize?bioc_version=3.24&repo=books");
+  assert.deepEqual([asked.status, await body(asked)], [202, { due: ["3.24/bioc", "3.24/books"] }]);
+  assert.deepEqual(repoFiles(), [], "no route writes a repository's files");
 
   const st = await body(await call("/admin/status", "GET"));
+  assert.deepEqual(st.due, ["3.24/bioc", "3.24/books"]);
   assert.deepEqual(st.publications, [{ bioc_version: "3.24", repo: "bioc", origin: "r-universe", current: 1 }]);
   assert.deepEqual(st.cas, { objects: 1, bytes: gz.length });
   assert.equal(st.observations.length, 1);
@@ -114,11 +114,12 @@ test("POST /admin/capture drains the queue by hand, within limits", async () => 
   pages["https://api.github.com/repos/r-universe/bioc/actions/jobs/42/logs"] = new TextEncoder().encode("the log");
   const res = await app.request("/admin/capture?logs=5&checks=0", { method: "POST", headers: { "x-maint-key": "k" } },
     { ...env, GITHUB_TOKEN: "t" });
-  assert.deepEqual(await body(res), { status: "drained", done: 1, gone: 0, present: 0, touched: [], written: [] });
+  assert.deepEqual(await body(res), { status: "drained", done: 1, gone: 0, present: 0, touched: [], due: ["3.24/bioc", "3.24/books"] });
   assert.ok(store.objects.has("logs/bioc/42.txt"));
 
-  // A failed build in bioc-release's newest observation, given 3.24 by its log: that repository's
-  // checks.json is rewritten in the same call, and lists it.
+  // A failed build in bioc-release's newest observation, given 3.24 by its log: that repository is due, and the cron
+  // then lists it.
+  await db.sql`truncate repo_writes`;
   const commit = "a".repeat(40);
   await db.sql`insert into job_runs (universe, job, package, version, config, "check", commit, failure, first_obs_ts, last_obs_ts)
     select 'bioc-release', 43, 'failed', '2.0.0', 'source', 'ERROR', ${commit}, true, max(obs_ts), max(obs_ts)
@@ -128,7 +129,9 @@ test("POST /admin/capture drains the queue by hand, within limits", async () => 
     new TextEncoder().encode(`2026-12-16T12:47:00.0000000Z   ref: ${commit}\n  "UPSTREAMBRANCH": "RELEASE_3_24",\n`);
   const attributed = await body(await app.request("/admin/capture?logs=5&checks=0",
     { method: "POST", headers: { "x-maint-key": "k" } }, { ...env, GITHUB_TOKEN: "t" }));
-  assert.deepEqual([attributed.touched, attributed.written], [[["3.24", "bioc"]], ["packages/3.24/bioc/checks.json"]]);
+  assert.deepEqual([attributed.touched, attributed.due], [[["3.24", "bioc"]], ["3.24/bioc"]]);
+  await db.sql`insert into repo_writer (leased_until) values ('epoch')`;
+  await writeDue(store.bucket, db.sql);
   const checks = JSON.parse(new TextDecoder().decode(store.objects.get("packages/3.24/bioc/checks.json")!.bytes));
   assert.equal(checks.packages.failed.failure.job, 43);
 });
@@ -164,6 +167,12 @@ test("POST /admin/import-jobs: job_runs widened, captures queued by what was cop
   ] })), { rows: 3, inserted: 0, updated: 3, capture: { pending: 0, done: 3, gone: 0 } });
   assert.deepEqual(await queue(), ["900 check done 0", "900 log done 0", "901 check done 0", "901 log done 0", "902 log pending 3"]);
   const runs = await db.sql`select job::int, version, first_obs_ts, last_obs_ts from job_runs where job in (900, 901) order by job`;
+  // A failed build of a version is in its checks.json.
+  await db.sql`update repo_writes set written = wanted`;
+  await post({ rows: [row(903, { bioc_version: "3.24" })] });
+  assert.deepEqual((await body(await call("/admin/status", "GET"))).due, []);
+  await post({ rows: [row(904, { bioc_version: "3.24", failure: true })] });
+  assert.deepEqual((await body(await call("/admin/status", "GET"))).due, ["3.24/bioc"]);
   assert.deepEqual(runs.map((r) => [r.job, r.version, r.first_obs_ts.toISOString().slice(0, 10), r.last_obs_ts.toISOString().slice(0, 10)]),
     [[900, "1.0", "2026-08-01", "2026-09-02"], [901, "1.0", "2026-09-01", "2026-09-02"]]);
 });
@@ -226,6 +235,8 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.deepEqual([by.retention.counts, by["store-check"].counts], [{ reported: 1, due: 0 }, { listed: 1, orphans: 0, missing: 0 }]);
   assert.deepEqual([by.unresolvable.ok, by.unresolvable.counts], [true, { checked: 2 }]);
   assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
+  // The new observation's jobs changed checks.json.
+  assert.deepEqual([by.rewrites.ok, by.rewrites.counts], [true, { due: 1, written: 1, failed: 0 }]);
   for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
   const obj = store.objects.get("status.json");
@@ -236,29 +247,27 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.deepEqual(s.cron.map((c: any) => [c.step, c.ok, c.code, c.counts]), steps.map((c) => [c.step, c.ok, c.code, c.counts]));
 });
 
-test("a repository that another call is rewriting: POST /admin/materialize says it is not done, and the cron does what is left", async () => {
-  const index = "packages/3.24/bioc/index.json", materialize = () => call("/admin/materialize?bioc_version=3.24&repo=bioc");
-  const rewrites = async () => (await db.sql`select ok, counts from cron_state where step = 'rewrites'`)[0];
-  await db.sql`update repo_writes set lease = gen_random_uuid(), leased_until = now() + interval '1 minute'`;
+test("cron: what is due is written; while another tick has the lease it says so, and one that fails stays due", async () => {
+  const index = "packages/3.24/bioc/index.json", again = () => call("/admin/materialize?bioc_version=3.24&repo=bioc");
+  const rewrites = async () => { const s = stepOf(await status(), "rewrites"); return [s.ok, s.code, s.counts]; };
   store.objects.delete(index);
-  const res = await materialize();
-  // Not the 0 that pointer_sync has from before: the backfill's loop would end on it.
-  assert.deepEqual([res.status, await body(res)], [202, { written: [], pointers_pending: null }]);
+  await again();
+  await db.sql`update repo_writer set leased_until = now() + interval '1 minute'`;
   await quietCron();
-  assert.deepEqual([(await rewrites()).counts, store.objects.has(index)], [{ due: 0, failed: 0 }, false], "held: not the cron's yet");
-  // The holder died.
-  await db.sql`update repo_writes set leased_until = now()`;
+  assert.deepEqual([await rewrites(), store.objects.has(index)], [[false, "held", { due: 1, written: 0, failed: 0 }], false]);
+  await db.sql`update repo_writer set leased_until = now()`;
   await quietCron();
-  assert.deepEqual([(await rewrites()).counts, store.objects.has(index)], [{ due: 1, failed: 0 }, true]);
-  assert.deepEqual([(await materialize()).status, (await db.sql`select 1 from repo_writes where wanted > written or lease is not null`).length], [200, 0]);
-  // One that fails stays due, and says so.
-  await db.sql`update repo_writes set wanted = wanted + 1`;
+  assert.deepEqual([await rewrites(), store.objects.has(index)], [[true, null, { due: 1, written: 1, failed: 0 }], true]);
+  await quietCron();
+  assert.deepEqual(await rewrites(), [true, null, { due: 0, written: 0, failed: 0 }]);
+  await again();
   store.objects.delete(index);
   const put = async (k: string, ...a: unknown[]) => { if (k === index) throw new Error("HTTP 500"); return (store.bucket.put as Function)(k, ...a); };
   await quietCron(undefined, undefined, { ...env, BUCKET: { ...store.bucket, put } as unknown as R2Bucket });
-  assert.deepEqual([(await rewrites()).ok, (await rewrites()).counts], [false, { due: 1, failed: 1 }]);
+  assert.deepEqual(await rewrites(), [false, "http_500", { due: 1, written: 0, failed: 1 }]);
+  await db.sql`update repo_writer set leased_until = now()`;
   await quietCron();
-  assert.deepEqual([(await rewrites()).ok, (await rewrites()).counts, store.objects.has(index)], [true, { due: 1, failed: 0 }, true]);
+  assert.deepEqual([await rewrites(), store.objects.has(index)], [[true, null, { due: 1, written: 1, failed: 0 }], true]);
 });
 
 // Runs the cron with console output silenced; with `fail`, any URL it matches throws `err`.

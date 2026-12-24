@@ -227,11 +227,8 @@ export type ObserveResult = {
   status: "unchanged" | "partial" | "processed"; digest: string;
   published?: { bioc_version: string; repo: string; repo_by: Classified["by"]; package: string; version: string }[];
   topped_up?: number; failed?: { package: string; error: string }[]; remaining?: number;
-  touched?: [string, string][]; written?: string[];
+  touched?: [string, string][];   // where something was published, topped up or moved; what is due can be more (markDue())
 };
-
-// Writes the repository files of (bioc_version, repo) pairs and returns the keys it wrote.
-export type WriteRepos = (repos: [string, string][]) => Promise<string[]>;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -287,9 +284,9 @@ export function jobRuns(records: ObsRecord[], versions: BiocVersion[]): JobRun[]
 
 export async function observe(
   env: Pick<Env, "BUCKET">, sql: Sql, universe: string,
-  opts: { limit?: number; fetch?: typeof fetch; write?: WriteRepos } = {},
+  opts: { limit?: number; fetch?: typeof fetch } = {},
 ): Promise<ObserveResult> {
-  const limit = opts.limit ?? 10, f = opts.fetch ?? fetch, write = opts.write ?? (async () => []);
+  const limit = opts.limit ?? 10, f = opts.fetch ?? fetch;
   const obs = await latestObservation(sql, universe);
   if (!obs) throw new Error(`no observation of ${universe}: poll it first`);
   const { digest } = obs;
@@ -303,8 +300,7 @@ export async function observe(
   const built = versions.filter((v) => v.universe).map((v) => v.bioc_version);
   const pubs: Record<string, CurrentPub[]> = {}, known: Record<string, Set<string> | undefined> = {};
   for (const v of built) [pubs[v], known[v]] = await Promise.all([currentPublications(sql, v), knownExternal(sql, v)]);
-  // Each package's repository before this call, per version, so the repository a publication
-  // moves out of is rewritten too.
+  // Each package's repository before this call, per version: what a publication moves out of.
   const before = new Map(built.map((v) => [v, new Map(pubs[v].map((p) => [p.package, p.repo]))]));
 
   if (!obs.recorded_at) {
@@ -383,15 +379,6 @@ export async function observe(
       remaining++;
     }
   }
-  // The files are written before the observation is marked processed, so a failed write is
-  // retried. A call's own changes are written by it; the call that completes the observation
-  // rewrites every repository of its versions, which covers a write an earlier call lost.
-  // Unchanged files are not written again.
-  const repos = new Map(touched);
-  if (!remaining)
-    for (const p of plans)
-      for (const x of pubs[p.bioc_version] ?? []) repos.set(`${p.bioc_version}\0${x.repo}`, [p.bioc_version, x.repo]);
-  const written = await write([...repos.values()]);
   // ponytail: a candidate whose bytes are gone for good keeps its observation to be planned, so each
   // call re-reads it until a newer observation replaces it (a few hours at most).
   if (!remaining) await markProcessed(sql, universe, digest);
@@ -401,7 +388,7 @@ export async function observe(
   if (!remaining && obs.replan) await planned(sql, obs.replan);
   return {
     status: remaining ? "partial" : "processed", digest, published, topped_up, failed, remaining,
-    touched: [...touched.values()], written,
+    touched: [...touched.values()],
   };
 }
 

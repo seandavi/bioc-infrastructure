@@ -15,7 +15,6 @@ import { readSource } from "./ingest.ts";
 import type { SourceExtra } from "./ingest.ts";
 import { slotDirs } from "./materialize.ts";
 import { branchVersion, classify, slot } from "./observe.ts";
-import type { WriteRepos } from "./observe.ts";
 import { ASSIGNMENTS, BUILDERS, assignedTo, recordText } from "./record.ts";
 import type { RecordV2, Trust } from "./record.ts";
 import {
@@ -371,17 +370,17 @@ async function decide(ctx: Ctx, b: BuildRow): Promise<Decision> {
 // Builds looked at per tick, and what looking may cost in subrequests: each its own budget, so that one
 // takes nothing from the next, and none is started that the step could not pay for. An ordinary build
 // takes a few dozen; one at every limit, 500 documents (PUSHED) and 64 files, less than its budget.
-// BUILDS_RESERVE is the step's part of the invocation's limit, the repository files' included.
+// BUILDS_RESERVE is the step's part of the invocation's limit.
 export const BUILDS_PER_TICK = 10;
 export const BUILD_SUBREQUESTS = 800, LOOKS_SUBREQUESTS = 3_000;
-export const BUILDS_RESERVE = LOOKS_SUBREQUESTS + 1_500;
+export const BUILDS_RESERVE = LOOKS_SUBREQUESTS;
 // A build taken up this many times in a row without coming to an end (an error here, or it took the Worker
 // down with it) is given up, and says so: it would otherwise do that to every tick.
 const ATTEMPTS = 5;
 
 export type BuildsResult = {
   considered: number; published: { id: string; bioc_version: string; repo: string; package: string; version: string }[];
-  waiting: number; superseded: number; rejected: number; failed: { id: string; error: string }[]; written: string[];
+  waiting: number; superseded: number; rejected: number; failed: { id: string; error: string }[];
 };
 
 // Decides the stored builds of assigned packages, the one longest without a look first, and publishes
@@ -391,9 +390,9 @@ export type BuildsResult = {
 // ponytail: one at a time, not gated as a wave, so a package that needs another's new version is
 // published a call later than it.
 export async function publishBuilds(
-  env: Bucket, sql: Sql, opts: { limit?: number; fetch?: typeof fetch; write?: WriteRepos } = {},
+  env: Bucket, sql: Sql, opts: { limit?: number; fetch?: typeof fetch } = {},
 ): Promise<BuildsResult> {
-  const out: BuildsResult = { considered: 0, published: [], waiting: 0, superseded: 0, rejected: 0, failed: [], written: [] };
+  const out: BuildsResult = { considered: 0, published: [], waiting: 0, superseded: 0, rejected: 0, failed: [] };
   const fail = (id: string, e: unknown) => {
     console.error("builds", id, message(e));
     out.failed.push({ id, error: message(e) });
@@ -472,22 +471,10 @@ export async function publishBuilds(
     }
   }
 
-  // The files of what was published now, or by a call that stopped before this, on no build's budget.
-  // Written means every one of them: a rewrite can leave package files for the next (pointer_sync), or be
-  // left to another call that has the repository (repo_writes).
-  const unwritten = await sql`select p.bioc_version, p.repo, jsonb_agg(p.id) as ids from publications p
-    join build_runs b on p.build_id = ${BUILD_ID(sql)} where b.outcome is distinct from 'published' group by 1, 2`;
-  for (const u of unwritten) {
-    try {
-      out.written.push(...await (opts.write ?? (async () => []))([[u.bioc_version, u.repo]]));
-      await sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
-        where p.build_id = ${BUILD_ID(sql)} and p.id in (select jsonb_array_elements(${sql.json(u.ids)})::bigint)
-          and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)
-          and not exists (select 1 from repo_writes w where (w.bioc_version, w.repo) = (${u.bioc_version}, ${u.repo}) and w.wanted > w.written)`;
-    } catch (e) {
-      fail(`${u.bioc_version}/${u.repo}`, e);
-    }
-  }
+  // Published is said once the files of the publication's repository are written (due.ts), so in a later tick than its own.
+  await sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
+    where p.build_id = ${BUILD_ID(sql)} and b.outcome is distinct from 'published' and not exists (select 1 from repo_writes w
+      where (w.bioc_version, w.repo) = (p.bioc_version, p.repo) and w.wanted > w.written)`;
   return out;
 }
 
