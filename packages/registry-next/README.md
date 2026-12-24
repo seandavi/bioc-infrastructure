@@ -194,7 +194,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   nothing pending. `gone_total` counts the captures that expired upstream uncaptured, and
   `gone_last_7d` those settled gone in the last 7 days.
 - `observations`: each universe's newest observation; `processed_at` null while `observe` has not
-  finished it.
+  finished it, or has to plan it again ([why](#observing-r-universe)).
 - `coverage`: the versions holding the `release` and `devel` roles: current publications by
   repository, and `blocked`, the packages whose latest gate decision in that version does not
   propagate, also counted by each rule that failed (`blocked_by_rule`; one package can fail
@@ -487,6 +487,12 @@ A package assigned to a builder of ours is left out of that plan, in the version
 jobs are recorded, and nothing of it is gated, published, topped up or moved
 ([Publishing a pushed build](#publishing-a-pushed-build)). When the assignments change, the newest
 observation of each universe is planned again.
+
+A package can also be waiting for something that r-universe's records do not show arriving. So a version's newest
+observation is planned again, by the next `observe()`, when `refresh` changes the version's known external names, and when
+anything but `observe()` publishes a new version of a package in it: a pushed build, or the annotation import
+([#230](https://github.com/seandavi/bioc-infrastructure/issues/230)). One that is published while an `observe()`
+runs can miss it, and what needs it then waits for the next observation or change.
 
 ### Builds that wait for a dependency
 

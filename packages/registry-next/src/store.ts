@@ -215,12 +215,26 @@ export async function knownExternal(sql: Db, bioc_version: string): Promise<Set<
   return rows.length ? new Set(rows.map((r) => r.name as string)) : undefined;
 }
 
+// The newest observation of the universe that builds a version, or of every universe, is to be planned
+// again by the next observe(): what the gate goes by changed here, and r-universe may show nothing new
+// for hours (#230). A version no universe builds has none.
+// ponytail: an observe() that is already running planned from before the change and still marks its
+// observation processed, so its packages then wait for the next observation or change. The cron's steps
+// take turns; only a call by hand overlaps. If that matters, count the changes and have it compare.
+const planAgain = (tx: Db, bioc_version?: string) => tx`update observations o set processed_at = null
+  from (select distinct on (universe) universe, digest from observations order by universe, obs_ts desc, seen_at desc) n
+  where (o.universe, o.digest) = (n.universe, n.digest)
+    ${bioc_version ? tx`and o.universe = (select universe from bioc_versions where bioc_version = ${bioc_version})` : tx``}`;
+
+// Replaces a version's names. Only a changed set is planned again: refresh() calls this daily.
 export async function setKnownExternal(sql: Sql, bioc_version: string, names: string[]): Promise<void> {
   await sql.begin(async (tx) => {
-    await tx`delete from known_external_deps where bioc_version = ${bioc_version}`;
-    await tx`insert into known_external_deps (bioc_version, name)
-      select ${bioc_version}, n from jsonb_array_elements_text(${tx.json(names)}) as n
-      on conflict do nothing`;
+    const list = tx`jsonb_array_elements_text(${tx.json(names)}) as n(name)`;
+    const gone = await tx`delete from known_external_deps k where bioc_version = ${bioc_version}
+      and not exists (select 1 from ${list} where n.name = k.name) returning 1`;
+    const added = await tx`insert into known_external_deps (bioc_version, name)
+      select ${bioc_version}, n.name from ${list} on conflict do nothing returning 1`;
+    if (gone.length || added.length) await planAgain(tx, bioc_version);
   });
 }
 
@@ -370,9 +384,7 @@ export async function syncAssignments(sql: Sql, list = ASSIGNMENTS): Promise<boo
     const added = await tx`insert into assignments (bioc_version, package, builder)
       select w.bioc_version, w.package, w.builder from ${want} on conflict do nothing returning 1`;
     if (!gone.length && !added.length) return false;
-    await tx`update observations o set processed_at = null
-      from (select distinct on (universe) universe, digest from observations order by universe, obs_ts desc, seen_at desc) n
-      where (o.universe, o.digest) = (n.universe, n.digest)`;
+    await planAgain(tx);
     return true;
   }) as Promise<boolean>;
 }
@@ -384,7 +396,8 @@ export async function syncAssignments(sql: Sql, list = ASSIGNMENTS): Promise<boo
 // version's next revision, and its binaries. A package assigned to a builder is published by that builder
 // alone, and a pushed build only of a package assigned to its builder. The repository is an attribute (#259): the same
 // bytes under another one move the current row, and a new version supersedes the row wherever
-// it was. A no-op or a refusal leaves the revision alone.
+// it was. A no-op or a refusal leaves the revision alone. A new publication that is not observe()'s
+// has the version planned again, for the r-universe builds that wait for it.
 export async function publish(sql: Sql, p: PublishInput): Promise<{
   changed: boolean; publication_id: number; superseded?: number;
 }> {
@@ -426,6 +439,8 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
       from r
       returning id::float8 as id`;
     await insertBinaries(tx, row.id, p.binaries ?? []);
+    // Only observe() publishes r-universe's builds, and its plan has their dependents in it already.
+    if (p.origin !== "r-universe") await planAgain(tx, p.bioc_version);
     return cur ? { changed: true, publication_id: row.id, superseded: cur.id }
       : { changed: true, publication_id: row.id };
   }) as never;
