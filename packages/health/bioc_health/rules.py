@@ -8,6 +8,7 @@ from __future__ import annotations
 import calendar
 import re
 from datetime import date, datetime
+from itertools import zip_longest
 
 from .model import Status
 
@@ -314,38 +315,51 @@ def stats_month_status(downloads: dict[tuple[int, int], int], today: date, th: d
     return Status.OK, reason
 
 
-def parse_stats_page_date(text: str) -> date | None:
+def parse_stats_page_date(text: str) -> date:
     """The day in a /packages/stats/ page's "Data as of Wed. 23 Dec 2026" line."""
     m = re.search(r"Data as of \w+\. (\d+ \w+ \d{4})", text)
-    return datetime.strptime(m[1], "%d %b %Y").date() if m else None
+    if not m:  # not an older page but a wrong one, so no grace period
+        raise ValueError("no 'Data as of' date")
+    return datetime.strptime(m[1], "%d %b %Y").date()
 
 
-def stats_served_status(served, generated, age_h: float, th: dict) -> tuple[Status, str]:
-    """One value read from bioconductor.org against the same value in the generated tree.
+def stats_served_status(served: str, generated: str, age_h: float, th: dict) -> tuple[Status, str]:
+    """Text read from bioconductor.org against the same text in the generated tree.
     `age_h`: hours since the tree was generated; the upload and the edge cache need some."""
     if served == generated:
-        return Status.OK, f"{served}, as generated"
-    reason = f"{served}, but {generated} was generated {age_h:.1f} h ago"
+        return Status.OK, "as generated"
+    s, g = next((s, g) for s, g in zip_longest(served.split("\n"), generated.split("\n")) if s != g)
+    reason = f"{s!r:.80}, but {g!r:.80} was generated {age_h:.1f} h ago (first difference)"
     return (Status.INFO if age_h < th["stats_upload_grace_hours"] else Status.FAIL), reason
 
 
-def stats_upload_status(generated: int, missing: int, stale: int, age_h: float, th: dict) -> tuple[Status, str]:
-    """Generated files that are not in R2, and those whose contents there differ."""
-    if not missing and not stale:
-        return Status.OK, f"all {generated:,} generated files"
-    reason = f"{missing:,} of {generated:,} files missing, {stale:,} outdated, {age_h:.1f} h after generation"
-    return (Status.INFO if age_h < th["stats_upload_grace_hours"] else Status.FAIL), reason
-
-
-def stats_rollup_status(
-    published: int, newest: date | None, before: int, through: int, as_of: date, th: dict
+def stats_upload_status(
+    generated: int, missing: int, stale: int, extra: int, age_h: float, th: dict
 ) -> tuple[Status, str]:
+    """Generated files that are not in R2, those whose contents there differ, and `extra` files
+    in R2 that are no longer generated: many of those mean an incomplete tree."""
+    if not generated:
+        return Status.FAIL, "the generated tree has no files"
+    reason = (f"{missing:,} of {generated:,} generated files missing, {stale:,} outdated, "
+              f"{extra:,} no longer generated; {age_h:.1f} h after generation")
+    if (missing or stale) and age_h >= th["stats_upload_grace_hours"]:
+        return Status.FAIL, reason
+    if extra >= th["stats_upload_extra_warn"]:
+        return Status.WARN, reason
+    return (Status.INFO if missing or stale else Status.OK), reason
+
+
+def stats_rollup_status(published: int, before: int, through: int, behind: bool, th: dict) -> tuple[Status, str]:
     """This month's downloads in the stats against the traffic rollups' count of the same
-    requests, so a changed definition shows. The stats end partway through `as_of` and the
-    rollup later that day, so the total belongs between the rollup's sum `before` that day
-    and `through` it. `newest`: the rollup's last day this month."""
-    if newest is None or newest < as_of or not through:
-        return Status.INFO, f"the rollup does not reach {as_of} yet; not compared"
+    requests, so a changed definition shows. The stats end partway through their last day and
+    the rollup later, so the total belongs between the rollup's sum `before` that day and
+    `through` it. `behind`: the rollup was written before the stats, so it can end earlier."""
+    if not published:  # their last day is the last one with a download, so there is at least one
+        return Status.FAIL, "no downloads this month"
+    if behind:  # a rollup that stays behind is access_logs' finding
+        return Status.INFO, "the rollup is older than this tree; not compared"
+    if not through:
+        return Status.FAIL, f"{published:,} downloads this month, but none in the rollup"
     drift = max(before - published, published - through, 0) / through
     reason = f"{published:,} downloads this month, {before:,} to {through:,} in the rollup ({drift:.1%} outside)"
     if _ge(drift, th["stats_rollup_drift_fail"]):

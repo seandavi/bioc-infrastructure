@@ -52,13 +52,14 @@ def test_upload_listing_failure_is_an_error(monkeypatch, tree, th):
 @pytest.mark.parametrize("answer,want", [
     ({"status": 200, "body": b"Data as of Wed. 23 Dec 2026", "error": None}, Status.OK),
     ({"status": 200, "body": b"Data as of Tue. 22 Dec 2026", "error": None}, Status.FAIL),
+    ({"status": 200, "body": b"<html></html>", "error": None}, Status.FAIL),
     ({"status": 404, "body": b"", "error": None}, Status.FAIL),
     ({"status": None, "body": b"", "error": "timed out"}, Status.ERROR),
 ])
 def test_served_page(monkeypatch, tree, th, answer, want):
     monkeypatch.setattr(download_stats, "_probe", lambda ep: answer)
-    f = download_stats._served("page", "https://example.org/", download_stats.rules.parse_stats_page_date,
-                               NOW.date(), 9, th)
+    f = download_stats._served("page", "https://example.org/",
+                               lambda text: str(download_stats.rules.parse_stats_page_date(text)), "2026-12-23", 9, th)
     assert f.status == want
 
 
@@ -82,6 +83,32 @@ def statuses(cfg):
 
 def test_collect(site):
     assert statuses(site) == [Status.OK] * 4
+
+
+def test_served_tab_with_an_older_earlier_month(monkeypatch, site, tree):
+    # A late backfill changed November; December and the pages' date are the same.
+    new = TAB.format(5) + "\n2026\tNov\t1\t7"
+    write_tree(tree, {"bioc/bioc_stats.tab": new}, "2026-12-23", age_h=9)
+    monkeypatch.setattr(download_stats, "run", lambda cmd, timeout: listing(
+        FILES | {"bioc/bioc_stats.tab": hashlib.md5(new.encode()).hexdigest()}))
+    assert statuses(site) == [Status.FAIL, Status.OK, Status.OK, Status.OK]
+
+
+@pytest.mark.parametrize("sums,rollup_age_h,want", [
+    ((4, 6), 8, Status.OK),
+    ((0, 0), 8, Status.FAIL),
+    ((2, 3), 10, Status.INFO),  # written before the tree, so it can end earlier the same day
+    (None, 8, Status.ERROR),
+])
+def test_rollup(monkeypatch, tree, th, sums, rollup_age_h, want):
+    write_tree(tree, {"bioc/bioc_2026_stats.tab": TAB.format(5)}, "2026-12-23", age_h=9)
+    rollup = tree.with_name("day.parquet")
+    if sums:
+        rollup.write_text("")
+        os.utime(rollup, (NOW.timestamp() - rollup_age_h * 3600,) * 2)
+    monkeypatch.setattr(download_stats, "_rollup_sums", lambda path, as_of: sums)
+    generated_at = (tree / "DATA_AS_OF").stat().st_mtime
+    assert download_stats._rollup(tree, str(rollup), NOW.date(), generated_at, th).status == want
 
 
 def test_first_data_of_a_year_before_its_upload(site, tree):

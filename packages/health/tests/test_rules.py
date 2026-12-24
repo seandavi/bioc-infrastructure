@@ -209,24 +209,36 @@ def test_disk_status(free, want, th):
 
 @pytest.mark.parametrize("text,want", [
     ("<I>Data as of Wed. 23 Dec 2026.</I>", date(2026, 12, 23)), ("<i>Data as of Fri. 1 Jan 2027</i>", date(2027, 1, 1)),
-    ("<html></html>", None),
 ])
 def test_parse_stats_page_date(text, want):
     assert rules.parse_stats_page_date(text) == want
 
 
+@pytest.mark.parametrize("text", ["", "<html></html>", "Data as of Wed. 99 Dec 2026"])
+def test_parse_stats_page_date_malformed(text):
+    with pytest.raises(ValueError):
+        rules.parse_stats_page_date(text)
+
+
 @pytest.mark.parametrize("served,age,want", [
-    (date(2026, 12, 23), 9, OK), (date(2026, 12, 22), 1.9, INFO), (date(2026, 12, 22), 2, FAIL), (None, 9, FAIL),
+    ("a\nb\nc", 9, OK), ("a\nx\nc", 1.9, INFO), ("a\nx\nc", 2, FAIL),
+    ("", 9, FAIL), ("a\nb", 9, FAIL), ("a\nb\nc\n", 9, FAIL),  # empty, cut short, longer
 ])
 def test_stats_served_status(served, age, want, th):
-    assert rules.stats_served_status(served, date(2026, 12, 23), age, th)[0] == want
+    assert rules.stats_served_status(served, "a\nb\nc", age, th)[0] == want
 
 
-@pytest.mark.parametrize("missing,stale,age,want", [
-    (0, 0, 9, OK), (1, 0, 1.9, INFO), (1, 0, 2, FAIL), (0, 1, 2, FAIL),
+def test_stats_served_status_names_the_first_difference(th):
+    assert rules.stats_served_status("a\nx\ny", "a\nb\nc", 9, th)[1].startswith("'x', but 'b' ")
+
+
+@pytest.mark.parametrize("generated,missing,stale,extra,age,want", [
+    (100, 0, 0, 0, 9, OK), (100, 1, 0, 0, 1.9, INFO), (100, 1, 0, 0, 2, FAIL), (100, 0, 1, 0, 2, FAIL),
+    (100, 0, 0, 99, 9, OK), (100, 0, 0, 100, 9, WARN), (100, 1, 0, 100, 1.9, WARN), (100, 1, 0, 100, 2, FAIL),
+    (0, 0, 0, 0, 9, FAIL),
 ])
-def test_stats_upload_status(missing, stale, age, want, th):
-    assert rules.stats_upload_status(100, missing, stale, age, th)[0] == want
+def test_stats_upload_status(generated, missing, stale, extra, age, want, th):
+    assert rules.stats_upload_status(generated, missing, stale, extra, age, th)[0] == want
 
 
 @pytest.mark.parametrize("published,want", [
@@ -234,14 +246,17 @@ def test_stats_upload_status(missing, stale, age, want, th):
     (1019, OK), (1020, WARN), (1100, FAIL), (881, OK), (880, WARN), (800, FAIL),
 ])
 def test_stats_rollup_status_boundaries(published, want, th):
-    day = date(2026, 12, 23)
-    assert rules.stats_rollup_status(published, day, 900, 1000, day, th)[0] == want
+    assert rules.stats_rollup_status(published, 900, 1000, False, th)[0] == want
 
 
-def test_stats_rollup_status_waits_for_the_rollup(th):
-    # 2 December, before the daily rollup: it still ends partway through the 1st.
-    assert rules.stats_rollup_status(500, date(2026, 12, 1), 200, 200, date(2026, 12, 2), th)[0] == INFO
-    assert rules.stats_rollup_status(500, None, 0, 0, date(2026, 12, 1), th)[0] == INFO
+@pytest.mark.parametrize("published,before,through,behind,want", [
+    (500, 200, 200, True, INFO), (500, 0, 0, True, INFO),  # before the daily rollup, also on the 1st
+    (500, 0, 0, False, FAIL),  # a current rollup without its package counts
+    (500, 0, 600, False, OK),  # the 1st, after the rollup
+    (0, 0, 600, False, FAIL), (0, 0, 0, False, FAIL), (0, 200, 200, True, FAIL),
+])
+def test_stats_rollup_status_zero_or_behind(published, before, through, behind, want, th):
+    assert rules.stats_rollup_status(published, before, through, behind, th)[0] == want
 
 
 @pytest.mark.parametrize("name", ["download stats back to 2009", "package download stats for 2019"])

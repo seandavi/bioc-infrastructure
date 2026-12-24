@@ -142,6 +142,7 @@ stats_month_min_days = 2       # complete days of the month before the compariso
 stats_month_ratio_warn = 0.75  # this month / last month pro-rated
 stats_month_ratio_fail = 0.5
 stats_upload_grace_hours = 2   # after generation: the upload takes minutes, the edge caches for an hour
+stats_upload_extra_warn = 100  # files in R2 no longer generated; 38 old category totals in December 2026
 stats_rollup_drift_warn = 0.02 # of the month's downloads; within 0.0002 for October to December 2026
 stats_rollup_drift_fail = 0.1
 disk_free_warn_pct = 15
