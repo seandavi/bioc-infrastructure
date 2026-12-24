@@ -1,7 +1,7 @@
 # Mirroring the Bioconductor package repository
 
 **Status: live and populated.** `gen-manifest.sh` publishes the manifest and
-`sync.sh` calls it on every run. As of 2026-09-15 the index on `bioc-dev` covers release (3.23) and
+`sync.sh` calls it on each delta sync, but not in a dry run or with `RECONCILE=1`. As of 2026-09-15 the index on `bioc-dev` covers release (3.23) and
 devel (3.24) across all five repositories, every object with a real MD5, regenerated on each
 sync. The operator flow below — fetch, sync, verify — has been walked end to end with no
 credentials. The operator-facing version of this page lives in bioc-infrastructure as
