@@ -129,14 +129,14 @@ def run(root: str | None, limit: int | None) -> None:
             added += n
             print(f"{u} {TS.search(batch[0]).group(1)}: {len(batch)} snapshots, {n} rows", file=sys.stderr)
 
-    if not added:
-        print("nothing new", file=sys.stderr)
-        return
     # Counted again from the stored file: a short read, or another run's write since, must not lose rows.
     stored = db.execute(f"SELECT count(*) FROM read_parquet('{out}')").fetchone()[0] if exists else 0
     total = db.execute("SELECT count(*) FROM changes").fetchone()[0]
     if total < stored + added:
         sys.exit(f"not writing {out}: it holds {stored} rows and this run adds {added}, but only {total} would be written")
+    if not added:
+        print("nothing new", file=sys.stderr)
+        return
     if root:
         Path(out).parent.mkdir(parents=True, exist_ok=True)
     # Sorted so a reader after one package touches only that package's row groups;
@@ -196,6 +196,8 @@ def selftest() -> None:
     refused(duckdb.IOException, lambda sql: sql, as_root=None)  # no file in the bucket
     aside.rename(out)
     run(str(root), limit=None)
+    # A short read fails with nothing to add, too: C's row is lost, but the newest one is not.
+    refused(SystemExit, lambda sql: sql + " WHERE package <> 'C'" if sql.startswith("INSERT INTO changes SELECT * FROM read_parquet") else sql)
 
     db = duckdb.connect()
     db.execute("SET TimeZone = 'UTC'")
