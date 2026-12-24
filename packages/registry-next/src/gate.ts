@@ -306,29 +306,5 @@ export function gate(
   return { decisions, approved: approved.map((p) => p.package) };
 }
 
-// The build details the gate needs, straight out of bioc-build's staged.json (SPEC-014).
-export type PublishStaged = {
-  status: string; stream: string; manifest_commit: string | null;
-  source: { git_url: string | null }; build: { r_version: string | null };
-  check: { status: string | null; bioccheck: string | null };
-};
-
-// bioc-build's one linux job, in the shape r-universe jobs already have, so the same families
-// rule reads both. check.status is ok|warning|error (SPEC-014).
-export function gateInputFromStaged(
-  pkg: string, entry: { version: string; desc: Desc }, st: PublishStaged, manifest: GateManifest | null
-): GateInput {
-  const jobs: GateJob[] = [
-    { config: "linux-x86_64", r: st.build.r_version ?? "", check: (st.check.status ?? "").toUpperCase() },
-  ];
-  if (st.check.bioccheck) jobs.push({ config: "bioc-checks", check: st.check.bioccheck.toUpperCase() });
-  return {
-    package: pkg, version: entry.version, origin: "bioc-build",
-    build_status: st.status.startsWith("failed") ? st.status : "success",
-    jobs, desc: entry.desc, manifest,
-    source_git_url: st.source.git_url ?? undefined, stream: st.stream,
-  };
-}
-
 // The first failed rule, for the rejected:<rule> vocabulary.
 export const rejectedRule = (d: Decision) => d.reasons.find((r) => !r.ok)?.rule ?? "unknown";

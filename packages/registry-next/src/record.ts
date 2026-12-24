@@ -1,5 +1,6 @@
 // Build record v2 (#288), what a builder pushes (push.ts), and the allowlist of builders: which
-// workflow may push, and how far its records are trusted. Pure.
+// workflow may push, and how far its records are trusted. Pure. The docs site's build-record page
+// describes every field and limit here: change it in the same pull request.
 // This z, so that /openapi.json can name RecordV2 whichever module loads first.
 import { z } from "@hono/zod-openapi";
 import { R_PKG } from "./gate.ts";

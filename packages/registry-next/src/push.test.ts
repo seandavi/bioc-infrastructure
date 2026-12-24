@@ -433,6 +433,8 @@ test("a field the schema does not know counts: another job_id in a binary is ano
   const big = (n: string) => JSON.stringify(record(24, { jobs: [{ n: 1 }] })).replace('"n":1', `"n":${n}`);
   assert.equal((await post(big("9007199254740992"), sign(claims(24)))).status, 200);
   assert.equal((await post(big("9007199254740993"), sign(claims(24)))).status, 409);
+  assert.equal((await post(big("9007199254740992.0"), sign(claims(24)))).status, 200, "the same number, written another way");
+  assert.equal((await post(big('1, "n":9007199254740992'), sign(claims(24)))).status, 200, "of a repeated key the last counts");
 });
 
 test("a receipt lists nothing missing, though another call stored the last file and finished the build meanwhile", async () => {
