@@ -249,9 +249,13 @@ listing rule allows ([Linux binaries](#linux-binaries)).
 `materializeVersions` writes `packages/versions.json`:
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
 md5 differs from the stored etag, so unchanged files keep their etag. The repository's
-[pointers](#package-file-pointers) are written first, then `index.json`, so `PACKAGES` and `VIEWS`
-never name a file the Worker cannot resolve. The files are never edited by hand and never read
-back to decide anything.
+new [pointers](#package-file-pointers) are written first, then `index.json`, then the other files, and
+the pointers of files no longer served are deleted last, so a rewrite that stops partway has not
+deleted a pointer that `PACKAGES` or `VIEWS` still needs. That holds for one rewrite at a time: of two
+that overlap, one can delete a pointer the other's indexes need
+([#369](https://github.com/seandavi/bioc-infrastructure/issues/369)). `PACKAGES` and `VIEWS` can also
+name a file the budget left without a pointer, which the Worker resolves through `index.json`. The
+files are never edited by hand and never read back to decide anything.
 
 `index.json` is an object keyed by package name; each value is the package's current `RepoRow`
 (`src/store.ts`): `publication_id`, `repo`, `package`, `version`, `origin`, `bioccheck`, `archs`,
@@ -310,13 +314,15 @@ is the docs site's
 writes, and which the edge Worker's tests read from a copy.
 
 `src/filestore.ts` alone writes and reads them: `publishFile`, `unpublishFile`, `resolveFile`,
-and `syncFiles`, which `materialize` calls with the repository's files (`packageFiles()`: each
+and the two halves of a rewrite, `publishChanged` and `unpublishStale`. `materialize` calls the
+first with the repository's files (`packageFiles()`: each
 described source, each binary in every directory it lands in, listed in `PACKAGES` or not, and the
 superseded sources of the packages at home in the repository, the repository of their current
-publication, else of their newest). It publishes what is new or changed, then deletes what is no
-longer served, at most a budget of changes per call: 1,000 shared by the repositories one call
-rewrites (`observe`, `binary-checks`, `import-legacy`, the cron's observe step), or `pointers` on
-`/admin/materialize`. What is left is
+publication, else of their newest) to publish what is new or changed, then writes the index files,
+then calls the second to delete what is no longer served. Together they make at most a budget of
+changes per call, and delete nothing while a new pointer is left to write. The budget is 1,000
+shared by the repositories one call rewrites (`observe`, `binary-checks`, `import-legacy`, the
+cron's observe step), or `pointers` on `/admin/materialize`. What is left is
 `pending` in `pointer_sync`, which `/status` reports.
 
 **Backfill.** After the deploy that adds pointers, `POST /admin/migrate` (0014 adds
