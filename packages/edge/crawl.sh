@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 #
-# Mirror bioconductor.org over HTTP into ./mirror, laid out so that
-# `rclone sync mirror r2:bioc-site` produces keys identical to live URLs.
+# Mirror bioconductor.org over HTTP into ./mirror, laid out like the live URLs.
+# Phase 1 filled the bucket from this; the rsync pull (sync.sh) replaced it, and
+# what is left of it is the URL list cutover-diff.sh reads. Never `rclone sync`
+# a crawl to r2:bioc-site: that deletes every key the crawl does not have.
 #
 #   ./crawl.sh site        non-package site (phase 1), honors robots.txt
 #   ./crawl.sh packages    package landing pages + vignettes (phase 2)

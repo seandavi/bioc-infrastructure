@@ -47,7 +47,7 @@ expect "content change" gone
 #    candidates instead of uploading them -- and why the purge list comes from
 #    rclone's log, not from this list. Assert the superset, so nobody "fixes"
 #    the checksum pass away later.
-touch -d '2020-01-01' "$src/a.txt"
+touch -t 202001010000 "$src/a.txt"
 pull
 expect "mtime-only is a candidate, not a change" up a.txt
 grep -q '^>f..t' "$log" || { echo "FAIL expected >f..t itemize"; exit 1; }
@@ -102,7 +102,7 @@ ln -s 3.23 "$f/src/checkResults/release"
 ln -s 3.24 "$f/src/checkResults/devel"
 
 rsync -a --delete --filter="merge $filt" "$f/src/" "$f/dst/" >/dev/null
-got=$(cd "$f/dst" && find . \( -type f -o -type l \) -printf '%P\n' | sort)
+got=$(cd "$f/dst" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort)
 want=$(printf '%s\n' \
   checkResults/3.23/bioc-LATEST/pkg.html \
   checkResults/3.23/books-LATEST/b.html \
