@@ -506,6 +506,7 @@ const TYPES: Record<string, string> = {
  */
 export function contentType(key: string): string {
   const last = key.slice(key.lastIndexOf("/") + 1);
+  if (VERSION_FILES.has(last)) return TYPES.txt;
   const dot = last.lastIndexOf(".");
   return TYPES[dot > 0 ? last.slice(dot + 1).toLowerCase() : ""] ?? "text/html; charset=utf-8";
 }
@@ -821,7 +822,10 @@ export function requestKeys(
 ): { routed: string[] | null; mirror: string[]; keys: string[]; lookup: string[] } {
   const all = candidates(path, links);
   const mirror = cfg.mirrorFallback ? all : all.filter(isArchived);
-  const routed = routes && sha ? routedKeys(path, routes, sha, links) : null;
+  let routed = routes && sha ? routedKeys(path, routes, sha, links) : null;
+  // buildKeys never tries an extensionless path as it is. With no mirror copy
+  // behind it, the build's version files need exactly that (issue #198).
+  if (routed && !cfg.mirrorFallback && VERSION_FILES.has(path.slice(1))) routed = [`site/${sha}${path}`];
   return { routed, mirror, keys: routed ? [...routed, ...mirror] : mirror, lookup: cacheKeys(routed, mirror) };
 }
 
@@ -870,10 +874,10 @@ export function withNoindex(res: Response): Response {
  * emitting them (Bioconductor/bioconductor.org#446): a cached mirror copy,
  * hours behind devel, would shadow the build's. BioC_mirrors.csv left it for
  * the same reason, when the build began writing it from config.yaml's
- * mirrors. bioc-version and bioc-devel-version stay, because buildKeys never
- * looks up an extensionless path as-is.
+ * mirrors. bioc-version and bioc-devel-version stay, because with the mirror
+ * behind the build the build's copies are never looked up (requestKeys).
  */
-const MIRROR_ROOT_FILES = new Set([
+const VERSION_FILES = new Set([
   "bioc-version",
   "bioc-devel-version",
 ]);
@@ -883,7 +887,7 @@ export function mirrorOnly(key: string): boolean {
   // Same rule inside it; nothing ever rewrites or purges it, and it doesn't
   // need to: it is immutable.
   if (key.startsWith(`${ARCHIVE_PREFIX}/`)) key = key.slice(ARCHIVE_PREFIX.length + 1);
-  if (MIRROR_ROOT_FILES.has(key)) return true;
+  if (VERSION_FILES.has(key)) return true;
   if (key.startsWith("checkResults/")) return true;
   return (key.startsWith("packages/") || key.startsWith("books/")) && !key.endsWith(".html");
 }

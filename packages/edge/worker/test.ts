@@ -1110,6 +1110,25 @@ test("dev config: follows site/dev, routes every path to the build, no mirror fa
   assert.deepEqual(requestKeys("/help/faq", LINKS, dev.routes, null, dev).keys, []);
 });
 
+test("version files: the build's without a mirror fallback, the mirror's copy with one (issue #198)", () => {
+  const [prod, dev] = [siteConfig(), siteConfig("dev")];
+  for (const f of ["bioc-version", "bioc-devel-version"]) {
+    const d = requestKeys(`/${f}`, LINKS, dev.routes, "abc123", dev);
+    assert.deepEqual(d.keys, [`site/abc123/${f}`]);
+    assert.deepEqual(d.lookup, d.keys); // edge-cached per build
+    assert.deepEqual(requestKeys(`/${f}`, LINKS, dev.routes, null, dev).keys, []);
+    // The build uploads them without a type, and an extensionless key is otherwise HTML.
+    assert.equal(contentType(`site/abc123/${f}`), "text/plain; charset=utf-8");
+    // Production: the lookup it had, which never reaches the build's copy.
+    const p = requestKeys(`/${f}`, LINKS, PROD_ROUTES, "abc123", prod);
+    assert.deepEqual(p.keys, [`site/abc123/${f}.html`, `site/abc123/${f}/index.html`, `${f}.html`, `${f}/index.html`, f]);
+    assert.deepEqual(p.lookup, [`site/abc123/${f}.html`, `site/abc123/${f}/index.html`, f]);
+  }
+  assert.deepEqual(requestKeys("/help/bioc-version", LINKS, dev.routes, "abc123", dev).keys, [
+    "site/abc123/help/bioc-version.html", "site/abc123/help/bioc-version/index.html",
+  ]);
+});
+
 test("dev config: releases up to 3.22 resolve from the archive (ADR 0017)", () => {
   const dev = siteConfig("dev");
   assert.deepEqual(requestKeys("/packages/3.18/bioc/src/contrib/limma_3.58.1.tar.gz", LINKS, dev.routes, "abc123", dev).keys, [
