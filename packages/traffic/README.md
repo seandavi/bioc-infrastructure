@@ -30,9 +30,10 @@ Some of what it turns up:
 
 The numbers above and below come from classifier v0; the rules are in plain SQL
 (`sql/client_class.sql`). v1 (`sql/client_class_v1.sql`) adds ASN for both eras, the crawlers'
-published address ranges and per-day behaviour by address and /24; the stats and rollups have
-not switched to it yet. Every number carries its rule version, so history recomputes when the
-rules improve.
+published address ranges and per-day behavior by address and /24. It needs whole UTC days, so
+only the day rollup and its 90-day distinct clients can use it, and they end at the last UTC
+midnight. The minute and hour rollups and the download stats use v0. Every number carries its
+rule version, so history recomputes when the rules improve.
 
 ## What it produces
 
@@ -62,7 +63,41 @@ Details in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 The scripts run as systemd units on onclappc02, from the operations clone of `main` at
 `/data/davsean/bioc-ops/bioc-infrastructure`; their unit files are in [`systemd/`](systemd).
-Each script has a `--self-check`; CI (`traffic / test`) runs them all.
+Each script has a `--self-check`; CI (`traffic / test`) runs them all, and `test-sql.sh`, which
+checks the SQL and the rollup recipes on made-up rows.
+
+**What caused a spike?** `just spike '2026-12-22 14:00' '2026-12-22 15:00'` (UTC, at most a day)
+lists the networks, user-agent families and paths that grew most against the same clock time on
+the 7 days before. It prints aggregates only, never addresses.
+
+### Moving the day tier to v1
+
+A scheduled run keeps the rule version the stored day tier already has, and refuses a tier that
+holds two. So updating the clone changes no class: the day tier and its window clients stay v0,
+and say so, until someone rebuilds the tier with `just rollup day --full`. Before that, measure
+the 90-day distinct-client scan, which the nightly job then runs in v1 every day. It has not been
+measured, and what it spills goes to a disk other jobs share. Run it when that disk is quiet:
+
+```sh
+just ipref                                     # v1 needs current DB-IP and crawler ranges
+export BIOC_ROLLUPS=$(mktemp -d /data/davsean/tmp/rollups-v1.XXXXXX)   # not the live directory
+time just rollup-clients                       # v1, since there is no stored day tier here
+du -sh /data/davsean/tmp/duckdb-rollups        # in another shell, repeatedly, while it runs
+```
+
+The nightly unit has one hour for everything. If the scan does not fit in that, or the disk
+cannot take the spill every night, stop here and leave the tier on v0. Otherwise build the tier in
+the same directory and move it into place, not around 10:30 UTC when the nightly job runs:
+
+```sh
+live=/data/davsean/bioc-traffic-rollups
+cp $live/overall_day.parquet $BIOC_ROLLUPS/    # or it is recomputed from 2020
+just rollup day --full                         # the tier and its window clients, v1
+cp $live/day.parquet /data/davsean/day-v0.parquet          # to go back, copy this over the live one
+mv $BIOC_ROLLUPS/{day,window_clients}.{parquet,json} $live/
+```
+
+After going back, the next run continues in v0.
 
 ## Related
 

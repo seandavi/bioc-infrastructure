@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# The SQL check files and the justfile's rollup and spike recipes, on made-up rows
+# (sql/check_fixture.sql): no logs, salt or DB-IP data needed. Needs just and duckdb.
+set -euo pipefail
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/test-sql.XXXXXX"); trap 'rm -rf "$tmp"' EXIT
+cp -r "$(dirname "$0")"/{justfile,sql} "$tmp"; cd "$tmp"
+mv sql/check_fixture.sql sql/access.sql
+sed -i "s#/data/davsean/tmp#$tmp#g" justfile sql/*.sql
+mkdir -p bin ipref/dbip ipref/crawlers out
+printf '#!/bin/sh\necho no-salt\n' > bin/gcloud; chmod +x bin/gcloud
+export PATH="$tmp/bin:$PATH" CHECK_IPREF="$tmp/ipref" BIOC_ROLLUPS="$tmp/out"
+export TZ=UTC   # so that current_date below is the rollups' UTC day
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+q() { duckdb -noheader -list -c "$1"; }
+is() { local got; got=$(q "$2"); [ "$got" = "$3" ] || fail "$1: got '$got', want '$3'"; echo "ok: $1"; }
+
+for f in client_class client_class_v1; do just duckdb -c ".read sql/${f}_check.sql"; done
+just duckdb -c ".read sql/rollup_tier.sql" -c ".read sql/rollup_merge_check.sql"
+
+versions="SELECT string_agg(DISTINCT rule_version, ',') FROM 'out/%s.parquet'"
+hosting="SELECT DISTINCT client_class FROM 'out/%s.parquet' WHERE dimension = 'page' AND value = '/page1' AND client_class IS NOT NULL"
+clients="SELECT string_agg(DISTINCT grain || ' ' || rule_version, ',' ORDER BY grain || ' ' || rule_version) FROM 'out/window_clients.parquet'"
+
+just rollup minute
+just rollup hour --full
+is "minute is v0" "$(printf "$versions" minute)" v0
+is "hour is v0" "$(printf "$versions" hour)" v0
+is "hour.json is v0" "SELECT rule_version FROM 'out/hour.json'" v0
+is "v0 calls the hosting ASN human" "$(printf "$hosting" hour)" human_browser
+
+# A day tier as the previous release left it: v0, with a row for the unfinished day.
+just duckdb -c ".read sql/rollup_tier.sql" -c "
+  COPY (FROM rollup_tier('day', date_trunc('day', now() AT TIME ZONE 'UTC') - INTERVAL 90 DAY,
+                         now() AT TIME ZONE 'UTC', per_bucket := true, version := 'v0'))
+    TO 'out/day.parquet'"
+cp out/day.parquet v0.parquet
+just rollup day --since-yesterday
+is "a stored v0 day tier stays v0" "$(printf "$versions" day)" v0
+is "and day.json says so" "SELECT rule_version FROM 'out/day.json'" v0
+is "and its window clients too" "$clients" "day v0,hour v0"
+is "no row for the unfinished day" "SELECT max(t) = current_date - 1 FROM 'out/day.parquet'" true
+is "finished days are unchanged" "SELECT count(*) FROM ((FROM 'out/day.parquet' EXCEPT ALL (FROM 'v0.parquet' WHERE t < current_date))
+   UNION ALL ((FROM 'v0.parquet' WHERE t < current_date) EXCEPT ALL FROM 'out/day.parquet'))" 0
+
+just rollup day --full
+is "--full moves the day tier to v1" "$(printf "$versions" day)" v1
+is "and day.json" "SELECT rule_version FROM 'out/day.json'" v1
+is "and its window clients, not the hour tier's" "$clients" "day v1,hour v0"
+is "v1 calls the hosting ASN automated" "$(printf "$hosting" day)" likely_automated
+is "window clients count whole days" "SELECT requests, clients FROM 'out/window_clients.parquet' WHERE grain = 'day' AND client_class IS NULL" "190|4"
+cp out/day.parquet v1.parquet
+just rollup day --since-yesterday
+is "an incremental v1 run = --full" "SELECT count(*) FROM ((FROM 'out/day.parquet' EXCEPT ALL FROM 'v1.parquet')
+   UNION ALL (FROM 'v1.parquet' EXCEPT ALL FROM 'out/day.parquet'))" 0
+
+# Two versions in one tier: refuse, and leave the stored files alone.
+q "COPY (FROM 'v1.parquet' WHERE t >= current_date - 5 UNION ALL FROM 'v0.parquet' WHERE t < current_date - 5) TO 'out/day.parquet'"
+before=$(sha256sum out/*.parquet out/*.json)
+if just rollup day --since-yesterday 2> err; then fail "a mixed tier was accepted"; fi
+grep -q 'mixes rule versions: rebuild it with --full' err || fail "wrong error: $(cat err)"
+[ "$before" = "$(sha256sum out/*.parquet out/*.json)" ] || fail "a refused run changed the stored files"
+if just duckdb -c ".read sql/rollup_tier.sql" -c "FROM rollup_merge('day', 'v0.parquet',
+     TIMESTAMP '2020-01-01', current_date - 1, current_date, 'v1')" > /dev/null 2> err; then
+  fail "rollup_merge kept v0 rows in a v1 tier"
+fi
+grep -q 'has rows that are not v1' err || fail "wrong error: $(cat err)"
+echo "ok: mixed versions are refused"
+
+day=$(q "SELECT current_date - 1")
+just spike "$day 14:00" "$day 15:00" | tee spike.md
+squash() { tr -s ' ' < spike.md; }
+for row in '| overall | all | 51 | 1.0 | 51.0 |' '| asn | AS150436 Byteplus | 50 | 0.0 | NULL |' \
+           '| ua_family | spikebot | 50 | 0.0 | NULL |' '| path | /spike | 50 | 0.0 | NULL |'; do
+  squash | grep -qF "$row" || fail "spike: no row $row"
+done
+if grep -q '45\.78\.192\.10' spike.md; then fail "spike printed an address"; fi
+# 25 hours would overlap its own baseline.
+if just spike "$day 00:00" "$(q 'SELECT current_date') 01:00" > /dev/null 2> err; then fail "spike took 25 hours"; fi
+grep -q 'at most 24 hours' err || fail "wrong error: $(cat err)"
+echo "test-sql: all ok"

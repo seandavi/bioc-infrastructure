@@ -112,6 +112,13 @@ def test_rollup_age_status(age, want, th):
     assert rules.rollup_age_status("minute", age, th) == want
 
 
+# The day tier ends at the last UTC midnight and is rebuilt at 10:30 UTC, so its newest row is
+# 34.5 h old after a run and 58.5 h just before the next; a missed run warns, then fails.
+@pytest.mark.parametrize("age,want", [(34.6, OK), (58.6, OK), (60.5, WARN), (72.5, FAIL)])
+def test_day_rollup_age_status(age, want, th):
+    assert rules.rollup_age_status("day", age, th) == want
+
+
 @pytest.mark.parametrize("days,want", [(0, OK), (1, OK), (2, WARN), (3, FAIL)])
 def test_stats_as_of_status(days, want, th):
     today = date(2026, 10, 3)
