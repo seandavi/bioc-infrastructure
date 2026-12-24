@@ -330,10 +330,10 @@ def stats_served_status(served, generated, age_h: float, th: dict) -> tuple[Stat
 
 
 def stats_upload_status(generated: int, missing: int, stale: int, age_h: float, th: dict) -> tuple[Status, str]:
-    """Generated files that are not in R2, and pages last uploaded before the data date."""
+    """Generated files that are not in R2, and those whose contents there differ."""
     if not missing and not stale:
         return Status.OK, f"all {generated:,} generated files"
-    reason = f"{missing:,} of {generated:,} files missing, {stale:,} pages outdated, {age_h:.1f} h after generation"
+    reason = f"{missing:,} of {generated:,} files missing, {stale:,} outdated, {age_h:.1f} h after generation"
     return (Status.INFO if age_h < th["stats_upload_grace_hours"] else Status.FAIL), reason
 
 

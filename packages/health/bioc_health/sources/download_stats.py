@@ -6,8 +6,11 @@ Reads only: public GETs, an R2 listing, and local files."""
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
-from datetime import date, datetime, timezone
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
 from pathlib import Path
 
 from .. import rules
@@ -26,17 +29,33 @@ FROM read_parquet($path) WHERE client_class IS NULL AND t >= date_trunc('month',
 
 
 def collect(cfg: dict, now: datetime) -> SourceResult:
+    """Every finding from one generation of the tree. The daily run swaps in a new tree, which is
+    missing for a moment, so start over if that happened during the check. Runs are a day apart,
+    so once is enough; a tree that is really missing raises the second time."""
+    as_of_file = Path(cfg["download_stats"]["tree"]) / "DATA_AS_OF"
+    try:
+        generation = as_of_file.stat().st_mtime_ns
+        result = _check(cfg, now)
+        if as_of_file.stat().st_mtime_ns == generation:
+            return result
+    except OSError:
+        time.sleep(1)
+    return _check(cfg, now)
+
+
+def _check(cfg: dict, now: datetime) -> SourceResult:
     sc, th = cfg["download_stats"], cfg["thresholds"]
     tree = Path(sc["tree"])
     as_of = date.fromisoformat((tree / "DATA_AS_OF").read_text().strip())
     age_h = (now.timestamp() - (tree / "DATA_AS_OF").stat().st_mtime) / 3600
     month = (as_of.year, as_of.month)
-    tab = f"bioc/bioc_{as_of.year}_stats.tab"
+    # The file with every year: a new year's own file is a 404 until its first upload.
+    tab = "bioc/bioc_stats.tab"
     findings = [
         _served("tab", sc["url"] + tab, lambda text: rules.parse_stats_tab(text).get(month),
                 rules.parse_stats_tab((tree / tab).read_text())[month], age_h, th),
         _served("page", sc["url"], rules.parse_stats_page_date, as_of, age_h, th),
-        _upload(tree, sc["r2"], as_of, age_h, th),
+        _upload(tree, sc["r2"], age_h, th),
         _rollup(tree, sc["rollup"], as_of, th),
     ]
     return SourceResult(NAME, findings, {
@@ -60,25 +79,24 @@ def _served(check: str, url: str, parse, generated, age_h: float, th: dict) -> F
     return Finding(fid, NAME, st, f"{title}: {reason}", refs=[url])
 
 
-def _upload(tree: Path, r2: str, as_of: date, age_h: float, th: dict) -> Finding:
+def _upload(tree: Path, r2: str, age_h: float, th: dict) -> Finding:
     fid = f"{NAME}/r2/upload"
     try:
-        # Both from the paged listing alone, without a request per package or per file.
-        listing = run(["rclone", "lsf", "-R", "--files-only", "--fast-list", "--use-server-modtime",
-                       "--format", "pt", "--time-format", "2006-01-02T15:04:05Z07:00",
+        # Names and MD5s, both from the paged listing alone, without a request per file.
+        listing = run(["rclone", "lsf", "-R", "--files-only", "--fast-list", "--format", "ph",
                        "--separator", "\t", r2], timeout=300)
     except (CommandError, OSError, subprocess.TimeoutExpired) as exc:
         return Finding(fid, NAME, Status.ERROR, f"cannot list the uploaded stats: {exc}")
     uploaded = dict(line.split("\t") for line in listing.splitlines())
-    generated = {str(p.relative_to(tree)) for p in tree.rglob("*") if p.suffix in UPLOADED_SUFFIXES}
-    missing = sorted(generated - uploaded.keys())
-    # Every page carries the data date, so each is uploaded again on that day or later. Most .tab
-    # files never change; the pages go up after them, and only if they all did.
-    # ponytail: upload dates, not contents; hashing the 85,000 local files takes minutes.
-    stale = sorted(k for k in generated & uploaded.keys() if k.endswith(".html")
-                   and datetime.fromisoformat(uploaded[k]).astimezone(timezone.utc).date() < as_of)
+    files = [p for p in tree.rglob("*") if p.suffix in UPLOADED_SUFFIXES]
+    with ThreadPoolExecutor(16) as pool:  # 85,000 small files: under a minute, mostly waiting on the disk
+        md5s = pool.map(lambda p: hashlib.md5(p.read_bytes()).hexdigest(), files)
+        generated = {str(p.relative_to(tree)): md5 for p, md5 in zip(files, md5s)}
+    missing = sorted(generated.keys() - uploaded.keys())
+    # Contents, as stats-upload compares them: a rerun can change files without a new data date.
+    stale = sorted(k for k in generated.keys() & uploaded.keys() if generated[k] != uploaded[k])
     st, reason = rules.stats_upload_status(len(generated), len(missing), len(stale), age_h, th)
-    extra = len(uploaded.keys() - generated)
+    extra = len(uploaded.keys() - generated.keys())
     return Finding(fid, NAME, st, f"stats in R2: {reason}" + (f"; {extra} in R2 are no longer generated" if extra else ""),
                    detail="\n".join((missing + stale)[:20]) or None,
                    evidence={"generated": len(generated), "missing": missing[:20], "stale": stale[:20], "extra": extra})
