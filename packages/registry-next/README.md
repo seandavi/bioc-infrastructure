@@ -74,6 +74,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `scripts/sample-catalog.ts` | CI only: the catalog of a small sample bucket, for the `frictionless` validator |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
+| `scripts/render-docs.py`, `scripts/render-docs.Dockerfile` | one source tarball's reference manual, citation and plain-text NEWS, rendered in a container; run by hand so far, and nothing stores the result ([below](#rendered-documents)) |
 | `scripts/install-canary.R` | the daily check that what the repositories list installs and loads ([below](#install-canary)) |
 | `scripts/db-loss.py` | how often the database connection is lost, as a client and as the Worker sees it |
 | `src/testproxy.ts` | a TCP proxy that cuts a test's database connections at a given statement |
@@ -1303,6 +1304,25 @@ gh workflow run registry-next-binary-check.yml --ref BRANCH -f dry_run=true -f l
 
 `registry-next / test` runs the first on every pull request. The last one's results are the run's artifacts,
 `binary-check-x86_64` and `binary-check-aarch64`.
+
+## Rendered documents
+
+`scripts/render-docs.py` makes the reference manual, the citation and plain-text NEWS of one source tarball
+([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)). Each is made in a container of its own, because help
+pages and `CITATION` files run the package's code. Before it writes a document it checks that:
+
+- the container ended with success, in time, and wrote at most 64 MiB;
+- `manual.pdf` starts with `%PDF-` and ends with `%%EOF`;
+- `citation.html` and `NEWS` are valid UTF-8, are not blank and hold no NUL.
+
+`render.json` records what failed and why. Only NEWS can be recorded as absent (`none`): the package has no NEWS file, or
+only blank ones. When the file to use cannot be read, or has a NUL in it, that is a failure.
+
+These checks find a document that was cut short or is something else. They do not promise that:
+
+- **it is safe.** `citation.html` is HTML written by the package's authors, scripts included, and is not sanitized. A page
+  that includes it trusts them, as bioconductor.org does today. `manual.pdf` may hold links and actions of theirs.
+- **it is right.** The PDF is not parsed, the HTML is not validated, and the package's own code can write any text into its own documents.
 
 ## Development
 
