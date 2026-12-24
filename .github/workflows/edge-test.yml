@@ -61,6 +61,8 @@ jobs:
 
       - name: parity probe comparison and known-difference matching
         run: ./test-parity.sh
+      - name: dev-check, what counts as a deploy and as a right answer
+        run: ./test-dev-check.sh
       - name: cutover-diff classifier
         run: ./test-cutover-diff.sh
       - name: gen-manifest build overlay

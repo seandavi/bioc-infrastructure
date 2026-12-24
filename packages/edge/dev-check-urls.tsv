@@ -1,0 +1,32 @@
+# What dev.bioconductor.org must answer after a deploy, read by dev-check.sh.
+# One per line, tab-separated: <status> <content type, or a redirect's target> <path>.
+# A 206 line is requested as bytes 0-99.
+#
+# Only list URLs that stay put: 3.22 is frozen, and release/devel aliases survive a release. A
+# current package's tarball does not (its name holds the version); test-biocmanager.R downloads one.
+#
+# The edge cache can answer the 200s under "Archived releases" and "The site build" with a copy from
+# before the deploy, so a break in reading those may not show here. It never answers the rest.
+#
+# From the registry and the checks build.
+200	text/plain	/packages/release/bioc/src/contrib/PACKAGES
+200	application/gzip	/packages/release/bioc/src/contrib/PACKAGES.gz
+200	application/gzip	/packages/devel/bioc/src/contrib/PACKAGES.gz
+200	text/html	/packages/release/bioc/vignettes/limma/inst/doc/intro.html
+206	application/pdf	/packages/release/bioc/vignettes/limma/inst/doc/usersguide.pdf
+200	text/html	/checks/
+# Archived releases.
+206	application/gzip	/packages/3.22/bioc/src/contrib/BiocGenerics_0.56.0.tar.gz
+200	text/html	/packages/3.22/bioc/html/limma.html
+200	text/html	/checkResults/3.22/bioc-LATEST/limma/raw-results/
+# The site build.
+200	text/html	/
+200	text/html	/packages/release/bioc/html/BiocGenerics.html
+200	application/yaml	/config.yaml
+200	text/plain	/bioc-version
+200	text/plain	/bioc-devel-version
+# Redirects: the table, a slashless directory, a package short URL.
+301	/help/	/docs/
+302	/checks/	/checks
+302	/packages/release/bioc/html/limma.html	/packages/limma
+404	text/html	/no-such-page-dev-check
