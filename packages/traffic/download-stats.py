@@ -754,6 +754,13 @@ def self_check():
             "each category back to its own first year"
         assert (s / "bioc_2019_stats.tab").read_text().split("\n")[-2:] == ["2019\tDec\t9\t20", "2019\tall\t8\t20"]
 
+        # Same inputs, same bytes: stats-upload sends only changed files, and a diff means a change (#133).
+        def tree_bytes():
+            return {p.relative_to(out): p.read_bytes() for p in (out / "stats").rglob("*") if p.is_file()}
+        first = tree_bytes()
+        write_stats(con, out, pub)
+        assert tree_bytes() == first, "a regenerated tree is byte-for-byte the same"
+
         # Stage 4: write_stats wrote the pages before its swap. limma has 2026, 2025 and 2019 (published) blocks.
         t = out / "stats"
         assert not (out / "stats.partial").exists() and (t / "index.html").exists(), "pages swapped in with the tree"
@@ -779,7 +786,7 @@ def self_check():
         assert pop.count('<div class="column">') == 3 * 4 and 'href="data-annotation/A/"' in pop
         assert "<h2>All workflow packages</h2>" not in (t / "workflows.html").read_text()
         assert ">Back to the" in (t / "data-annotation" / "index.html").read_text()
-    print("self-check OK (downloads view = DOWNLOADS_SQL filter; aggregates; published history; stats tree format; pages)")
+    print("self-check OK (downloads view = DOWNLOADS_SQL filter; aggregates; published history; stats tree format; same bytes when regenerated; pages)")
 
 
 def main():

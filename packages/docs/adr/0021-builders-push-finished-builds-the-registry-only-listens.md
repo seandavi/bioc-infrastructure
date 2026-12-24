@@ -36,9 +36,9 @@ and what users may install.
 | Remembers | Its own attempts | What it accepted and published |
 | Responsible for | Noticing commits, building, delivering until it has a receipt | Checking identity and files, the gate, publishing |
 
-What crosses is a finished build: build record v2 (#288) and the files it names. The registry
-answers with a receipt. It does not know that a scheduler exists, and the scheduler never asks it
-what to build. If either is down, the other keeps working.
+What crosses is a finished build: [build record v2](https://seandavi.github.io/bioc-infrastructure/build-record.html)
+(#288) and the files it names. The registry answers with a receipt. It does not know that a scheduler
+exists, and the scheduler never asks it what to build. If either is down, the other keeps working.
 
 ### The push
 
@@ -149,3 +149,4 @@ code until the results match.
 - 2026-12-21: check verdicts are the package job's own claim; the registry's pull of builders' GitHub
   Actions runs is removed.
 - 2026-12-22: link to the page that explains the system.
+- 2026-12-23: link to the page that describes build record v2.

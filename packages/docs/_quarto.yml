@@ -74,6 +74,8 @@ website:
             text: Propagation Gate
           - href: build-system/index.html
             text: How Packages Are Built and Delivered
+          - href: build-record.qmd
+            text: Build Record v2
       - section: Operating
         contents:
           - href: operations.qmd
