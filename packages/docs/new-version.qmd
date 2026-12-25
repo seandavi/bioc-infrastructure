@@ -1,0 +1,78 @@
+---
+title: "Why isn't my new version live?"
+---
+
+For package maintainers. You pushed a change, and `BiocManager::install()` still gives the old version. Go through these in order.
+
+## 1. Did the push reach git.bioconductor.org?
+
+Bioconductor builds what is on `git.bioconductor.org`, not what is in your own GitHub repository. Compare your commit with the
+branch there: `devel`, or `RELEASE_3_24` for release 3.24.
+
+```sh
+git ls-remote https://git.bioconductor.org/packages/YourPackage
+```
+
+## 2. Did the version number go up?
+
+A commit without a higher `Version` in `DESCRIPTION` is built and checked, but **never published**. The push is
+accepted, so nothing tells you.
+
+## 3. Has it been built yet?
+
+The build system builds what was in git when the run began. The
+[build results page](https://bioconductor.org/checkResults/) has the schedule. At the time of writing:
+
+| Packages | New results |
+|---|---|
+| Software | Daily, except Sundays |
+| Experiment data | Tuesdays and Thursdays |
+| Workflows | Tuesdays |
+| Annotation | Wednesdays |
+| Books | Mondays, Wednesdays and Fridays |
+
+A push that just misses a run waits for the next one, so a day or two from push to publication is normal.
+
+## 4. Did it build, and pass its check?
+
+Look at your package's report, which names the commit it was built from:
+
+- devel: `https://bioconductor.org/checkResults/devel/bioc-LATEST/YourPackage/`
+- release: `https://bioconductor.org/checkResults/release/bioc-LATEST/YourPackage/`
+
+| `R CMD check` says | Published? |
+|---|---|
+| OK, or notes only | Yes |
+| **Warnings** | **Yes** |
+| Errors, or a timeout | No, for that platform |
+
+The source package needs the build and the check on Linux to pass. A binary needs its own platform to pass, so Windows
+users can have an older version than Linux users.
+
+## 5. Is it waiting for another package?
+
+A version is not published while something it depends on is missing, or is older than your `DESCRIPTION` asks for. There is nothing to
+fix in your package: it is published once the other one is. If you maintain both, push the one that is needed first.
+
+## 6. Was it published within the last hour or two?
+
+bioconductor.org copies new packages every hour. A new version can take a bit more than an hour to be there, and the package's web page is
+only rebuilt at night, so **the page can be a day behind the package**. To see what is really there:
+
+```r
+available.packages(repos = "https://bioconductor.org/packages/devel/bioc")["YourPackage", "Version"]
+```
+
+If that has the new version and `BiocManager::install()` does not, check with `BiocManager::version()` that you use the Bioconductor version
+you pushed to.
+
+## Still not there?
+
+[Report it](report.qmd), with the package, the version and the commit.
+
+::: {.callout-note}
+## The registry on trial
+A [new registry](propagation-gate.qmd) is being tried out next to all this, with rules much like these. It says for each version whether it would
+be published and, rule by rule, why not: `https://registry.bioconductor.org/api/v1/packages/devel/YourPackage`, under `decisions`.
+What it says does not affect what users install.
+:::

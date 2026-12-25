@@ -11,7 +11,7 @@ goes where: [CONTRIBUTING](../CONTRIBUTING.md#documentation).
 |---|---|---|
 | [`adr/`](adr) | Decisions, and why | No: a new one supersedes an old one |
 | [`incidents/`](incidents) | What broke, why, and what changed | No, except for a dated outcome |
-| [`ops/`](ops) | Runbooks, deploys, caches, storage, scheduled jobs. Start with [operations](ops/operations.md) | **Yes** |
+| [`ops/`](ops) | Runbooks, deploys, caches, storage, scheduled jobs. Start with the [map of the system](ops/estate.md) and [operations](ops/operations.md) | **Yes** |
 | [`plans/`](plans) | Proposals and migrations not finished yet | Until done, then moved to `records/` |
 | [`records/`](records) | Audits, measurements and finished migrations, each with its date | No |
 | [`communications/`](communications) | Blog posts | No |

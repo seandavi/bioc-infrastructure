@@ -10,11 +10,13 @@ Each link below is Markdown; a site page's HTML is the same path with `.html`. T
 
 ## Common questions
 
+- I pushed a new version of my package; why is it not on bioconductor.org? → [Why isn't my new version live?](https://seandavi.github.io/bioc-infrastructure/new-version.llms.md)
+- How large can a package be? → [Package size limits](https://seandavi.github.io/bioc-infrastructure/r-universe-size-limits.llms.md)
 - How do I install packages, and did anything change for users? → [Installing packages](https://seandavi.github.io/bioc-infrastructure/install.llms.md)
-- What is the overall architecture, which repo does what, and what does it cost? → [Overview](https://seandavi.github.io/bioc-infrastructure/index.llms.md)
+- What is the overall architecture, which repo does what, and what does it cost? → [Overview](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/estate.md)
 - How is a request to bioconductor.org answered, how do packages and site changes get published, and what do terms like "master", "the mirror" and "the build" mean? → [How bioconductor.org works](https://seandavi.github.io/bioc-infrastructure/how-it-works.llms.md)
-- What has the new site improved, with numbers? → [What the new site has changed](https://seandavi.github.io/bioc-infrastructure/improvements.llms.md)
-- What is done and what is left? → [Roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.llms.md)
+- What has the new site improved, with numbers? → [What the new site has changed](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/improvements.md)
+- What is done and what is left? → [Roadmap](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/roadmap.md)
 - Something is broken or a package won't install: where do I report it, and how is it triaged? → [Reporting a problem](https://seandavi.github.io/bioc-infrastructure/report.llms.md)
 - Who operates the new stack, is there a backup, how do I deploy or roll back the Worker, the site build or DNS, handle a failed sync, or pull a bad package, and what decisions are pending? → [Operations](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/operations.md)
 - Why is a page or package file stale, and how is the cache purged? → [Edge cache](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/cache.md)
@@ -30,26 +32,25 @@ Each link below is Markdown; a site page's HTML is the same path with `.html`. T
 - What ran on the legacy servers, and what does retiring them involve? → [Current state (legacy)](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/current-state.md), [Decommission plan](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/decommission-plan.md)
 - How will site search work, and what about the CZI-funded unified search? → [Unified search proposal](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/proposal-unified-search.md)
 
-## Current: the running system
+## The site: for package developers, users and mirror operators
 
-- [Overview](https://seandavi.github.io/bioc-infrastructure/index.llms.md): the repos that make up the new estate, the data contracts between them, costs, and known weak points. Start here.
-- [What the new site has changed](https://seandavi.github.io/bioc-infrastructure/improvements.llms.md): measured improvements and regressions since the cutover (costs, performance, a crawler found in the logs, download statistics, the build system), each with its status.
-- [How bioconductor.org works](https://seandavi.github.io/bioc-infrastructure/how-it-works.llms.md): the request path (hosts, route table, build first then the mirror, symlinks, the stats passthrough, caching), the publishing path (BBS and r-universe to master, hourly sync to R2; site CI to site/<sha>; the registry is not in the serving path), and a glossary of terms.
-- [Roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.llms.md): milestones M0 (readiness) to M3 (search and redesigns), acceptance criteria and status.
-- [Installing packages](https://seandavi.github.io/bioc-infrastructure/install.llms.md): nothing to configure since the cutover; how to confirm a request was served by the new stack.
-- [Reporting a problem](https://seandavi.github.io/bioc-infrastructure/report.llms.md): the bioc-infrastructure issue forms (label `report`), hand triage and transfer to the owning repo, and security reports by private email.
+- [Overview](https://seandavi.github.io/bioc-infrastructure/index.llms.md): what is live, what is on trial, and which page answers what.
+- [Installing packages](https://seandavi.github.io/bioc-infrastructure/install.llms.md): where `BiocManager::install()` gets packages, and what to expect.
+- [Why isn't my new version live?](https://seandavi.github.io/bioc-infrastructure/new-version.llms.md): the six things that keep a pushed version from being published, in the order to check them.
+- [Package size limits](https://seandavi.github.io/bioc-infrastructure/r-universe-size-limits.llms.md): 5 MiB a file in a push, 10 MB as a guideline, 100 MiB for a built package, and what to do about a large package.
+- [Download statistics](https://seandavi.github.io/bioc-infrastructure/download-stats.llms.md): what a download and a distinct IP are, what the numbers don't say, and months to be careful with.
 - [Running a mirror](https://seandavi.github.io/bioc-infrastructure/mirror-how-to.llms.md): syncing the repositories over HTTPS from the published manifest, with no credentials.
-- [Where annotation packages come from](https://seandavi.github.io/bioc-infrastructure/annotation-packages.llms.md): why the manifest lists only 53 of the 929 annotation packages published for 3.24, who builds the rest and how they are copied in by hand, and what that means for the registry and for retiring master.
-- [Propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.llms.md): the rule that decides which r-universe builds bioc-registry publishes.
+- [Reporting a problem](https://seandavi.github.io/bioc-infrastructure/report.llms.md): the bioc-infrastructure issue forms (label `report`), hand triage and transfer to the owning repo, and security reports by private email.
+- [How bioconductor.org works](https://seandavi.github.io/bioc-infrastructure/how-it-works.llms.md): where packages and pages come from, and how old they can be.
+- [What the registry publishes](https://seandavi.github.io/bioc-infrastructure/propagation-gate.llms.md): the rules of the registry on trial, and how to look up a package.
 - [Build record v2](https://seandavi.github.io/bioc-infrastructure/build-record.llms.md): the JSON document a builder pushes to the registry about a finished build, passed or failed: the artifact it is in, its fields and what the registry accepts in each, what publishing needs beyond that, the limits, and a failed and a passing example.
-- [r-universe size limits](https://seandavi.github.io/bioc-infrastructure/r-universe-size-limits.llms.md): where r-universe's package size limits live and what they mean for Bioconductor.
-
-## Historical: the legacy estate and the transition
-
-- [Download stats](https://seandavi.github.io/bioc-infrastructure/download-stats.llms.md): the two legacy statistics pipelines, their definitions and known errors (no bot filtering, missing and inflated months).
 
 ## Notes: running it
 
+- [Map of the system](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/estate.md): the repos that make up the new estate, the data contracts between them, costs, and known weak points. Start here.
+- [How bioconductor.org works, for maintainers](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/how-it-works.md): the request path (hosts, route table, build first then the mirror, symlinks, the stats passthrough, caching), the publishing path (BBS and r-universe to master, hourly sync to R2; site CI to site/<sha>; the registry is not in the serving path), and a glossary of terms.
+- [The parts, as a picture](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/ecosystem.md)
+- [Propagation gate](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/propagation-gate.md): the rule that decides which r-universe builds bioc-registry publishes.
 - [Operations](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/operations.md): who operates each component (one operator, no named backup), runbooks for Worker deploy and rollback, site-build rollback, a failed sync, purging, pulling a bad package and DNS rollback; decisions pending and who decides; top risks.
 - [Edge cache](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/cache.md): purge-based freshness, what is cached under which key, how to diagnose a stale page and purge it.
 - [Building the site from primary sources](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/ops/astro-site-build.md): the static Astro build, what it reproduces and what is still missing.
@@ -57,6 +58,7 @@ Each link below is Markdown; a site page's HTML is the same path with `.html`. T
 
 ## Notes: proposals and plans, not finished
 
+- [Roadmap](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/roadmap.md): milestones M0 (readiness) to M3 (search and redesigns), acceptance criteria and status.
 - [Cloudflare account migration](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/cloudflare-account-migration.md): the deferred plan to move the zone and Workers into a dedicated Bioconductor account.
 - [Serving software packages from the registry](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/registry-switch.md): where software packages on bioconductor.org come from today (BBS source tarballs, r-universe binaries), and the proposed plan, measured gaps and regression tests for serving them from bioc-registry instead.
 - [Unified search](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/plans/proposal-unified-search.md): how to deliver the unified search funded by CZI EOSS cycle 6 on the new stack. It treats the data plane as a logical contract (open, versioned files about many entities, linked by stable identifiers) that serves search, analytics, integration and agents. It covers how site search is used today (from the edge logs), personas, focused search experiences, possible measures, design invariants with sources, extensibility (skills, agentic SOPs), sustainability limits (no hosted search cluster) and a proposed sequence.
@@ -68,6 +70,10 @@ Each link below is Markdown; a site page's HTML is the same path with `.html`. T
 
 ## Notes: dated records, not updated
 
+- [What the new site has changed](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/improvements.md): measured improvements and regressions since the cutover (costs, performance, a crawler found in the logs, download statistics, the build system), each with its status.
+- [Where annotation packages come from](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/annotation-packages.md): why the manifest lists only 53 of the 929 annotation packages published for 3.24, who builds the rest and how they are copied in by hand, and what that means for the registry and for retiring master.
+- [Download stats](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/download-stats.md): the two legacy statistics pipelines, their definitions and known errors (no bot filtering, missing and inflated months).
+- [r-universe size limits](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/r-universe-size-limits.md): where r-universe's package size limits live and what they mean for Bioconductor.
 - [What r-universe adds to a source tarball](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/r-universe-tarballs.md): which files in an r-universe source tarball are standard R and which are r-universe's own (`extra/`: manual, citation, NEWS), and what to watch for when using them.
 - [Data packages in r-universe](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/data-packages-in-r-universe.md): a size audit of the experiment-data and workflow packages, which motivates the separate bioc-build system.
 - [One day of traffic, 2026-09-30](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/records/traffic-2026-09-30.md): a dated snapshot of one day on bioconductor.org: volume, who is asking (v0 classes, including what "other automation" is), R clients, build reports, why the edge cache hit rate is 49%, and whether 404s should be cached longer.

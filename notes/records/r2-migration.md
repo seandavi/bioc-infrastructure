@@ -6,12 +6,12 @@
 > **Part of the migration record**
 >
 > A dated snapshot kept as history, not a live view of the current system: corrected if
-> wrong, but not updated to track the estate. The [overview](https://seandavi.github.io/bioc-infrastructure/index.html) links the reference
+> wrong, but not updated to track the estate. The [overview](../ops/estate.md) links the reference
 > pages that describe the replacement itself.
 > **Since then (2026-09-30).** This stack has served `bioconductor.org` since 2026-09-28
 > ([DNS cutover](dns-cutover.md)). The cost line below (~$80/month) is R2 storage only; the
 > estimate for the whole stack is $240–500/month
-> ([costs](https://seandavi.github.io/bioc-infrastructure/improvements.html#costs-about-5000-a-month-down-to-a-couple-of-hundred)).
+> ([costs](improvements.md#costs-about-5000-a-month-down-to-a-couple-of-hundred)).
 > [Cache](../ops/cache.md) describes how the Worker serves requests today.
 
 Full detail lives in the repo's own `README.md` and `MIGRATION.md` — this page is the
@@ -71,7 +71,7 @@ The table above is the initial load; the operational picture has moved past it:
   fields, no sampling, delivered continuously to durable object storage, queryable side by
   side with the historical CloudFront logs through a normalizing view, and gap-alerted
   daily (the delivery pipeline cannot backfill, so gaps are the failure mode that matters).
-  Details in [Download Stats](https://seandavi.github.io/bioc-infrastructure/download-stats.html).
+  Details in [Download Stats](download-stats.md).
 - **The release-roll guard is deployed**: scheduled detection of an upstream version roll,
   with destructive sync actions held for explicit human approval — the class of unattended
   mass-deletion accident a roll could otherwise cause is fenced off.

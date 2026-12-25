@@ -1,15 +1,14 @@
----
-title: "Roadmap"
-date-modified: 2026-09-30
----
+# Roadmap
+
+*last changed 2026-09-30*
 
 Four milestones, in dependency order. Each has an **umbrella tracking issue** in this
 repo where progress is checked off; implementation issues are filed in the repo where
-the work happens ([where to file issues](index.qmd#where-to-file-issues)) and linked
+the work happens ([where to file issues](../ops/estate.md#where-to-file-issues)) and linked
 from the umbrella's checklist. This page is the narrative; the issues are the ledger.
 When they disagree, fix whichever is wrong.
 
-```{mermaid}
+```mermaid
 flowchart LR
   M0["M0 · Operational readiness<br/>hygiene, CI, health checks"] --> M1["M1 · Production cutover<br/>flipped 2026-09-28"]
   M1 --> M2["M2 · Full disconnect<br/>retire master, staging,<br/>build system, stats"]
@@ -38,7 +37,7 @@ contributable, tested, and watched. Mostly done 2026-08-21.
 Cloudflare at 17:30 UTC, the site at about 20:09 UTC; [runbook and log](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/dns-cutover.md)).
 What remains is closing out the flip: the week of monitoring ends 2026-10-05, and Route53
 stays the rollback target, with a record freeze, until 2026-10-12. How the system works now
-is on [How bioconductor.org works](how-it-works.qmd); who runs it and the rollback steps are
+is on [How bioconductor.org works](../ops/how-it-works.md); who runs it and the rollback steps are
 on [Operations](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md).
 
 Several pre-flip gates were overtaken by the flip itself. They are restated below as what
@@ -51,7 +50,7 @@ the running system has to show, with what replaced each.
 - [x] Behaviour under real load measured, in place of a synthetic load test: 530,455 requests in two hours on 2026-09-29, 63% served from the edge cache, no Worker exceptions (Logpush, 16:00-18:00 UTC)
 - [x] Rollback written up: [Operations, roll back DNS](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md#rollback-dns) and the [DNS runbook](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/dns-cutover.md). Not rehearsed; the lever stays in place until 2026-10-12
 - [ ] Parity with master, in place of the pre-flip crawl diff: a probe of 13,271 paths from production logs (2026-09-29) found the differences in bioc-edge [#43](https://github.com/seandavi/bioc-edge/issues/43)-[#48](https://github.com/seandavi/bioc-edge/issues/48), all open; `parity.yml` compares production with master daily
-- [ ] A week of monitoring with no unexplained regressions (ends 2026-10-05). Regressions found and fixed so far are in [improvements](improvements.qmd)
+- [ ] A week of monitoring with no unexplained regressions (ends 2026-10-05). Regressions found and fixed so far are in [improvements](../records/improvements.md)
 - [ ] Logging continuity: gap alerting is running (`bioc-logpush-check`, [CI & scheduled jobs](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/ci.md)); both log eras queryable as one is not
 - [ ] Upstream security findings resolved with the Bioconductor core team
 - [ ] Core team sign-off on the cutover as it stands (no sign-off is recorded here)

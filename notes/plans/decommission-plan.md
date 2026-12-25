@@ -6,10 +6,10 @@
 > **Part of the migration record**
 >
 > A dated snapshot kept as history, not a live view of the current system: corrected if
-> wrong, but not updated to track the estate. The [overview](https://seandavi.github.io/bioc-infrastructure/index.html) links the reference
+> wrong, but not updated to track the estate. The [overview](../ops/estate.md) links the reference
 > pages that describe the replacement itself.
 > **Superseded as a plan (2026-09-30).** Retiring master, staging, the legacy build system
-> and the legacy stats pipeline is now [milestone M2 on the roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.html), tracked in
+> and the legacy stats pipeline is now [milestone M2 on the roadmap](roadmap.md), tracked in
 > [bioc-infrastructure#3](https://github.com/seandavi/bioc-infrastructure/issues/3). Master
 > stays up until the daily parity check in bioc-edge (`parity.sh`, which compares
 > `bioconductor.org` with master path by path; see [CI](../ops/ci.md)) is clean.
@@ -35,7 +35,7 @@ items below need confirmation before anyone touches production.
 >   path: an observer archives every build state, a **propagation gate** admits packages
 >   per-architecture (a package propagates when it builds and checks clean on at least one of
 >   linux/windows/mac, and only the passing architectures' binaries publish — see the update
->   on [the propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html)), and the propagated artifacts are
+>   on [the propagation gate](../ops/propagation-gate.md)), and the propagated artifacts are
 >   exposed in CRAN repository layout. Check results and landing-page data can be *derived*
 >   from this pipeline rather than pulled from master or the build machines at all.
 > - **The pages that consume that data exist in prototype.** Next-generation check-results
@@ -144,7 +144,7 @@ search and the `.htaccess` routing logic — that R2 + Worker don't cover yet.
   worth a sentence from the core team for the record.)
 - Who owns the `webstats` host (a VPC-private address, port 8000), and is it in scope for
   this effort? (Partly answered — the application it runs, its data source and its two
-  live data-quality defects are documented in [Download Stats](https://seandavi.github.io/bioc-infrastructure/download-stats.html).
+  live data-quality defects are documented in [Download Stats](../records/download-stats.md).
   Ownership of the *host* is still open, as is who watches the pipeline.)
 - Are `moscato1/2`, `zin1/2`, `morelia`, `oaxaca` (named in older SPB config) still active
   builders, or retired? Affects how many machines this touches.

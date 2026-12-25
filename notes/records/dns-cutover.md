@@ -9,7 +9,7 @@
 > is kept as written on the day, apart from corrections marked as such. Built from a Route53 hosted-zone export for `bioconductor.org` (166 records, reviewed
 > 2026-09) plus a direct HTTPS probe of every resolvable hostname in it — not just the
 > DNS target, but what each one actually serves today. Satisfies the M1 task "cutover
-> runbook page (DNS, verification, rollback)" from the [roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.html). The M1 task
+> runbook page (DNS, verification, rollback)" from the [roadmap](../plans/roadmap.md). The M1 task
 > "decide `www.`/`secure.` and satellite hostnames" is still open. Not yet walked with the core
 > team — treat every status and finding below as the reviewer's read, not a decision.
 > Probes were run from the open internet with no VPN/internal access, so "no response"
@@ -54,7 +54,7 @@
 - **Rollback.** The Route53 zone and CloudFront are unchanged and remain the rollback
   target; the record freeze runs until 2026-10-12. The rollback steps in
   [section 3](#3-flip-the-site-m1-proper) are written down but have not been rehearsed; that
-  M1 item is still open on the [roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.html).
+  M1 item is still open on the [roadmap](../plans/roadmap.md).
 - **Still open from this page.** The `www.`/`secure.`/satellite hostnames decision, and
   the [open questions](#open-questions-for-the-core-team) at the end. Account ownership and
   billing are tracked on [Cloudflare account migration](../plans/cloudflare-account-migration.md).

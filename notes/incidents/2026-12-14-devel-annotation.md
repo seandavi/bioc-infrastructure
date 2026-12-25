@@ -10,7 +10,7 @@
 
 For about 36 hours in December, part of the devel (3.25) annotation repository was missing from
 bioconductor.org. We repaired it. Nine days after that, about half of the devel packages that
-[the registry](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html) was holding back were still waiting because of it.
+[the registry](../ops/propagation-gate.md) was holding back were still waiting because of it.
 
 ## What happened
 

@@ -410,7 +410,7 @@ never had:
 - **`/next/{universe}/checkResults.html`**: a check-results matrix per universe (release and
   devel), built from the propagation pipeline's archived observations: per-configuration
   verdicts for every package, worst-first, with a column showing what
-  [the propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html) let through. nanoc never built check pages
+  [the propagation gate](propagation-gate.md) let through. nanoc never built check pages
   (they arrive in the docroot from the build system), so this is new rendering, not a port.
 - **`/next/{universe}/package/{pkg}.html`**: one landing page per entry in bioc-registry's
   propagation index, rendered through the **same component as the parity build** via a

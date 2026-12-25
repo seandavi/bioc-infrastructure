@@ -9,7 +9,7 @@ packages, or can't reach bioconductor.org directly (for example, from behind a f
 bioconductor.org publishes a **manifest**: a list of every object in the current release and
 devel package repositories, with sizes and MD5s, that any HTTP client can sync from. This
 replaces the old rsync-over-SSH access through `master.bioconductor.org`, which
-[milestone M2](roadmap.qmd) retires.
+[milestone M2](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/roadmap.md) retires.
 
 **No credentials, no sign-up form, no SSH key.** Fetch the manifest, fetch the files, recreate
 the symlinks, serve the tree.

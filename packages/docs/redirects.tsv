@@ -20,6 +20,7 @@ adr/0019-workers-builders-and-content-deploy-on-their-own	adr/0019-workers-build
 adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer	adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.md
 adr/0021-builders-push-finished-builds-the-registry-only-listens	adr/0021-builders-push-finished-builds-the-registry-only-listens.md
 adr/0022-records-are-permanent-only-bytes-expire-whoever-built-them	adr/0022-records-are-permanent-only-bytes-expire-whoever-built-them.md
+annotation-packages	records/annotation-packages.md
 astro-site-build	ops/astro-site-build.md
 bucket-keys	ops/bucket-keys.md
 builder-transition	records/builder-transition.md
@@ -32,6 +33,7 @@ data-packages-in-r-universe	records/data-packages-in-r-universe.md
 decommission-plan	plans/decommission-plan.md
 dev-environment	ops/dev-environment.md
 dns-cutover	records/dns-cutover.md
+improvements	records/improvements.md
 legacy-propagation	records/legacy-propagation.md
 operations	ops/operations.md
 proposal-mcp	plans/proposal-mcp.md
@@ -41,5 +43,6 @@ r2-migration	records/r2-migration.md
 registry-switch	plans/registry-switch.md
 release-runbook	ops/release-runbook.md
 reproducing-package-pages	records/reproducing-package-pages.md
+roadmap	plans/roadmap.md
 traffic-2026-09-30	records/traffic-2026-09-30.md
 views-and-r-universe	records/views-and-r-universe.md
