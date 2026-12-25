@@ -4,7 +4,7 @@
 
 This page is for whoever has to keep `bioconductor.org` running on the new stack. How a
 request is answered and how content is published is on
-[how bioconductor.org works](https://seandavi.github.io/bioc-infrastructure/how-it-works.html); this page covers who operates each part,
+[how bioconductor.org works](how-it-works.md); this page covers who operates each part,
 what to do when something breaks, what is waiting on a decision, and the biggest risks.
 Facts here were checked on 2026-09-30; the units, runbook paths and site-build fallback were
 rechecked on 2026-12-01.
@@ -51,7 +51,7 @@ call the Cloudflare API, load the credentials first:
 A Bioconductor release roll has its own page: [Release runbook](release-runbook.md).
 
 None of these procedures has been rehearsed on production as a drill. The M1 item
-"Rollback rehearsed and written up" is still open on the [roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.html).
+"Rollback rehearsed and written up" is still open on the [roadmap](../plans/roadmap.md).
 
 <a id="deploy-worker"></a>
 
@@ -233,7 +233,7 @@ A dashboard edit made during an emergency must be copied into the YAML in
 there undoes it ([change a DNS record](#change-dns)).
 
 Both depend on master and CloudFront still running, which they will until
-[M2](https://seandavi.github.io/bioc-infrastructure/roadmap.html).
+[M2](../plans/roadmap.md).
 
 ## Decisions pending
 
@@ -244,12 +244,12 @@ page names nobody who decides.
 |---|---|---|
 | A backup operator for the new stack | Not named | This page |
 | Owner, super administrators and billing for a Bioconductor Cloudflare account | Not named | [Cloudflare account migration](../plans/cloudflare-account-migration.md) |
-| Core team sign-off on M1, and the upstream security findings | Bioconductor core team; no person named | [Roadmap M1](https://seandavi.github.io/bioc-infrastructure/roadmap.html) |
+| Core team sign-off on M1, and the upstream security findings | Bioconductor core team; no person named | [Roadmap M1](../plans/roadmap.md) |
 | `www.`, `secure.` and satellite hostnames; plain-HTTP behaviour; the apex SPF record; the 18 undecided hosts | Bioconductor core team; no person named | [DNS runbook, open questions](../records/dns-cutover.md#open-questions-for-the-core-team) |
 | Registry switch: lagging versions, stale binaries, mirror operators, documentation files | Not named | [Registry switch, decisions needed](../plans/registry-switch.md#decisions-needed) |
-| Build home for annotation, experiment-data and workflow packages | Bioconductor core team with the r-universe track; no person named | [Roadmap M2](https://seandavi.github.io/bioc-infrastructure/roadmap.html) |
-| Download statistics surface and continuity | Not named | [Roadmap M2](https://seandavi.github.io/bioc-infrastructure/roadmap.html) |
-| Search design | Not named | [Roadmap M3](https://seandavi.github.io/bioc-infrastructure/roadmap.html) |
+| Build home for annotation, experiment-data and workflow packages | Bioconductor core team with the r-universe track; no person named | [Roadmap M2](../plans/roadmap.md) |
+| Download statistics surface and continuity | Not named | [Roadmap M2](../plans/roadmap.md) |
+| Search design | Not named | [Roadmap M3](../plans/roadmap.md) |
 | Whether to point website reports filed in Bioconductor/bioconductor.org to this repo | Bioconductor core team | [bioc-infrastructure#43](https://github.com/seandavi/bioc-infrastructure/issues/43) |
 
 <a id="risks"></a>
@@ -266,7 +266,7 @@ page names nobody who decides.
    stop reaching `bioconductor.org` and no failure issue is filed. The site keeps serving
    what is in R2.
 4. **master is still in the path.** It is the source of every package update. (`/packages/stats/`
-   no longer is: it is served from R2.) It retires only after [M2](https://seandavi.github.io/bioc-infrastructure/roadmap.html).
+   no longer is: it is served from R2.) It retires only after [M2](../plans/roadmap.md).
 5. **No rollback has been rehearsed.** The steps above are written from the code and the
    cutover runbook. The DNS rollback target lasts only while the record freeze and the
    legacy servers do.

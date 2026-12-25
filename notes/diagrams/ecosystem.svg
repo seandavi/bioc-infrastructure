@@ -18,21 +18,21 @@ a.eco-node{cursor:pointer}a.eco-node:hover .box,a.eco-node:focus .box{stroke-wid
 
 <!-- Domains column -->
 <text x="20" y="64" class="eco-h">Domain names</text>
-<a href="how-it-works.html#hosts" class="eco-node"><title>Production hostnames, answered by the bioc-site Worker</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#hosts" class="eco-node"><title>Production hostnames, answered by the bioc-site Worker</title>
 <rect x="20" y="75" width="230" height="50" rx="6" class="eco-dom eco-box"/><text x="32" y="96" class="eco-t">bioconductor.org · www.</text><text x="32" y="114" class="eco-s">production (Cloudflare zone + WAF)</text>
 </a>
-<a href="how-it-works.html#hosts" class="eco-node"><title>Same content as production</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#hosts" class="eco-node"><title>Same content as production</title>
 <rect x="20" y="135" width="230" height="50" rx="6" class="eco-dom eco-box"/><text x="32" y="156" class="eco-t">next.bioconductor.org</text><text x="32" y="174" class="eco-s">same content as production</text>
 </a>
-<a href="how-it-works.html#hosts" class="eco-node"><title>Pull request previews</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#hosts" class="eco-node"><title>Pull request previews</title>
 <rect x="20" y="195" width="230" height="50" rx="6" class="eco-dom eco-box"/><text x="32" y="216" class="eco-t">bioc-dev.cancerdatasci.org</text><text x="32" y="234" class="eco-s">PR previews at /_pr/&lt;n&gt;/</text>
 </a>
-<a href="propagation-gate.html" class="eco-node"><title>The registry's own repository host</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/propagation-gate.md" class="eco-node"><title>The registry's own repository host</title>
 <rect x="20" y="255" width="230" height="50" rx="6" class="eco-dom eco-box"/><text x="32" y="276" class="eco-t">bioc-registry.seandavi.workers.dev</text><text x="32" y="294" class="eco-s">gated R repos · not serving bioconductor.org</text>
 </a>
 
 <!-- Workers -->
-<a href="how-it-works.html#serving" class="eco-node"><title>How a request is answered</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#serving" class="eco-node"><title>How a request is answered</title>
 <rect x="320" y="85" width="260" height="110" rx="6" class="eco-wk eco-box"/>
 <text x="332" y="106" class="eco-h">Worker: bioc-site</text>
 <text x="332" y="126" class="eco-s">repo bioc-edge · build first, then mirror</text>
@@ -40,20 +40,20 @@ a.eco-node{cursor:pointer}a.eco-node:hover .box,a.eco-node:focus .box{stroke-wid
 <text x="332" y="158" class="eco-s">cron 15 min · Workflow bioc-release-roll</text>
 <text x="332" y="174" class="eco-s">/packages/stats: from R2</text>
 </a>
-<a href="propagation-gate.html" class="eco-node"><title>The registry and the propagation gate</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/propagation-gate.md" class="eco-node"><title>The registry and the propagation gate</title>
 <rect x="320" y="255" width="260" height="95" rx="6" class="eco-wk eco-box"/>
 <text x="332" y="276" class="eco-h">Worker: bioc-registry</text>
 <text x="332" y="296" class="eco-s">repo bioc-registry · observes r-universe</text>
 <text x="332" y="312" class="eco-s">propagation gate · cron 15 min</text>
 <text x="332" y="328" class="eco-s">Workflow bioc-registry-observe</text>
 </a>
-<a href="propagation-gate.html" class="eco-node"><title>Stub that redirects to bioc-registry</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/propagation-gate.md" class="eco-node"><title>Stub that redirects to bioc-registry</title>
 <rect x="320" y="385" width="260" height="50" rx="6" class="eco-wk eco-box"/>
 <text x="332" y="406" class="eco-h">Worker: bioc-prop</text><text x="332" y="424" class="eco-s">stub, 301 → bioc-registry</text>
 </a>
 
 <!-- Buckets -->
-<a href="how-it-works.html#terms" class="eco-node"><title>The mirror and the site builds</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#terms" class="eco-node"><title>The mirror and the site builds</title>
 <rect x="650" y="85" width="260" height="110" rx="6" class="eco-bk eco-box"/>
 <text x="662" y="106" class="eco-h">R2: bioc-site (private)</text>
 <text x="662" y="126" class="eco-s">mirror: packages/, checkResults/ (~5.1 TB)</text>
@@ -61,7 +61,7 @@ a.eco-node{cursor:pointer}a.eco-node:hover .box,a.eco-node:focus .box{stroke-wid
 <text x="662" y="158" class="eco-s">preview/pr-&lt;n&gt;/ · _routes.json · _symlinks.json</text>
 <text x="662" y="174" class="eco-s">_ci/site-data.tar.zst · manifest</text>
 </a>
-<a href="propagation-gate.html" class="eco-node"><title>The registry's archive bucket</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/propagation-gate.md" class="eco-node"><title>The registry's archive bucket</title>
 <rect x="650" y="255" width="260" height="95" rx="6" class="eco-bk eco-box"/>
 <text x="662" y="276" class="eco-h">R2: bioc-prop</text><text x="662" y="296" class="eco-s">registry archive bucket</text><text x="662" y="312" class="eco-s">data/prop/{bioc,bioc-release}</text>
 </a>
@@ -82,26 +82,26 @@ a.eco-node{cursor:pointer}a.eco-node:hover .box,a.eco-node:focus .box{stroke-wid
 </a>
 
 <!-- Legacy / external -->
-<a href="how-it-works.html#terms" class="eco-node"><title>The legacy server, still producing the package repositories</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#terms" class="eco-node"><title>The legacy server, still producing the package repositories</title>
 <rect x="960" y="270" width="300" height="75" rx="6" class="eco-ext eco-box"/>
 <text x="972" y="291" class="eco-h">master.bioconductor.org</text><text x="972" y="309" class="eco-s">legacy AWS EC2 · BBS output</text><text x="972" y="325" class="eco-s">retires at parity (roadmap M2)</text>
 </a>
-<a href="how-it-works.html#publishing" class="eco-node"><title>Where most Windows and macOS binaries are built</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#publishing" class="eco-node"><title>Where most Windows and macOS binaries are built</title>
 <rect x="960" y="360" width="300" height="55" rx="6" class="eco-ext eco-box"/>
 <text x="972" y="381" class="eco-h">r-universe (bioc, bioc-release)</text><text x="972" y="399" class="eco-s">Windows/macOS binaries, metadata</text>
 </a>
-<a href="how-it-works.html#the-site" class="eco-node"><title>Upstream prose and assets</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#the-site" class="eco-node"><title>Upstream prose and assets</title>
 <rect x="960" y="430" width="300" height="55" rx="6" class="eco-ext eco-box"/>
 <text x="972" y="451" class="eco-h">Bioconductor/bioconductor.org</text><text x="972" y="469" class="eco-s">git: prose, assets (upstream content)</text>
 </a>
 
 <!-- Jobs -->
 <text x="20" y="583" class="eco-h" style="display:none">Jobs and CI (outside Cloudflare)</text>
-<a href="how-it-works.html#publishing" class="eco-node"><title>Hourly copy of master into R2</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#publishing" class="eco-node"><title>Hourly copy of master into R2</title>
 <rect x="20" y="560" width="270" height="70" rx="6" class="eco-job eco-box"/>
 <text x="32" y="581" class="eco-h">bioc-sync · bioc-reconcile</text><text x="32" y="599" class="eco-s">systemd on onclappc02 · hourly / Sun 04:00</text><text x="32" y="615" class="eco-s">rsync master → upload R2 → purge 4 hosts</text>
 </a>
-<a href="how-it-works.html#the-site" class="eco-node"><title>Site build and publish</title>
+<a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/how-it-works.md#the-site" class="eco-node"><title>Site build and publish</title>
 <rect x="310" y="560" width="270" height="70" rx="6" class="eco-job eco-box"/>
 <text x="322" y="581" class="eco-h">bioc-website CI (Astro)</text><text x="322" y="599" class="eco-s">GitHub Actions · every push / PR</text><text x="322" y="615" class="eco-s">+ bioc-site-refresh every 20 min</text>
 </a>

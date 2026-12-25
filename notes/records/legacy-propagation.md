@@ -7,7 +7,7 @@
 >
 > A dated snapshot kept as history, not a live view of the current system: corrected if
 > wrong, but not updated to track the estate. The rule that decides what the *new* system
-> publishes is on [the propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html); this page describes the gate
+> publishes is on [the propagation gate](../ops/propagation-gate.md); this page describes the gate
 > that still feeds `bioconductor.org`, and the constraints any replacement inherits from it.
 
 > [!NOTE]
@@ -157,7 +157,7 @@ does not:
 
 | Hook rule | BiocCheck | Covered? |
 |---|---|---|
-| 5,242,880-byte file limit | `.MAX_FILE_SIZE <- 5e+6L`, emits **WARNING** | No — different threshold, different severity, and [it does not fire at all on tarball input](https://seandavi.github.io/bioc-infrastructure/r-universe-size-limits.html#bioconductors-own-size-rules-are-silent-in-this-pipeline), which is how r-universe runs it |
+| 5,242,880-byte file limit | `.MAX_FILE_SIZE <- 5e+6L`, emits **WARNING** | No — different threshold, different severity, and [it does not fire at all on tarball input](r-universe-size-limits.md#bioconductors-own-size-rules-are-silent-in-this-pipeline), which is how r-universe runs it |
 | version parity | `checkVersionNumber()`, emits **WARNING** | Partial and weaker |
 | x unchanged, y unchanged, z non-decreasing | — | **No.** Structurally impossible: BiocCheck never sees the previous version |
 | merge markers | — | No |
@@ -173,7 +173,7 @@ uses `5 * 1024 * 1024`, matching the hook exactly.
 
 > [!NOTE]
 > Written 2026-08-04, before the pilot existed. Kept because it records the reasoning; the
-> [pilot gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html) that was actually built is a Cloudflare Worker, not this
+> [pilot gate](../ops/propagation-gate.md) that was actually built is a Cloudflare Worker, not this
 > workflow, and differs in the ways that page lists.
 
 Given the above, the job is a **reconciler over metadata**, not a check farm: no matrix, no
@@ -230,4 +230,4 @@ Shadow first, and let the divergence data decide whether reference mode is safe.
 - `Bioconductor/BiocCheck` — `R/checks.R`, `R/checkDESCRIPTION.R`; `Bioconductor/BiocContributions` — `scripts/validate.py`
 - [`r-universe-org/frontend`](https://github.com/r-universe-org/frontend) — `routes/packages.js`, `routes/universe.js`; [`r-universe-org/workflows`](https://github.com/r-universe-org/workflows) — `build.yml`, `deploy.yml`; `r-universe-org/control-room` — `sync.yml`, `rebuilds.yml`
 - Live endpoints, 2026-08-04: `bioc-release.r-universe.dev/api/{packages,files}`, `bioc.r-universe.dev/api/packages/limma`, `bioconductor.org/checkResults/3.23/bioc-LATEST/BUILD_STATUS_DB.txt`
-- Related: [The propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html) (new system), [Builder Transition](builder-transition.md), [VIEWS & r-universe](views-and-r-universe.md), [Decommission Plan](../plans/decommission-plan.md)
+- Related: [The propagation gate](../ops/propagation-gate.md) (new system), [Builder Transition](builder-transition.md), [VIEWS & r-universe](views-and-r-universe.md), [Decommission Plan](../plans/decommission-plan.md)

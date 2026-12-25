@@ -53,7 +53,7 @@ r-universe (binaries), and reach R2 through the hourly `bioc-sync` from
 master.bioconductor.org. The registry path above publishes only at the
 registry's own host; switching to it is the
 [registry switch](../plans/registry-switch.md) plan. The production path is on
-[how bioconductor.org works](https://seandavi.github.io/bioc-infrastructure/how-it-works.html#publishing).
+[how bioconductor.org works](how-it-works.md#publishing).
 
 Reading a red badge:
 

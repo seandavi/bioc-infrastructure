@@ -1,6 +1,5 @@
 ---
 title: "Reporting a problem"
-date: 2026-09-30
 ---
 
 If something on `bioconductor.org` is broken, slow, missing or different from before,
@@ -18,9 +17,7 @@ bioc-infrastructure repo, so you don't need to know which part of the system is 
 | How to use a package | The [Bioconductor support site](https://support.bioconductor.org) |
 | The wording of a page on bioconductor.org | [Bioconductor/bioconductor.org issues](https://github.com/Bioconductor/bioconductor.org/issues); the prose still lives there |
 
-A page that looks out of date may be a stale copy at the edge. The
-[edge cache](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md) page shows how to tell from the response headers; report it either
-way, with those headers if you have them.
+A page that looks out of date may be a stale copy. [How old can it be?](how-it-works.qmd#how-old) says what is normal.
 
 ## How triage works
 
@@ -30,15 +27,7 @@ way, with those headers if you have them.
   is no on-call rotation.
 - A report is moved to the repo that owns it
   (bioc-edge for serving, caching and the sync; bioc-website for how pages render;
-  bioc-registry for the registry), or fixed with a linked pull request and closed here. For
-  example, [#47](https://github.com/seandavi/bioc-infrastructure/issues/47) (the About page
-  showing HTML as code) was filed on 2026-09-29 and closed the same day by
-  [bioc-website#32](https://github.com/seandavi/bioc-website/pull/32).
-
-On 2026-09-30, three reports were open
-([`label:report`](https://github.com/seandavi/bioc-infrastructure/issues?q=is%3Aissue+label%3Areport)).
-A written triage protocol and automated first-pass triage are planned in
-[bioc-infrastructure#43](https://github.com/seandavi/bioc-infrastructure/issues/43), not built.
+  bioc-registry for the registry), or fixed with a linked pull request and closed here.
 
 ## Security {#security}
 

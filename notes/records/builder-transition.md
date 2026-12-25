@@ -6,7 +6,7 @@
 > **Part of the migration record**
 >
 > A dated snapshot kept as history, not a live view of the current system: corrected if
-> wrong, but not updated to track the estate. The [overview](https://seandavi.github.io/bioc-infrastructure/index.html) links the reference
+> wrong, but not updated to track the estate. The [overview](../ops/estate.md) links the reference
 > pages that describe the replacement itself.
 
 Bioconductor's package build and check infrastructure is in the middle of a transition away

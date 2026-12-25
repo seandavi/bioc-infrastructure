@@ -6,7 +6,7 @@
 > **Part of the migration record**
 >
 > A dated snapshot kept as history, not a live view of the current system: corrected if
-> wrong, but not updated to track the estate. The [overview](https://seandavi.github.io/bioc-infrastructure/index.html) links the reference
+> wrong, but not updated to track the estate. The [overview](../ops/estate.md) links the reference
 > pages that describe the replacement itself.
 
 The package landing pages are the largest part of bioconductor.org — roughly 92,000 of them
@@ -27,9 +27,9 @@ build-system picture.
 > still has no independent path for the *published* series, but the replacement logging that
 > would feed an independent one is now live: the new serving stack records every request with
 > CloudFront-compatible fields, both eras are queryable through one normalizing view, and
-> delivery is gap-alerted — see [Download Stats](https://seandavi.github.io/bioc-infrastructure/download-stats.html). Forward-looking, the
+> delivery is gap-alerted — see [Download Stats](download-stats.md). Forward-looking, the
 > propagation pipeline also supplies software-package metadata and artifacts directly (see
-> [the propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html)), which is how the prototype next-generation
+> [the propagation gate](../ops/propagation-gate.md)), which is how the prototype next-generation
 > landing pages are fed.
 
 ## The short version
@@ -105,7 +105,7 @@ VPC-private host, reachable only because master reverse-proxies
 `/packages/stats/` to it. Retiring master takes the stats offline while the application
 carries on running. Its own upstream is CloudFront logs in an S3 bucket — and moving traffic
 to Cloudflare stops those logs being produced at all. See
-[Download Stats](https://seandavi.github.io/bioc-infrastructure/download-stats.html) for how that pipeline works and where it is
+[Download Stats](download-stats.md) for how that pipeline works and where it is
 currently producing wrong numbers.
 
 **Repository artifacts have an origin, just not one we have wired up.** `MD5sum` and the

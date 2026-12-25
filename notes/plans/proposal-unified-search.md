@@ -112,10 +112,10 @@ means adding one producer or one consumer, not changing the others. See
 | When the grant was written (2023) | Now (2026-10) |
 |---|---|
 | Site search: legacy Solr. The grant's own baseline: "edgeR" returned more than 7,500 results with no way to refine them | Solr retired (`/solr` returns 404). [Pagefind](../ops/astro-site-build.md) runs in the browser over a static index built with the site. It covers release package names, titles and descriptions, and the prose pages |
-| Site on AWS servers (master, staging) | Static Astro build in R2, served by a Cloudflare Worker since 2026-09-28 ([how it works](https://seandavi.github.io/bioc-infrastructure/how-it-works.html)) |
+| Site on AWS servers (master, staging) | Static Astro build in R2, served by a Cloudflare Worker since 2026-09-28 ([how it works](../ops/how-it-works.md)) |
 | support.bioconductor.org (Biostar) | Being replaced by a new Discourse site, starting from scratch |
 | code.bioconductor.org (code search, devel branch only) | Certificate expired 2026-08-30; not usable |
-| Package metadata spread across the build system, VIEWS and BiocPkgTools | [bioc-registry](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html) observes r-universe, gates propagation, and publishes an index plus Parquet |
+| Package metadata spread across the build system, VIEWS and BiocPkgTools | [bioc-registry](../ops/propagation-gate.md) observes r-universe, gates propagation, and publishes an index plus Parquet |
 | Funding to come from the Authors@R `fnd` role | Only 146 of 3,790 packages declare `fnd`. Publication-linked grants already cover more ([below](#funding-data)) |
 | LLMs as an optional component | AI assistants and crawlers are regular clients of the site ([Figure 1](#fig-traffic-mix)) |
 | No search analytics | Every request is logged ([ADR 0003](../adr/0003-request-logging-after-the-cloudflare-cutover.md)). Queries typed into the Pagefind box are not |
@@ -225,7 +225,7 @@ None of these modules was built under the grant. They are what a search effort w
 
 ![A registry propagation is the event; CI rebuilds the website (pages, Pagefind shards, sitemap, JSON-LD) and the package finder's Parquet, and bioc-intelligence refreshes its marts. Everything lands as immutable files on R2 served by the edge; rollback moves a pointer.](../diagrams/unified-search/index-lifecycle-light.svg)
 
-*Figure 3. Index lifecycle. A propagation in bioc-registry (green) is the event every consumer keys off. CI rebuilds the site and its indexes (blue); the finder extract and intelligence marts (violet) refresh from the same event. The outputs are immutable files on R2, so rolling back is moving a pointer, as it already is for the [site build](https://seandavi.github.io/bioc-infrastructure/how-it-works.html). Nothing scrapes bioconductor.org.*
+*Figure 3. Index lifecycle. A propagation in bioc-registry (green) is the event every consumer keys off. CI rebuilds the site and its indexes (blue); the finder extract and intelligence marts (violet) refresh from the same event. The outputs are immutable files on R2, so rolling back is moving a pointer, as it already is for the [site build](../ops/how-it-works.md). Nothing scrapes bioconductor.org.*
 
 ## Personas
 
@@ -342,7 +342,7 @@ reading files instead of scraping websites.
 *Figure 5. The cost and upkeep ladder, qualitative. Each row is a way to deliver part of search, ordered from least to most to run. "Standing cost" is what it costs when nobody is using it; "Upkeep" is the work that comes back every month. Green: in scope; blue: when a need is shown; amber: only if the test set shows a gain; coral: out of scope.*
 
 The new stack serves bioconductor.org for roughly $240–500 a month, against about $5,000 for
-the AWS estate it replaces ([costs](https://seandavi.github.io/bioc-infrastructure/improvements.html)). A managed search cluster would add a
+the AWS estate it replaces ([costs](../records/improvements.md)). A managed search cluster would add a
 standing monthly bill of its own, plus patching, upgrades and someone on call. It would do
 that for a site whose search traffic Pagefind already handles from static files
 ([Table 2](#tbl-search-use)). That is why running one is out of scope for this effort. It isn't ruled out
@@ -479,7 +479,7 @@ Compared with today:
 6. **Data and agent access:** documented Parquet, `llms.txt` for package and vignette pages,
    events, and an MCP server once the persona work shows demand.
 
-The search design ADR on the [roadmap](https://seandavi.github.io/bioc-infrastructure/roadmap.html) (M3) should record the decisions taken here.
+The search design ADR on the [roadmap](roadmap.md) (M3) should record the decisions taken here.
 
 ## Open questions
 

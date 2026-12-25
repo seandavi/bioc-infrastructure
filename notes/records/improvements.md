@@ -1,15 +1,14 @@
----
-title: "What the new site has changed"
-date: 2026-09-28
----
+# What the new site has changed
 
-::: {.callout-note}
-## A running record
-These are the stories of what moving bioconductor.org onto the new stack has made better, and
-what it has made possible that wasn't before. Each one says how far along it is. Some are
-done and measured, some are measured but not yet realized, and some are just started. Where a
-number is a projection rather than a measurement, it says so. New stories go at the top.
-:::
+*2026-09-28*
+
+> [!NOTE]
+> **A running record**
+>
+> These are the stories of what moving bioconductor.org onto the new stack has made better, and
+> what it has made possible that wasn't before. Each one says how far along it is. Some are
+> done and measured, some are measured but not yet realized, and some are just started. Where a
+> number is a projection rather than a measurement, it says so. New stories go at the top.
 
 ## Watching the logs caught a crawler eating three quarters of the site
 
@@ -69,7 +68,7 @@ full day's comparison will replace them.
 ## Costs: about $5,000 a month down to a couple of hundred
 
 *Status: projected, and re-estimated 2026-09-28 from the first hours of production traffic.
-The Cloudflare side is running now; the AWS side retires at [milestone M2](roadmap.qmd), so
+The Cloudflare side is running now; the AWS side retires at [milestone M2](../plans/roadmap.md), so
 today we pay for both. Prices are Cloudflare's published list prices, not a bill.*
 
 The legacy estate costs about $5,000 a month in AWS: CloudFront, the S3 bucket, and the master
@@ -87,7 +86,7 @@ a month. Most of that is R2 reads, about 800 million a month, and the crawler ca
 those: its 404s each cost a few storage lookups. Without the crawler it is roughly $240 a
 month. Caching 404s, which are now the largest source of storage reads, should bring it to
 around $170, still falling as the edge caches fill. So the honest figure is a couple of
-hundred dollars a month, not $80, against $5,000. The [overview](index.qmd#two-costs-not-one)
+hundred dollars a month, not $80, against $5,000. The [overview](../ops/estate.md#two-costs-not-one)
 has the AWS breakdown.
 
 Since 2026-10-02 we also record what both providers actually bill, day by day, so this
@@ -138,7 +137,7 @@ classification. Published statistics still come from the legacy pipelines.*
 Bioconductor's download statistics have never filtered bots. The legacy code has a list of
 known crawlers and build-node addresses, and the checks that use them are commented out; the
 newer system never reads the user agent at all. The
-[download statistics page](download-stats.qmd) shows what that costs. In August and September
+[download statistics page](download-stats.md) shows what that costs. In August and September
 2025, downloads roughly quadrupled while the number of distinct clients didn't move: CI and
 container builds reinstalling the same base packages. Those two months are still inflated in
 every published table and in the ranking behind each package's `Rank`. Separately, a quarter

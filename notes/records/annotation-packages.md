@@ -1,7 +1,6 @@
----
-title: "Where Annotation Packages Come From"
-date: 2026-12-24
----
+# Where Annotation Packages Come From
+
+*2026-12-24*
 
 Most annotation packages are not in Bioconductor's manifest and are not built by the build
 system. They are built elsewhere and copied into the package repository by hand. Of the 929
@@ -15,7 +14,9 @@ place the others are kept up to date
 Numbers on this page were measured on 2026-12-24 with
 [`evidence/annotation-sources.py`](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/evidence/annotation-sources.py).
 
-## The gap {#gap}
+<a id="gap"></a>
+
+## The gap
 
 "The manifest" here is `data-annotation.txt` in Bioconductor's
 [admin/manifest](https://git.bioconductor.org/admin/manifest), the list the build system reads.
@@ -30,7 +31,7 @@ Numbers on this page were measured on 2026-12-24 with
 One package is listed but not published: `JASPAR`, in 3.24. None of the unlisted packages has a
 `git_url` in `VIEWS`, in any of the five versions.
 
-## Two ways in {#two-ways-in}
+## Two ways in
 
 1. **Through git and the manifest.** The Bioconductor Build System (BBS) builds the packages
    listed in `data-annotation.txt`, and propagation copies the results into the repository.
@@ -46,7 +47,9 @@ still says:
 > Change this to "FALSE" when all data annotation packages are in the manifest and thus are going
 > thru the "data-annotation" builds.
 
-## Who builds the unlisted packages {#who-builds}
+<a id="who-builds"></a>
+
+## Who builds the unlisted packages
 
 From the README of the
 [BioconductorAnnotationPipeline](https://github.com/Bioconductor/BioconductorAnnotationPipeline),
@@ -71,7 +74,9 @@ changed, or that first appeared, between 3.21 and 3.24.
 So 814 of the 876 are the same version in all four releases: files carried forward, not
 packages anyone is rebuilding.
 
-## What this means for the new stack {#consequences}
+<a id="consequences"></a>
+
+## What this means for the new stack
 
 - **The manifest is not an inventory of annotation.** Anything that takes its package list from
   the manifest, including the YAML mirror in
@@ -86,7 +91,7 @@ packages anyone is rebuilding.
   whoever builds them to upload the result
   ([#166](https://github.com/seandavi/bioc-infrastructure/issues/166)).
 
-## Open questions {#open-questions}
+## Open questions
 
 For the core team; nothing we found in public answers them:
 

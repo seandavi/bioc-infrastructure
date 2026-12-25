@@ -22,7 +22,7 @@ That objection is correct in direction. It has not been correct in magnitude, in
 direction, because nobody had measured the corpus. This page measures it. What the limit
 precisely is, where it is enforced, and how it relates to GitHub's and Bioconductor's own size
 rules is a separate question, answered in [Size limits in the r-universe
-build](https://seandavi.github.io/bioc-infrastructure/r-universe-size-limits.html) — in short, it is 100 MiB rather than 100 MB, it applies
+build](r-universe-size-limits.md) — in short, it is 100 MiB rather than 100 MB, it applies
 independently to the source package and to each binary, and it is r-universe's own policy
 rather than a GitHub constraint.
 

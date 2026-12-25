@@ -38,7 +38,7 @@ and commit match what the BBS host `nebbiolo1` built ([legacy propagation](../re
 Anyone installing from source (Linux, most CI, containers) gets BBS tarballs.
 
 Separately, the registry already runs a complete r-universe-built repository, gated by its own
-[propagation gate](https://seandavi.github.io/bioc-infrastructure/propagation-gate.html), at
+[propagation gate](../ops/propagation-gate.md), at
 `https://bioc-registry.seandavi.workers.dev/repo/{bioc-release,bioc}`. Nothing on
 `bioconductor.org` uses it yet. Switching `bioconductor.org` to it is the step that takes BBS
 out of the path for software packages.
@@ -185,7 +185,7 @@ Two ways to serve it:
   paths (an `rsync-filter` exclusion), and turning that exclusion off again is the rollback.
 
 This follows the rule the estate already has: producers publish into storage, and the edge
-decides what to serve ([contract 3 on the overview](https://seandavi.github.io/bioc-infrastructure/index.html#the-contracts)).
+decides what to serve ([contract 3 on the overview](../ops/estate.md#the-contracts)).
 
 ## Plan
 
