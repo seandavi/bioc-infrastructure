@@ -297,7 +297,7 @@ export const VERDICT_HELP: Record<string, string> = {
 // The propagation gate's rules, as packages/registry-next's gate names them.
 export const RULE_HELP: Record<string, string> = {
   "build-status": "The builder reported the whole build as a success. r-universe reports a failure when the source job fails, even if only on the vignettes.",
-  families: "At least one platform family passed every gating job: Linux (source and Linux x86_64), Windows x86_64 or macOS arm64, on the gating R line. Only passing families get binaries.",
+  families: "Linux passed every gating job (source and Linux x86_64) on the gating R line. Windows x86_64 and macOS arm64 may fail; only passing families get binaries. Until 2026-12-25 any one family was enough.",
   bioccheck: "BiocCheck's verdict. Advisory: shown, never blocking.",
   "version-parse": "The version is a valid R package version.",
   "version-gate": "The version is newer than the one users get now. A package never goes backwards.",

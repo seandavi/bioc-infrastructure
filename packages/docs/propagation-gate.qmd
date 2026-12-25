@@ -11,7 +11,7 @@ devel. For what holds back a version on bioconductor.org, see [Why isn't my new 
 A build is published when all of these are true:
 
 1. **The package builds**, its vignettes included.
-2. **`R CMD check` passes on at least one platform**, with the R version that this Bioconductor version uses. Notes and warnings pass. Errors do not.
+2. **`R CMD check` passes on Linux**, with the R version that this Bioconductor version uses. Notes and warnings pass. Errors do not.
 3. **The version is higher** than the published one.
 4. **Every package it needs is available**, in a version that satisfies its `DESCRIPTION`. This covers `Depends`, `Imports` and `LinkingTo`.
 
@@ -21,7 +21,7 @@ A build is published when all of these are true:
 | Windows | x86_64 |
 | macOS | arm64 |
 
-Binaries are published only for the platforms that passed. These are shown, and hold nothing back: BiocCheck, WebAssembly, checks with
+A package that fails on Windows or macOS is still published, without the binary for that platform. These are shown, and hold nothing back: BiocCheck, WebAssembly, checks with
 other R versions, and checks on other processors.
 
 A package that is held back only by rule 4 is published by itself once the package it waits for is.

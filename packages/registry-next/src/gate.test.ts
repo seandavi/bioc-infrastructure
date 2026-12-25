@@ -38,7 +38,7 @@ test("gateFamily maps BBS-equivalent configs and nothing else", () => {
   assert.equal(gateFamily("macos-release-x86_64"), null);
 });
 
-test("one passing architecture is enough, and only it passes", () => {
+test("each family passes on its own jobs", () => {
   const jobs = [
     { config: "source", r: "4.6.1", check: "OK" },
     { config: "linux-release-x86_64", r: "4.6.1", check: "ERROR" },
@@ -74,6 +74,13 @@ test("all gating jobs of a family must be clean, source counts against linux", (
     { config: "windows-release-x86_64", r: "4.6.1", check: "OK" },
   ];
   assert.deepEqual(passingFamilies(jobs, "4.6"), ["win"]);
+});
+
+test("a verdict that is missing or unknown does not pass (#282)", () => {
+  for (const check of [undefined, "", "TIMEOUT", "ok"])
+    assert.deepEqual(passingFamilies([{ config: "linux-release-x86_64", r: "4.6.1", check: "OK" }, { config: "source", r: "4.6.1", check }], "4.6"), [], String(check));
+  for (const check of ["OK", "NOTE", "WARNING"])
+    assert.deepEqual(passingFamilies([{ config: "linux-release-x86_64", r: "4.6.1", check }], "4.6"), ["linux"]);
 });
 
 test("verGt compares numerically, part by part", () => {
@@ -241,6 +248,15 @@ test("gate: families need a passing job on the gating R line; bioccheck is advis
   assert.equal(rejectedRule(gate([bcErr], { ...GATE_CFG, bioccheck: "blocking" }, {}).decisions.msdata), "bioccheck");
   assert.equal(rejectedRule(gate([cand({ build_status: "failed:build" })], GATE_CFG, {}).decisions.msdata), "build-status");
   assert.equal(rejectedRule(gate([cand({ version: "abc" })], GATE_CFG, {}).decisions.msdata), "version-parse");
+});
+
+test("gate: a package that fails on Linux does not propagate, whatever passed elsewhere; the others may fail (#283)", () => {
+  const on = (linux: string, win: string) => gate([cand({ jobs: [
+    { config: "linux-x86_64", r: "4.6.1", check: linux }, { config: "windows-release-x86_64", r: "4.6.1", check: win }] })], GATE_CFG, {}).decisions.msdata;
+  const d = on("ERROR", "OK");
+  assert.equal(rejectedRule(d), "families");
+  assert.equal(d.reasons.find((r) => r.rule === "families")!.detail, "linux did not pass on R 4.6, only win");
+  assert.deepEqual([on("WARNING", "ERROR").propagate, on("WARNING", "ERROR").archs], [true, ["linux"]]);
 });
 
 test("gate: manifest rules apply only when a manifest block is present", () => {
