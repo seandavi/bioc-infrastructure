@@ -57,7 +57,8 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/ingest.ts` | bytes into `cas/{sha256}`, and a source tarball's facts and documents out of it |
 | `src/poll.ts` | the sweep: r-universe's package records archived to `obs/` and recorded in `observations` when they changed |
 | `src/observe.ts` | an r-universe observation turned into publications (`planWave()` is the pure part) and into the build record (`jobRuns()`), and `refresh()` of versions and known names |
-| `src/waiting.ts` | r-universe's builds blocked only by a dependency: which they are, and their files copied meanwhile ([below](#builds-that-wait-for-a-dependency)) |
+| `src/waiting.ts` | r-universe's builds that the gate holds back: which they are, and their files copied meanwhile ([below](#builds-the-gate-holds-back)) |
+| `src/candidates.ts` | the newest build of each package from any trusted builder, published or not, as a repository for build jobs, and the failed builds worth another try ([below](#candidates)) |
 | `src/unresolvable.ts` | the published packages whose hard dependencies cannot be resolved, checked again when something changed; a report |
 | `src/record.ts` | build record v2, the allowlist of builders, which packages are assigned to which, and how far a record is trusted, pure |
 | `src/push.ts` | builds pushed by an allowlisted builder: the record, its files, the receipt, its jobs' logs and check output ([below](#pushing-a-build)) |
@@ -97,6 +98,9 @@ are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, th
 | `POST /gate` | Read-only, and a simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. It believes the body and looks at no build, so it does not say that a pushed build is eligible: `GET /v1/builds/{id}` does. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`, and `simulation: true`. A candidate's `origin` is `r-universe` (the default) or a builder's id; for a package [assigned](#publishing-a-pushed-build) to a builder, an `assignment` rule says that only that builder's build propagates. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
 | `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
+| `GET /api/v1/candidates/{bioc_version}` | What build jobs take dependencies from ([below](#candidates)): `{bioc_version, packages: [{package, version, builder, build_id, since}]}`, `build_id` null for r-universe's, `since` null until the repository has the version. |
+| `GET /candidates/{bioc_version}/…` | That repository's files: `PACKAGES`, `PACKAGES.gz` and `PACKAGES.rds`, and the package files they name. A minute of cache. |
+| `GET /api/v1/rebuilds/{bioc_version}` | Pushed builds that failed and have a new version of a direct dependency since: `{bioc_version, builds: [{package, version, commit, build_id, because: [{package, version, since}]}]}` ([below](#candidates)). |
 | `GET /api/v1/unresolvable/{bioc_version}` | The version's current publications whose hard dependencies (`Depends`, `Imports`, `LinkingTo`) cannot be resolved, by the gate's `deps` rule: `{bioc_version, revision, checked_at, packages: [{package, version, origin, needs}]}`, `needs` being the first requirement that is not met. A report: they stay published and listed. `packages` is null, for not known, while the version has no external names ([#286](https://github.com/seandavi/bioc-infrastructure/issues/286)). A package that needs one of these, and nothing else that is missing, is not itself listed. `revision` is the one that was checked, at the cron's last tick after a change. 404 for a version r-universe does not build, or not checked yet. |
 | `GET /api/v1/metadata/{bioc_version}/packages.json?repo=` | `packages.json` in the shape bioconductor.org publishes it for the landing pages, rendered from the current publications: one repository's with `repo`, every repository's without. Fields and omissions: [packages.json](#packagesjson). 400 for an unknown `repo`. `scripts/diff-packages-json.py` diffs it against the live file. |
 | `GET /api/v1/metadata/{bioc_version}/tree.json` | `tree.json`, the biocViews category hierarchy the package browser draws, in the shape bioconductor.org publishes it, rendered from the version's vocabulary and its current publications. See [tree.json](#treejson). 404 for a version with no vocabulary yet. |
@@ -172,7 +176,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `assignments`, `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `rewrites`, `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds`, `unresolvable`, `retention`, `store-check` and `copy`. A step that stops running stays listed
+  `candidates`, `rewrites`, `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds`, `unresolvable`, `retention`, `store-check` and `copy`. A step that stops running stays listed
   with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
@@ -194,7 +198,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   repository failed (one that waits is fine), `copy` when a file could not be copied (one r-universe no longer has is
   counted `gone`, and is fine). The code is the first failure's. `counts` per step (empty when the step threw):
   `assignments` `{assigned, changed}` (`changed` 1 when the list was not what the last tick had), `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
-  `observe` `{published, topped_up, failed, remaining}`, `rewrites` `{due, written, failed}` repositories, `dispatch/binary-check` `{pending, dispatched}`,
+  `observe` `{published, topped_up, failed, remaining}`, `candidates` `{read, changed}` source packages and packages, `rewrites` `{due, written, failed}` repositories, `dispatch/binary-check` `{pending, dispatched}`,
   `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
   `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files,
   `unresolvable` `{checked}` versions (0 when nothing changed since the last check), `retention` `{reported, due}` (`reported` 1 in the tick that made a report, and only then `due`, its objects), `store-check`
@@ -233,7 +237,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 - `pushed_builds`: `assigned`, how many packages (per version) are assigned to a builder of ours, and
   `builds`, the stored [pushed builds](#publishing-a-pushed-build) by `outcome`, null for those not
   decided. `GET /v1/builds/{id}` says why for each.
-- `waiting_copies`: per version, r-universe's builds [blocked only by a dependency](#builds-that-wait-for-a-dependency)
+- `waiting_copies`: per version, r-universe's builds [that the gate holds back](#builds-the-gate-holds-back)
   (`builds`), those with every file copied (`builds_copied`), and their files. `files_failing` are not copied yet and
   failed the last time; they are tried again. A version with none is left out.
 - `retention`: the newest reports of [the dry run](#the-dry-run), null before the first. `due` is what the policy would delete,
@@ -581,15 +585,16 @@ changed or not), and when anything but `observe()` publishes a new version of a 
 annotation import ([#230](https://github.com/seandavi/bioc-infrastructure/issues/230)). A change made while an
 `observe()` runs is planned by the one after it.
 
-### Builds that wait for a dependency
+### Builds the gate holds back
 
 [#387](https://github.com/seandavi/bioc-infrastructure/issues/387). r-universe deletes a build's files within days of
-replacing it, and a package can wait months for a dependency. So a build that passes every rule but `deps` is copied
-while it waits. Copying publishes nothing and changes no decision.
+replacing it, and a package can wait months for a dependency. So a build that is newer than what is published and that
+the gate holds back, by whatever rule ([#440](https://github.com/seandavi/bioc-infrastructure/issues/440)), is copied while
+it waits. Copying publishes nothing and changes no decision. Build jobs use the copies: [Candidates](#candidates).
 
 - **Which:** each `observe()` ends by writing `waiting_builds`, a row per build (its source package) with whether it
   still waits and since when r-universe has shown another in its place, and `waiting_files`, a row per file. The files are the source
-  package and the binaries of the families that passed, for the version's own R line. Publishing also takes
+  package and the binaries, their checks passed or not, for the version's own R line. Publishing also takes
   the binaries for other R lines and wasm; those are not copied ahead, and are missing if r-universe has lost them.
 - **The newest observation decides.** Calls can overlap; one that finishes late changes nothing here once a newer
   observation, or a later plan of the same one, is recorded.
@@ -600,12 +605,36 @@ while it waits. Copying publishes nothing and changes no decision.
 - **When the dependency arrives** the package is published as any other, and a file that is in `cas/` is not
   fetched. That needs r-universe to list the build still; a build it has replaced is not published.
 
+### Candidates
+
+[#440](https://github.com/seandavi/bioc-infrastructure/issues/440). What our builds take their Bioconductor dependencies from:
+per package the newest version from any trusted builder, whether it is published or not. The published repository cannot be
+that. Two packages that need each other's new version would hold each other back for good, as `S4Arrays` 1.15.6 and
+`HDF5Array` 1.43.3 did on 2026-12-25. It publishes nothing and changes no decision. **It is for build jobs: packages in it can be broken.**
+
+- **Which:** of a version that r-universe builds, the current publications (copies from bioconductor.org left out), the
+  [builds the gate holds back](#builds-the-gate-holds-back) once each of their files was copied or tried (one that r-universe has replaced, for
+  a day at most, until the new one is here), and the pushed builds that have
+  a source package, are of the package's own repository, and skipped nothing. The highest version is the candidate. Of equal ones a
+  pushed build comes first, because its source package is plain `R CMD build` of the commit, and of those the newest.
+- **One Bioconductor version per repository**, and only that version's builds in it.
+- **Where:** `/candidates/{bioc_version}/`, a numbered version, with `src/contrib/` and the binary directories of the version's own
+  R line. Every binary is listed whatever its checks said. A package with no Linux binary for an architecture has its source package in that
+  directory, so that R compiles it and does not take an older version's binary. Windows on ARM has no directory: R there asks for the x86_64 one.
+- **When:** the cron's step `candidates` brings the table up to date after `observe`, and [`rewrites`](#who-writes-them-and-when)
+  writes the files as those of a repository named `candidates`. A pushed build is there about 15 minutes after it is stored. The index files are written only when every file they name
+  can be served. The file of a version that was replaced stays, for jobs that have read the index before.
+- `GET /api/v1/candidates/{bioc_version}` lists them, with `since`: from when the repository had that version.
+- `GET /api/v1/rebuilds/{bioc_version}` lists the pushed builds that may end otherwise now: the newest build of its package, failed in anything but
+  BiocCheck, with a direct dependency that has had another candidate version since the build began. Another build of
+  the same version does not count, so packages that need each other come to rest. The registry starts nothing (ADR 0021): the scheduler of bioc-package-builder reads this.
+
 The cron first takes over the [assignments](#publishing-a-pushed-build) if they changed. Then it refreshes `config.yaml` when it is a day old, rewrites `versions.json` if it differs,
 then polls and observes each universe (at most 25 publications each per tick, enough for steady
 state and a release roll's rebuild wave), writes [the files that are due](#who-writes-them-and-when), [dispatches](#workflow-dispatch) the workflows that are
 due, drains the capture queue, publishes [pushed builds](#publishing-a-pushed-build), makes
 [the dry run](#the-dry-run)'s reports when they are due and copies files of
-[builds that wait](#builds-that-wait-for-a-dependency). A failed step is logged and does not stop the next; a failed poll still
+[builds the gate holds back](#builds-the-gate-holds-back). A failed step is logged and does not stop the next; a failed poll still
 observes what the last one archived. Each step's outcome is kept in `cron_state`, and the tick ends
 by writing `status.json`, which [`GET /status`](#get-status) serves; failing to record either does
 not stop the cron.

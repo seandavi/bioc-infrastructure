@@ -64,6 +64,8 @@ The registry keeps every field, also those not named here.
 | `source` | an object, [below](#source) | what was built |
 | `bioc_branch` | anything | the Bioconductor branch. † The registry files the build under the version of `source.branch`, or of this when that is missing or null |
 | `universe` | anything | the r-universe the dependencies came from: `bioc` for devel and `bioc-release` for the release, unless the run was given another |
+| `candidates` | anything | the address of the registry's [candidates](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/registry-next/README.md#candidates) that dependencies were taken from first, before `universe`; null for none |
+| `dependencies` | a list of names, to be used | the package's `Depends`, `Imports`, `LinkingTo` and `Suggests` at the commit, without `R` or versions. By it the registry says which failed builds to try again when a dependency has a new version |
 | `skip` | anything | the platforms the run was told to skip, such as `"macos docker"`; null or `""` for none |
 | `tarball` | a file, [below](#files), or null | the source package, or null when none was built |
 | `jobs` | a list of objects, [below](#jobs) | the run's jobs |

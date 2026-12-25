@@ -54,7 +54,7 @@ export type TopUp = {
 };
 export type Plan = {
   bioc_version: string; decisions: DecisionRow[]; approved: Candidate[]; topups: TopUp[];
-  waiting: Waiting[];   // what only the deps rule blocks, with the files to copy meanwhile
+  waiting: Waiting[];   // what the gate holds back, by whatever rule, with the files to copy meanwhile
 };
 
 // A publication's repository is an attribute, not part of its identity (#259): r-universe's
@@ -206,15 +206,17 @@ export function planWave(
       if (add.length || widened || moved)
         topups.push({ bioc_version, repo, package: r.Package!, publication_id: cur.publication_id, binaries: add, archs, widened, moved });
     }
-    // The gate asks about dependencies only once every other rule passed. Of the binaries, those for the
-    // version's own R line: publishing takes the other lines' and wasm too, while r-universe has them.
-    const waiting = Object.entries(decisions).filter(([, d]) => d.reasons.some((x) => x.rule === "deps" && !x.ok))
-      .map(([name, d]): Waiting => {
+    // Whatever rule holds it back, but the version's: a build no newer than what is published adds nothing. Of the
+    // binaries, those for the version's own R line, checks passed or not, for the candidates (candidates.ts):
+    // publishing takes the other lines' and wasm too, while r-universe has them.
+    const waiting = Object.entries(decisions)
+      .filter(([, d]) => !d.propagate && d.reasons.some((x) => x.rule === "version-gate" && x.ok))
+      .map(([name]): Waiting => {
         const r = recs.get(name)!;
-        const bins = binaryArtifacts(name, r.Version!, r._binaries, d.archs).map(binaryIn)
+        const binaries = binaryArtifacts(name, r.Version!, r._binaries, GATE_FAMILIES).map(binaryIn)
           .filter((b) => b.os !== "wasm" && b.r_minor === r_minor);
         return { bioc_version, package: name, version: r.Version!, src_sha256: r._sha256!,
-          files: [...new Set([r._sha256!, ...bins.map((b) => b.sha256)])] };
+          files: [...new Set([r._sha256!, ...binaries.map((b) => b.sha256)])], detail: { description: describe(r), binaries } };
       });
     plans.push({ bioc_version, decisions: recorded, approved: depOrder(candidates), topups, waiting });
   }

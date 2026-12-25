@@ -35,8 +35,9 @@ const oneBuilder = (sql: Db, id: ReturnType<Db>) => sql`coalesce(${sql.json(REPO
 // | a file of a pushed build         | a newer build with files, of the same builder, package and version, |
 // |                                  | replaces it; or, for a build that only waits for a dependency, its  |
 // |                                  | Bioconductor version closes: the next one is released               |
-// | a file of an r-universe build    | the same: r-universe shows another build in its place; or, while it |
-// | that waited, copied or not       | only waits for a dependency, its Bioconductor version closes        |
+// | a file of an r-universe build    | the same: r-universe shows another build in its place; or, while    |
+// | that waited, copied or not       | the gate holds it back, its Bioconductor version closes             |
+// | a file of a candidate            | never: another build takes the candidate's place first              |
 //
 // The same builder: renamed or not (oneBuilder()). Age alone never makes a file due, nor does a build that
 // failed without files replace one. binary_checks also refers to files, but holds none: a check is a record
@@ -77,10 +78,12 @@ const filesDue = (sql: Db, at: Date) => sql`with builds as (
     refs as (
       select src_sha256 as sha256, null as builder, null::timestamptz as since, null as reason from package_versions
       union all select sha256, null, null, null from archive_views where sha256 is not null
+      union all select src_sha256, null, null, null from candidates
+      union all select x->>'sha256', null, null, null from candidates, jsonb_array_elements(binaries) x
       union all select a.sha256, p.origin, p.superseded_at, 'a newer version was published'
         from published_artifacts a join publications p on p.id = a.publication_id where a.sha256 is not null
       union all select ref, builder, least(replaced, closed), case when replaced <= closed or closed is null
-          then 'a newer build replaced it' else 'waited for a dependency until its Bioconductor version closed' end
+          then 'a newer build replaced it' else 'waited until its Bioconductor version closed' end
         from build_refs),
     free as (
       select sha256, max(since) as since, (array_agg(builder order by since desc, builder))[1] as builder,

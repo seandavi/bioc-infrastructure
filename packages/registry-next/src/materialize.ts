@@ -13,15 +13,15 @@ import { gateFamily } from "./gate.ts";
 import { archivedSources, biocVersion, biocVersions, branchOf, checkRows, repoRows, setPointersPending } from "./store.ts";
 import type { ArchivedSource, RepoRow } from "./store.ts";
 
-const TEXT = "text/plain; charset=utf-8";
+export const TEXT = "text/plain; charset=utf-8";
 const enc = new TextEncoder();
 
-const gzip = async (b: Uint8Array) =>
+export const gzip = async (b: Uint8Array) =>
   new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
 
 // Writes only when the md5 differs from the stored etag (R2's etag of a plain put is the md5),
 // so an unchanged file keeps its etag and downstream caches stay valid.
-async function put(bucket: R2Bucket, key: string, body: string | Uint8Array, contentType: string, written: string[]) {
+export async function put(bucket: R2Bucket, key: string, body: string | Uint8Array, contentType: string, written: string[]) {
   const bytes = typeof body === "string" ? enc.encode(body) : body;
   const have = await bucket.head(key);
   if (have?.etag === createHash("md5").update(bytes).digest("hex")) return;
@@ -32,7 +32,7 @@ async function put(bucket: R2Bucket, key: string, body: string | Uint8Array, con
 // The directories binaries land in. An arch-less mac or Linux binary serves
 // both arches; one with no R version, or a Linux one with no distro, has no directory.
 type Slot = Pick<RepoRow["binaries"][number], "os" | "r_minor" | "arch" | "distro">;
-function binaryDirs(binaries: Slot[]): string[] {
+export function binaryDirs(binaries: Slot[]): string[] {
   return binaries.flatMap((b) => {
     const v = rMinor(b.r_minor);
     if (!v) return [];

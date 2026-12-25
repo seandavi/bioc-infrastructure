@@ -1,16 +1,20 @@
-// r-universe's builds that pass every rule but `deps`, copied while they wait for the dependency (#387):
-// r-universe deletes a build's files within days of replacing it, and a dependency can take months.
+// r-universe's builds that the gate holds back, for a dependency (#387) or by any other rule (#440), copied while
+// they wait: r-universe deletes a build's files within days of replacing it, a dependency can take months, and
+// build jobs use them meanwhile (candidates.ts).
 // observe() says which they are; the cron copies their files last in a tick, a few at a time. Nothing here
 // publishes or decides anything. When the dependency comes, observe() publishes the package as any other,
 // and storeObject() finds the files already here.
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
+import type { Desc } from "./gate.ts";
 import { openArtifact, storeObject } from "./ingest.ts";
 import { COPIES } from "./observe.ts";
+import type { BinaryIn } from "./store.ts";
 
 type BuildKey = { bioc_version: string; package: string; src_sha256: string };
 // `files`: the sha256 of the source package and of each binary to keep with it.
-export type Waiting = BuildKey & { version: string; files: string[] };
+// `detail`: what a repository index needs to list the build.
+export type Waiting = BuildKey & { version: string; files: string[]; detail: { description: Desc; binaries: BinaryIn[] } };
 
 // What an observation says of waiting builds: `shown` is the build r-universe has now of every package it
 // showed, `waiting` those that wait. A build is replaced when r-universe shows another in its place, whatever
@@ -28,7 +32,7 @@ export async function recordWaiting(
     if ((await tx`select 1 from observations o join observations n using (universe)
       where (o.universe, o.digest) = (${o.universe}, ${o.digest}) and n.waiting_at is not null
         and (n.obs_ts, n.seen_at, n.waiting_at) > (o.obs_ts, o.seen_at, ${o.planned_at}::timestamptz) limit 1`).length) return;
-    const w = tx`jsonb_to_recordset(${tx.json(waiting)}) as w(bioc_version text, package text, version text, src_sha256 text, files jsonb)`;
+    const w = tx`jsonb_to_recordset(${tx.json(waiting)}) as w(bioc_version text, package text, version text, src_sha256 text, files jsonb, detail jsonb)`;
     await tx`with s as (
         select s.*, exists (select 1 from ${w} where (w.bioc_version, w.package, w.src_sha256) = (s.bioc_version, s.package, s.src_sha256)) as waits
         from jsonb_to_recordset(${tx.json(shown)}) as s(bioc_version text, package text, src_sha256 text))
@@ -36,8 +40,10 @@ export async function recordWaiting(
         replaced_at = case when b.src_sha256 <> s.src_sha256 then coalesce(b.replaced_at, now()) end
       from s where (b.bioc_version, b.package) = (s.bioc_version, s.package)
         and (b.waiting, b.replaced_at is null) is distinct from (b.src_sha256 = s.src_sha256 and s.waits, b.src_sha256 = s.src_sha256)`;
-    await tx`insert into waiting_builds (bioc_version, package, src_sha256, version)
-      select w.bioc_version, w.package, w.src_sha256, w.version from ${w} on conflict do nothing`;
+    await tx`insert into waiting_builds (bioc_version, package, src_sha256, version, detail)
+      select w.bioc_version, w.package, w.src_sha256, w.version, w.detail from ${w}
+      on conflict (bioc_version, package, src_sha256) do update set detail = excluded.detail
+      where waiting_builds.detail is distinct from excluded.detail`;
     await tx`delete from waiting_files f using ${w} where (f.bioc_version, f.package, f.src_sha256) = (w.bioc_version, w.package, w.src_sha256)
       and f.sha256 is null and not w.files ? f.wanted and not exists (select 1 from cas_objects c where c.sha256 = f.wanted)`;
     await tx`insert into waiting_files (bioc_version, package, src_sha256, wanted)

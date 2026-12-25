@@ -651,6 +651,32 @@ create table repo_writer (
 );
 `,
   },
+  {
+    id: "0029_candidates",
+    sql: `
+-- What a repository index needs to list a waiting build (waiting.ts, #440): {description, binaries}. Null for one
+-- recorded before this, until its universe is next observed.
+alter table waiting_builds add column detail jsonb;
+-- The fields a repository index needs of a pushed build's source package, read from it once it is wanted
+-- (candidates.ts): null until then, {} when it cannot be used.
+alter table build_runs add column description jsonb;
+-- The build of each package that build jobs take dependencies from (candidates.ts): the newest version from any
+-- trusted builder, whatever the gate says. build_id is a pushed build's. since: from when the repository's files had this version, null
+-- until they do; another build of the same version does not change it.
+create table candidates (
+  bioc_version text not null references bioc_versions,
+  package      text not null,
+  version      text not null,
+  builder      text not null,
+  build_id     text,
+  src_sha256   text not null references cas_objects,
+  description  jsonb not null,
+  binaries     jsonb not null,
+  since        timestamptz,
+  primary key (bioc_version, package)
+);
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so

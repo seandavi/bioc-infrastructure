@@ -14,6 +14,7 @@ import type { Env } from "./db.ts";
 import { PAGES_PER_TICK, checkStore, reportDue } from "./cleanup.ts";
 import { COPY_UNTIL_MS, FILES_PER_TICK, FILE_SUBREQUESTS, copyWaiting } from "./waiting.ts";
 import { WRITES_SUBREQUESTS, writeDue } from "./due.ts";
+import { refreshCandidates } from "./candidates.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
 import { materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
@@ -308,6 +309,8 @@ export async function cron(base: Env, limit = 25): Promise<void> {
     }
     // What the steps from the drain on may spend, less what those have to have that come after it.
     const spare = () => Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - PAGES_PER_TICK - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    // After observe, for what it published, and before the files are written.
+    await step(sql, "candidates", () => refreshCandidates(env.BUCKET, sql), (r) => ok(r));
     // After observe, for what it published, and before the dispatches, whose workflows read these files. What a later
     // step changes is for the next tick: a build that takes the invocation down (below) must not take the files with it.
     await step(sql, "rewrites", () => writeDue(env.BUCKET, sql, Math.min(WRITES_SUBREQUESTS, spare())), (r) => {

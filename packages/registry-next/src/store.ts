@@ -956,7 +956,7 @@ export async function statusSnapshot(sql: Db) {
   // is not assigned to their builder. A published one counts once its files are written.
   const pushed = await sql`select outcome, count(*)::int as count from build_runs
     where status = 'stored' and received_at is not null group by 1 order by 1`;
-  // r-universe's builds that wait for a dependency alone, and how far copying their files is (waiting.ts).
+  // r-universe's builds that the gate holds back, and how far copying their files is (waiting.ts).
   const waiting_copies = await sql`select bioc_version, count(*)::int as builds,
       count(*) filter (where f.copied = f.files)::int as builds_copied, sum(f.files)::int as files,
       sum(f.copied)::int as files_copied, sum(f.failing)::int as files_failing, sum(f.bytes)::float8 as bytes_copied
