@@ -17,15 +17,16 @@ For maintainers who quote the numbers at [bioconductor.org/packages/stats](https
 - **Automated downloads are included**: continuous integration, containers, mirrors and crawlers. Published numbers are not filtered.
 - **They miss copies.** Installations from a mirror, from r-universe or from an institution's own cache are not seen.
 
-**If you need one number, use distinct IPs.** One busy computer can multiply downloads, and adds only one to distinct IPs. Neither is safe from
-automated traffic that comes from many addresses.
+**If you need one number, use distinct IPs, from before 2026.** One busy computer can multiply downloads, and adds only one to distinct
+IPs. Since the end of 2025 crawlers have raised both, as described below.
 
 ## Use with care
 
 - **August and September 2025** have a spike in downloads, from automated installations. For limma, downloads went from 62,261 in July to
   273,114 in August, and distinct IPs only from 38,412 to 39,448.
-- **August to October 2026** are far higher in both columns: for all software packages together, distinct IPs went from 0.8 million in July to
-  3.0 million in August, and were back at 0.8 million in November. We don't know why yet. Don't quote these months as growth.
+- **From December 2025 on, distinct IPs are too high, and in August to October 2026 by far.** Crawlers that pose as browsers fetch every file of
+  every package from millions of addresses. Installations with R did not jump. The most popular packages are little affected. For a package with few users,
+  nearly all of the number can be crawlers. We [propose to count R clients only](https://github.com/seandavi/bioc-infrastructure/issues/450).
 - **June 2026** was too low by about a quarter until October 2026, when the statistics were counted again from the logs. If you copied
   numbers before that, get them again.
 
