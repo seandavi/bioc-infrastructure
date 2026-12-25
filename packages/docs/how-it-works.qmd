@@ -52,8 +52,8 @@ content (checked 2026-12-01: all four return build `24b633aa…-78472b7d` at `/`
 | `bioc-dev.cancerdatasci.org` | cancerdatasci.org (Worker custom domain) | PR previews at `/_pr/<n>/` and the latest build at `/_latest/`. Only this host serves them; on the others both prefixes are a `404`. |
 
 The Route53 zone is kept as the rollback target, with a record freeze until 2026-10-12
-([DNS runbook](dns-cutover.qmd)). The zone's records are kept as YAML in [Bioconductor/dns](https://github.com/Bioconductor/dns) and
-changed by pull request ([change a DNS record](operations.qmd#change-dns)).
+([DNS runbook](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/dns-cutover.md)). The zone's records are kept as YAML in [Bioconductor/dns](https://github.com/Bioconductor/dns) and
+changed by pull request ([change a DNS record](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md#change-dns)).
 
 ### The route table: build first, then the mirror
 
@@ -77,7 +77,7 @@ The Worker handles a request in this order (`packages/edge/worker/src/index.ts` 
 checked 2026-12-04):
 
 1. Anything other than `GET` or `HEAD` gets `405`.
-2. Linux binaries ([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)):
+2. Linux binaries ([ADR 0018](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md)):
    `/packages/<v>/<repo>/bin/linux/...`, for the versions listed in `worker/src/linux-binaries.json`
    (3.25), is proxied to registry-next with its status, body and caching and range headers.
    `/packages/<v>/container-binaries/<name>/src/contrib/...` is proxied the same way when that
@@ -108,7 +108,7 @@ blocks AS150436 and AS4229 on `/talks/`, the crawler found on 2026-09-28
 
 ### Caching {#caching}
 
-Detail, keys and the purge procedure are on [Edge cache](cache.qmd). In short:
+Detail, keys and the purge procedure are on [Edge cache](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md). In short:
 
 - **Cached at the edge:** package files and repository metadata (`PACKAGES`, `VIEWS`,
   tarballs), pages from the build (keyed by build sha, so a new build
@@ -166,7 +166,7 @@ onclappc02 from the operations clone of `main`
 4. purges the changed objects from the edge cache on all four hosts.
 
 A weekly job, `bioc-reconcile` (Sunday 04:00), checks R2 against the local copy by checksum.
-Both open a GitHub issue on failure ([CI & scheduled jobs](ci.qmd#scheduled-jobs-outside-github-actions)).
+Both open a GitHub issue on failure ([CI & scheduled jobs](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/ci.md#scheduled-jobs-outside-github-actions)).
 
 So a package update reaches `bioconductor.org` at the next sync after it lands on master:
 up to about 70 minutes, plus however long that run takes.
@@ -174,7 +174,7 @@ up to about 70 minutes, plus however long that run takes.
 The registry publishes a gated r-universe repository at its own host. No request to
 `bioconductor.org` reads from it; its data reaches the site only through the build, which
 fetches the propagation index for the experimental `/next/` package pages. Making it the source of the software repositories is the
-[registry switch](registry-switch.qmd), a plan with open decisions.
+[registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md), a plan with open decisions.
 
 ### The site {#the-site}
 
@@ -206,7 +206,7 @@ a new id. Re-running a build does not refresh cached pages
 bioc-website, which built the site from 2026-09-28 to 2026-11-16, keeps building as the
 fallback with its own `PUBLISH_LATEST` set to `false`. Handing production back is flipping the
 two variables and writing one of its build ids to `site/latest`
-([Building the site](astro-site-build.qmd#how-a-build-reaches-production)).
+([Building the site](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/astro-site-build.md#how-a-build-reaches-production)).
 
 A merge to `astro` is live 3 to 8 minutes later (measured 2026-11-24), plus up to a minute for
 the Worker to follow `site/latest`. The inputs are refreshed differently:
@@ -214,7 +214,7 @@ the Worker to follow `site/latest`. The inputs are refreshed differently:
 | Part | Source | Refreshed |
 |---|---|---|
 | Prose pages, events, courses, `config.yaml` and site assets (`assets/`: style, images, js, PDFs such as TAB minutes) | [Bioconductor/bioconductor.org](https://github.com/Bioconductor/bioconductor.org) `devel` | Automatically. `sync.yml` on `astro` merges `devel` and publishes; a conflict or failed check opens a PR instead. It is scheduled every 30 minutes, but GitHub runs it 4 to 12 hours apart (measured 2026-11-24), so an upstream push can take that long. Dispatched by hand (`gh workflow run sync.yml -R seandavi/bioconductor.org --ref astro`) it is live in about 5 minutes |
-| Package data for each version in the snapshot (`data/<n>`: 3.23, 3.24 and, since 2026-11-24, 3.25) | r-universe, tarball DESCRIPTIONs, download stats, biocViews, through bioc-website's pipeline | Nightly. `bioc-site-packages` (06:00 UTC) refreshes the snapshot and dispatches the build ([CI & scheduled jobs](ci.qmd#scheduled-jobs-outside-github-actions)) |
+| Package data for each version in the snapshot (`data/<n>`: 3.23, 3.24 and, since 2026-11-24, 3.25) | r-universe, tarball DESCRIPTIONs, download stats, biocViews, through bioc-website's pipeline | Nightly. `bioc-site-packages` (06:00 UTC) refreshes the snapshot and dispatches the build ([CI & scheduled jobs](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/ci.md#scheduled-jobs-outside-github-actions)) |
 | Layout, components, `/next/` pages | seandavi/bioconductor.org `astro` | On merge |
 
 Package landing pages for the versions in the snapshot take versions and download links from the repositories'
@@ -229,5 +229,5 @@ own `PACKAGES` indexes as of that snapshot
   [#43](https://github.com/seandavi/bioc-edge/issues/43)-[#46](https://github.com/seandavi/bioc-edge/issues/46).
 - **A package update is missing:** check master first. If master has it and more than
   70 minutes have passed, the sync may have failed (look for its issue in bioc-edge), or the
-  edge is holding a stale copy ([Edge cache](cache.qmd)).
+  edge is holding a stale copy ([Edge cache](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md)).
 - **Report it:** [where to file issues](index.qmd#where-to-file-issues).

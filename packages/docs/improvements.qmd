@@ -34,7 +34,7 @@ never helped a person either. It discarded the rest of the path, so an old link 
 landed on a list of every talk, and in the logs nobody but the crawler asked for `/talks`.
 
 We removed the rule, so those paths now return 404, and wrote the general policy down as
-[ADR 0013](adr/0013-redirects-land-on-content-or-they-go.md): keep redirects that land a
+[ADR 0013](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0013-redirects-land-on-content-or-they-go.md): keep redirects that land a
 reader on the page they wanted, keep anything package clients depend on, and drop catch-alls
 to index pages. In the first minutes after the change, the crawler's fetches of the
 course-materials page went from 41,873 to zero and its request rate fell from about 8,300 to
@@ -104,7 +104,7 @@ bound for Bioconductor. The code is in the private
 the regression described below.*
 
 The old site answers only over HTTP/1.1. The July 2026
-[performance audit](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/docs/audit/review/perf-a11y.md)
+[performance audit](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/audit/review/perf-a11y.md)
 measured an 11-second first paint on the homepage over a slow mobile connection, mostly from
 fetching dozens of small files one after another over a handful of connections. The new edge
 speaks HTTP/2 and compresses everything it serves, including the repository indexes that
@@ -163,7 +163,7 @@ of early September 2026.*
 The move off the legacy build machines stalled on one gap: r-universe builds Bioconductor's
 software packages, but not the experiment-data and workflow packages. Some are far bigger than
 its size limit, and until something else builds them, the old machines can't be turned off.
-We [measured that corpus](data-packages-in-r-universe.qmd) instead of guessing at it. It is
+We [measured that corpus](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/data-packages-in-r-universe.md) instead of guessing at it. It is
 434 experiment-data packages totalling 28 GiB, with 67 of them holding three quarters of the
 bytes, and 25 workflow packages that together fit in 319 MiB. The data almost never change:
 across the last release bump, 425 of 433 experiment packages shipped a tarball whose size moved

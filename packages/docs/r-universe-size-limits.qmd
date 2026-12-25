@@ -16,10 +16,10 @@ Any of this can change without notice; the point of citing line numbers is that 
 re-checked rather than believed.
 :::
 
-Bioconductor's builds are [moving to r-universe](builder-transition.qmd), which makes
+Bioconductor's builds are [moving to r-universe](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/builder-transition.md), which makes
 r-universe's constraints Bioconductor's constraints. The most consequential one is a limit on
 how large a package may be — the constraint that
-[stalled the proposal to add data and workflow packages](data-packages-in-r-universe.qmd) to
+[stalled the proposal to add data and workflow packages](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/data-packages-in-r-universe.md) to
 the Bioconductor universes.
 
 Three different systems impose size limits on a Bioconductor package, and two of them use the
@@ -50,7 +50,7 @@ is measured below, not inferred.
 |---|---|---|---|
 | 104,857,600 bytes | one built package file (source `.tar.gz` or one platform binary) | r-universe build workflow | after the package is built, before upload |
 | 104,857,600 bytes | one file inside a git push | GitHub's git server | on `git push` |
-| 5,242,880 bytes | one file inside a git push, software packages only | Bioconductor's [pre-receive hook](legacy-propagation.qmd#the-pre-hooks) | on `git push` to `git.bioconductor.org` |
+| 5,242,880 bytes | one file inside a git push, software packages only | Bioconductor's [pre-receive hook](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/legacy-propagation.md#the-pre-hooks) | on `git push` to `git.bioconductor.org` |
 | 10,000,000 bytes | source tarball, software packages only | BiocCheck (`ERROR`) | during check — **but see below** |
 | 5,000,000 bytes | one file inside the package | BiocCheck (`WARNING`) | during check — **but see below** |
 
@@ -184,7 +184,7 @@ r-universe polices only the total and is indifferent to how it is distributed.
 (the clone at `entrypoint.sh:43` is deliberately not shallow, so that vignette modification
 times can be read), so a small package with a heavy history costs the build real time and disk
 while passing the size gate untouched. The
-[size audit](data-packages-in-r-universe.qmd#finding-4-git-repositories-are-not-tarball-sized)
+[size audit](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/data-packages-in-r-universe.md#finding-4-git-repositories-are-not-tarball-sized)
 found `depmap` shipping a 1.6 MiB tarball behind a 1.51 GiB git repository.
 
 **The limit is undocumented.** For a maintainer, the only signal is a failed build log reading
@@ -219,14 +219,14 @@ per-file component at all. This has been reported upstream as
 [Bioconductor/BiocCheck#259](https://github.com/Bioconductor/BiocCheck/issues/259).
 
 The Bioconductor rule that *is* enforced today is the 5,242,880-byte pre-receive hook on
-`git.bioconductor.org`, described in [the propagation gate](legacy-propagation.qmd#the-pre-hooks).
+`git.bioconductor.org`, described in [the propagation gate](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/legacy-propagation.md#the-pre-hooks).
 That hook runs on push, before r-universe is involved at all, and it covers software packages
 only. Nothing in the r-universe path reproduces it — which matters for any plan that treats
 r-universe's checks as a replacement for the git server's.
 
 ## What this means for the migration
 
-The [size audit](data-packages-in-r-universe.qmd) put numbers to the consequences: 67 of 434
+The [size audit](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/data-packages-in-r-universe.md) put numbers to the consequences: 67 of 434
 experiment-data packages and 1 of 25 workflow packages exceed the limit, against exactly one
 software package (`SwathXtend`) in the current release. The limit is therefore invisible to the
 software corpus and decisive for the data corpus, which is why it surfaced only when adding

@@ -6,7 +6,7 @@ date: 2026-12-23
 A build record is the JSON document a builder sends the registry about a build that has ended, whether it
 passed or failed. It says what was built, from which commit, how the jobs ended, and which package
 files came out, each by its sha256. A run attempt has at most one record.
-[ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html)
+[ADR 0021](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md)
 says why builders push; the registry's README describes
 [the requests](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#pushing-a-build)
 and [what is published from them](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#publishing-a-pushed-build).
@@ -184,7 +184,7 @@ order and with what follows when one fails.
 | `universe` | that version's own r-universe |
 | `builder.run_attempt` | 1 |
 | `inherited` | false in the tarball, every job and every binary |
-| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and for `macos-release-arm64` when `<r>` is `release`. † The Bioconductor version decides `<r>`, never the record: `release` when the version is on the R line of the version that `bioc-release` builds, as every second devel version is, else `devel`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html) |
+| `jobs` | one job each for `source`, `linux-<r>-x86_64` and `windows-<r>-x86_64`, and for `macos-release-arm64` when `<r>` is `release`. † The Bioconductor version decides `<r>`, never the record: `release` when the version is on the R line of the version that `bioc-release` builds, as every second devel version is, else `devel`. Each gives a verdict and a full R version, of that Bioconductor version's R line; one that passed also has `success` as its `conclusion`; and `source` passed. What a failed platform means is for the [propagation gate](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md) |
 
 A field that is left out fails its rule: it is never taken for a "no".
 

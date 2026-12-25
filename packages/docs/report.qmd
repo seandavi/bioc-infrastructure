@@ -19,14 +19,14 @@ bioc-infrastructure repo, so you don't need to know which part of the system is 
 | The wording of a page on bioconductor.org | [Bioconductor/bioconductor.org issues](https://github.com/Bioconductor/bioconductor.org/issues); the prose still lives there |
 
 A page that looks out of date may be a stale copy at the edge. The
-[edge cache](cache.qmd) page shows how to tell from the response headers; report it either
+[edge cache](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md) page shows how to tell from the response headers; report it either
 way, with those headers if you have them.
 
 ## How triage works
 
 - Both forms add the `report` label, which means "incoming, not yet triaged".
 - One person triages reports by hand: Sean Davis, who operates the new stack
-  ([operations](operations.qmd#who-operates-what)). No response time is promised and there
+  ([operations](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md#who-operates-what)). No response time is promised and there
   is no on-call rotation.
 - A report is moved to the repo that owns it
   (bioc-edge for serving, caching and the sync; bioc-website for how pages render;

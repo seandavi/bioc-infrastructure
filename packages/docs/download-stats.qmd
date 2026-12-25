@@ -197,7 +197,7 @@ regenerated from anything.
 The recoverability note further down applies only from 2020 onward. **Statistics for 2009–2019
 are irreplaceable** — no raw logs exist. The only copies are two databases and a set of
 published text files, none of them documented as backed up, on a host whose ownership is
-[still an open question](decommission-plan.qmd). Copying those SQLite/DuckDB files somewhere
+[still an open question](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/decommission-plan.md). Copying those SQLite/DuckDB files somewhere
 durable is cheap, and is worth doing before anything else on this page is acted on.
 :::
 

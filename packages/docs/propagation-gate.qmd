@@ -7,7 +7,7 @@ date-modified: 2026-12-23
 r-universe and bioc-build build Bioconductor packages. Only some of those builds become what
 [bioc-registry](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry) publishes: installable repositories
 at `https://bioc-registry.seandavi.workers.dev/repo/{bioc,bioc-release}`, and the propagation
-index that the [`/next/` preview pages](astro-site-build.qmd) are built from. This page states
+index that the [`/next/` preview pages](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/astro-site-build.md) are built from. This page states
 the rule that decides, read from the code that runs it.
 
 ::: {.callout-important}
@@ -16,21 +16,21 @@ bioconductor.org's repositories and package pages do not read from bioc-registry
 reach bioconductor.org through Bioconductor's own propagation (below) and the hourly
 `bioc-sync` from master; its landing pages take versions and download links from the
 repositories' own `PACKAGES` indexes. Switching bioconductor.org's software repositories to
-bioc-registry is a documented plan with open blockers: [Registry switch](registry-switch.qmd).
+bioc-registry is a documented plan with open blockers: [Registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md).
 :::
 
 ::: {.callout-note}
 ## Bioconductor's production gate is a different gate
 Bioconductor's production propagation to `bioconductor.org` runs in core infrastructure next
 to BBS and is known here only from conversation. It is described on
-[Propagation in the legacy system](legacy-propagation.qmd), together with the push hooks and
+[Propagation in the legacy system](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/legacy-propagation.md), together with the push hooks and
 the measured agreement between r-universe's checks and `nebbiolo1`'s. The two are compared at
 the [end of this page](#relation-to-the-legacy-production-gate).
 :::
 
 ## The gate, check by check
 
-Since [ADR 0011](adr/0011-one-propagation-gate-for-every-producer.md) (2026-09-04) there is one
+Since [ADR 0011](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md) (2026-09-04) there is one
 decision function, `gate()` in
 [`src/repo.ts`](https://github.com/seandavi/bioc-registry/blob/f10719e/src/repo.ts#L677-L723),
 with three callers and no gating anywhere else:
@@ -84,7 +84,7 @@ pass or fail, under these names:
    until a fixpoint, so a package lands as soon as what it waits on does. A dependency that is
    in neither the index nor CRAN is not caught; that is
    [bioc-registry#56](https://github.com/seandavi/bioc-registry/issues/56) (open), and
-   finding 2 on [Registry switch](registry-switch.qmd).
+   finding 2 on [Registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md).
 
 What propagates for an r-universe package that passes: the **source tarball always**;
 **binaries only for the families that passed**, and only those built at the same version with
@@ -104,7 +104,7 @@ curl -s -X POST https://bioc-registry.seandavi.workers.dev/gate \
 # 2026-09-30: propagate true, archs ["linux"], gating_r 4.6, "99.0.0 > 3.68.5"
 ```
 
-What this gate does **not** check, and the [legacy production gate or the push hooks](legacy-propagation.qmd) do:
+What this gate does **not** check, and the [legacy production gate or the push hooks](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/legacy-propagation.md) do:
 
 - The `nebbiolo1` sha match. The gate has no provenance check for r-universe builds.
   (bioc-build's sha256 and `gh attestation verify` are checked by its publisher; per ADR 0011
@@ -227,13 +227,13 @@ any version change. Most of that churn carries no new source.
 | BiocCheck | advisory | advisory, recorded on the index entry |
 | Late binaries | unknown | added by top-up at the same version |
 
-Whether `WARNINGS` counts as clean in the legacy gate is still [undetermined](legacy-propagation.qmd#what-could-not-be-determined);
+Whether `WARNINGS` counts as clean in the legacy gate is still [undetermined](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/legacy-propagation.md#what-could-not-be-determined);
 this gate answers it explicitly (`families`: yes).
 
 ## Sources
 
 - [`seandavi/bioc-registry`](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry) at `f10719e`: `src/repo.ts` (`gate`, `passingFamilies`, `approveByDeps`, `topUpBinaries`, `seedBinaryTopUp`, `verGt`), `src/index.ts` (`evaluate`, `gatingRMinor`, `poll`, `topUp`, `seedPlan`, `/gate`), `wrangler.jsonc`; for `replace_seed`, [bioc-registry#78](https://github.com/seandavi/bioc-registry/issues/78) and [#81](https://github.com/seandavi/bioc-registry/pull/81)
-- [ADR 0011](adr/0011-one-propagation-gate-for-every-producer.md): one propagation gate for every producer
+- [ADR 0011](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md): one propagation gate for every producer
 - [`r-universe-org/frontend`](https://github.com/r-universe-org/frontend): `routes/packages.js`, `routes/universe.js`; [`r-universe-org/workflows`](https://github.com/r-universe-org/workflows): `build.yml`, `deploy.yml`; [`r-universe-org/control-room`](https://github.com/r-universe-org/control-room): `sync.yml`, `rebuilds.yml`
 - Live endpoints: `bioc-release.r-universe.dev/api/{packages,files}`, `bioc.r-universe.dev/api/packages/limma` (2026-08-04); `bioc-registry.seandavi.workers.dev/data/prop/{bioc,bioc-release}/index.json` and `/gate` (2026-09-30)
-- Related: [Propagation in the legacy system](legacy-propagation.qmd), [Registry switch](registry-switch.qmd), [Builder Transition](builder-transition.qmd)
+- Related: [Propagation in the legacy system](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/legacy-propagation.md), [Registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md), [Builder Transition](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/builder-transition.md)

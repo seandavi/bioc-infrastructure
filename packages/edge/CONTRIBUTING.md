@@ -52,5 +52,5 @@ maintainer (<seandavi@gmail.com>) rather than opening an issue. See the
 Open an [issue](https://github.com/seandavi/bioc-infrastructure/issues). Useful things to
 include: the URL you hit, what you expected, what you got, and the response
 headers (`curl -sI`) if it looks like a caching or routing problem — see the
-[edge cache page](https://seandavi.github.io/bioc-infrastructure/cache.html)
+[edge cache page](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md)
 for how to read them.

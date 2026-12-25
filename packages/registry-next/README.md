@@ -46,7 +46,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/migrations.ts` | the schema, as append-only migrations, and `migrate()` |
 | `src/db.ts` | bindings, the database client, and `retry()` for a [lost connection](#lost-database-connections) |
 | `src/index.ts` | the Worker: a Hono app whose routes also generate `/openapi.json` |
-| `src/gate.ts` | the propagation gate ([ADR 0011](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html)), pure |
+| `src/gate.ts` | the propagation gate ([ADR 0011](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md)), pure |
 | `src/store.ts` | every query, including `publish()`, the one write path for a publication |
 | `src/dcf.ts` | `PACKAGES` and `VIEWS` rendered from the current publications, the repository paths and the Linux listing rule, pure |
 | `src/metadata.ts` | `packages.json` and `tree.json`, the landing pages' metadata, rendered from the current publications (and the biocViews vocabulary), pure |
@@ -361,7 +361,7 @@ Every package file a repository serves has a pointer: an empty R2 object at
 `origin` and `immutable` (`"true"` unless a seed). A reader of the bucket resolves a file with
 one `head()` and reads `cas/{sha256}`, with no index to parse and no database. The key contract
 is the docs site's
-[bucket key contract](https://seandavi.github.io/bioc-infrastructure/bucket-keys.html#package-file-pointers);
+[bucket key contract](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/bucket-keys.md#package-file-pointers);
 `src/pointer-contract.json` is its fixture, which `src/filestore.test.ts` checks this package
 writes, and which the edge Worker's tests read from a copy.
 
@@ -399,7 +399,7 @@ row in any repository, and the same bytes under another repository move the row.
 
 ### Linux binaries
 
-[ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)
+[ADR 0018](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md)
 ([#271](https://github.com/seandavi/bioc-infrastructure/issues/271)). r-universe's Linux binaries
 of each published source are stored like the others: a `published_artifacts` row keyed by
 `(publication_id, os, r_minor, arch, distro)`, with r-universe's `check` verdict, `built_at` and
@@ -466,7 +466,7 @@ row that is not `bioc` (the old fallback), then the newest.
 ### Revisions
 
 Each Bioconductor version (`3.24`) has a revision, in `version_revisions`
-([ADR 0015](https://seandavi.github.io/bioc-infrastructure/adr/0015-the-registry-writes-bytes-a-publisher-writes-projections.html),
+([ADR 0015](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0015-the-registry-writes-bytes-a-publisher-writes-projections.md),
 amended by [#259](https://github.com/seandavi/bioc-infrastructure/issues/259)).
 A `publish()` that changes something, and an `addBinaries()` that adds a binary, widens `archs`
 or moves the row to another repository, take the next one in their own transaction and stamp the
@@ -480,7 +480,7 @@ does, the changes route will need to report it.
 ### packages.json
 
 An object keyed by package name, in the shape bioconductor.org publishes for the landing pages
-([reproducing the package pages](https://seandavi.github.io/bioc-infrastructure/reproducing-package-pages.html)).
+([reproducing the package pages](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/reproducing-package-pages.md)).
 A field with no value is omitted, never null; a package with no DESCRIPTION beyond its name is
 left out, as `VIEWS` leaves it out. `/openapi.json` has the schema (`PackageRecord`).
 
@@ -507,7 +507,7 @@ Left out on purpose:
 ### tree.json
 
 The biocViews category hierarchy, as bioconductor.org publishes it
-([reproducing the package pages](https://seandavi.github.io/bioc-infrastructure/reproducing-package-pages.html#tree.json-the-category-hierarchy);
+([reproducing the package pages](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/reproducing-package-pages.md#treejson-the-category-hierarchy);
 [#256](https://github.com/seandavi/bioc-infrastructure/issues/256)). `/openapi.json` has the schema
 (`TreeNode`). Two inputs:
 
@@ -704,7 +704,7 @@ loop once more with no `after`: it retries only what failed. `GET /admin/status`
 ## Archived releases' metadata
 
 Releases up to 3.22 are a closed archive
-([ADR 0017](https://seandavi.github.io/bioc-infrastructure/adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.html)):
+([ADR 0017](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)):
 their package files are not here, and `publish()` refuses those versions. Their metadata is
 ([#302](https://github.com/seandavi/bioc-infrastructure/issues/302)), in two tables. **Query the
 `release_packages` view, not the tables** ([below](#questions-across-releases)). No route reads
@@ -949,7 +949,7 @@ What the queries need, besides what was there:
 
 ## Pushing a build
 
-[ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html):
+[ADR 0021](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md):
 a builder delivers its own build, and keeps trying until it has a receipt. What it sends is
 [build record v2](https://seandavi.github.io/bioc-infrastructure/build-record.html): one record per run
 attempt, failed builds too, naming every package file built with its sha256. The registry reads
@@ -1069,7 +1069,7 @@ running cannot publish against it.
 
 **A package can misreport itself, as on r-universe. It must not be able to affect another package, and what
 is missing or unknown is never read as good.** That is the line
-([ADR 0021](https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html)),
+([ADR 0021](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md)),
 and these are its limits:
 
 - **The package's own word**, since the jobs that say it run the package's code: every check verdict and R
@@ -1108,7 +1108,7 @@ through these rules, in this order; the first that fails decides its outcome. Ev
 | `evidence` | Every job a build must have says how it ended ([above](#what-is-trusted)). | rejected |
 | `newest` | No newer build of the same commit that passes the rules above, whatever became of it. | superseded |
 | `commit` | The commit is what git.bioconductor.org says the branch is at now. Asked at each look, and again right before the write. | superseded; waiting when git does not answer |
-| `build-status`, `families`, `bioccheck`, `version-parse`, `version-gate` | The [gate](https://seandavi.github.io/bioc-infrastructure/adr/0011-one-propagation-gate-for-every-producer.html), as for r-universe, but for seeds (above). BiocCheck is advisory. | rejected |
+| `build-status`, `families`, `bioccheck`, `version-parse`, `version-gate` | The [gate](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md), as for r-universe, but for seeds (above). BiocCheck is advisory. | rejected |
 | `source-tarball` | The stored tarball is that package and version, and has what serving it needs: `Title`, `Description`, `License`, `Author`, `Maintainer`, `NeedsCompilation`. | rejected |
 | `deps` | The gate's dependency rule, on the tarball's own DESCRIPTION. | waiting |
 | `binary/{config}` | That config's own job passed, and its file is an installed package (`Meta/package.rds`, `Built`) of that name and version, for that platform and the version's R line; with no platform in `Built`, it has no `libs/`; the record says it was built from this tarball. | **left out**, and the build published without it; waiting when the file cannot be read from the store |
@@ -1235,7 +1235,7 @@ attempt from every builder, replaces it; then this file and its builder go.
 
 GitHub's `schedule` slipped by 7 to 22 hours at an hourly cron, so the cron starts two of this
 repository's workflows itself with `workflow_dispatch` on `main`
-([ADR 0020](https://seandavi.github.io/bioc-infrastructure/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.html),
+([ADR 0020](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.md),
 [#327](https://github.com/seandavi/bioc-infrastructure/issues/327)):
 
 | Workflow | Dispatched when |
@@ -1263,7 +1263,7 @@ gcloud secrets versions access latest --secret=cdsci-bioc-registry-next-dispatch
 
 A compiled Linux binary is listed in `PACKAGES` only after it loads in the `bioconductor_docker`
 image for its Bioconductor version and architecture
-([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)).
+([ADR 0018](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md)).
 The workflow `registry-next / binary check`, [dispatched by the cron](#workflow-dispatch), resolves the image tag (`devel` for 3.25) to
 per-architecture digests, then on x86_64 and aarch64 runs `scripts/binary-check.py`, which asks
 `GET /api/v1/binary-checks/pending` for unchecked binaries and checks each in a container of its own,

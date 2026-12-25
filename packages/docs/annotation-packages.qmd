@@ -13,7 +13,7 @@ place the others are kept up to date
 ([#322](https://github.com/seandavi/bioc-infrastructure/issues/322)).
 
 Numbers on this page were measured on 2026-12-24 with
-[`evidence/annotation-sources.py`](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/docs/evidence/annotation-sources.py).
+[`evidence/annotation-sources.py`](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/evidence/annotation-sources.py).
 
 ## The gap {#gap}
 

@@ -1,0 +1,237 @@
+# Bucket key contract
+
+*2026-12-15*
+
+The `bioc-site` Worker answers requests from R2 keys that other jobs write: the site build, the
+mirror sync, the checks pages, the download statistics. Those keys are the interface between
+builders and the Worker ([ADR 0019](../adr/0019-workers-builders-and-content-deploy-on-their-own.md)).
+This page writes both sides down, for each bucket. A change to any key here changes the
+producer, the Worker and this page in the same pull request, in the order
+expand, migrate, contract (ADR 0019).
+
+## Two deployments, one Worker
+
+The same code in `packages/edge/worker` runs as two Workers. They differ by configuration only:
+the `SITE_ENV` variable picks a `SiteConfig` (`src/keys.ts`), and `wrangler.jsonc` picks the
+buckets.
+
+| | Production (`bioc-site`) | Dev (`bioc-site-dev`, `wrangler deploy --env dev`) |
+|---|---|---|
+| Hosts | bioconductor.org, www, next, bioc-dev.cancerdatasci.org | its workers.dev address; dev.bioconductor.org once that DNS record exists |
+| Builders' keys (binding `SITE`) | `bioc-site` | `bioc-web` |
+| Mirror and archive (binding `ARCHIVE`) | `bioc-site` | `bioc-site`, read only |
+| Registry's repositories (binding `REGISTRY`) | not bound: Linux binaries proxy to registry-next | `bioc-registry`, read only: [package-file pointers](#package-file-pointers) |
+| Build pointer | `site/latest` | `site/dev` |
+| Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
+| Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)) |
+| `/checks/` | a mirror path like any other | the `checks/` keys |
+| Indexing | normal | `X-Robots-Tag: noindex` on every response; `/robots.txt` disallows everything |
+| Analytics Engine dataset | `bioc_site_requests_v3` | `bioc_site_dev_requests_v1` |
+| Release-roll guard, Logpush | yes | no |
+
+Production binds one bucket as `BUCKET`; `SITE` and `ARCHIVE` both fall back to it. Which binding
+a key is read from is decided by the key itself (`inSiteBucket`): `site/`, `checks/` and
+`_routes.json` from `SITE`, everything else from `ARCHIVE`.
+
+`bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
+block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes it from
+`CHECKS_BUCKET`. The bucket doesn't exist yet: creating it is the maintainer's
+(ADR 0019, "What still needs the maintainer").
+
+## `bioc-web`: the dev bucket
+
+| Key | Written by | What the Worker does with it |
+|---|---|---|
+| `site/<id>/…` | the site build CI (`astro` branch of seandavi/bioconductor.org), once per build | Serves it. A URL path maps to `site/<id>/<path>.html`, then `site/<id>/<path>/index.html` (Astro `build.format: 'file'`); a path with an extension maps to itself. A build prefix is never rewritten. |
+| `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. Served at `/bioc-version` and `/bioc-devel-version` as `text/plain`; production serves the mirror's copies there instead. |
+| `site/dev` | the site build CI, after every key of the build is written | Text: one build id; surrounding whitespace is ignored. The build that `"build": "latest"` serves. Read at most once a minute per isolate. |
+| `_routes.json` | the maintainer, to pin a build | Optional. `{"build": "<id>", "prefixes": ["/"]}` pins a build, the rollback. `"build": "latest"` follows `site/dev`. Read at most once a minute per isolate. |
+| `checks/…` | `packages/checks/publish.sh` | Served at `/checks/…`, mapped onto `checks/` as a path is onto a build. Overwritten in place on every publish (`rclone sync`), so never put in the edge cache: `Cache-Control: public, max-age=300, s-maxage=3600`. |
+
+Nothing else in this bucket is read. A request that matches no build key, is not an archived
+release and is not a registry repository file (from `bioc-registry`, below) is a 404 that can be
+seen
+([ADR 0016](../adr/0016-the-standalone-site-is-the-astro-branch-fed-by-the-registry.md)).
+
+## `bioc-site`: production's bucket, and the archive
+
+| Key | Written by | Production reads | Dev reads |
+|---|---|---|---|
+| Mirror keys: the URL path without its leading `/` (`packages/…`, `checkResults/…`, `books/…`, `help/…`) | `sync.sh` on the operations host, hourly, from master's docroot | any path the build lacks | only `packages/<v>/…` and `checkResults/<v>/…` with `<v>` up to 3.22 |
+| `archive.bioconductor.org/packages/<v>/…` | a one-time copy of the OSN archive | for versions that aren't release or devel | for `<v>` up to 3.22 |
+| `_symlinks.json` | `sync.sh` | the symlink map (release and devel aliases, R-version aliases in `contrib/`) | the same |
+| `packages/stats/…` | bioc-traffic, daily | `/packages/stats/` | the same, until bioc-traffic also writes to the dev bucket |
+| `help/404/index.html` (`NOT_FOUND_KEY`) | `sync.sh` | the body of every 404 | the same |
+| `site/<id>/…`, `site/latest` | the site build CI | the build, at the `site/latest` pointer | no |
+| `_routes.json` | the maintainer; today `{"build": "latest", "prefixes": ["/"]}` | the route table | no |
+| `preview/pr-<n>/…` | the site build CI, per pull request | `/_pr/<n>/` on the preview host | no |
+| `_ci/site-data.tar.zst` | bioc-website's pipeline, nightly | served as a mirror key | no |
+| `_ops/release-roll/…` | the release-roll Workflow ([ADR 0007](../adr/0007-cloudflare-workflows-for-the-release-roll-guard.md)) | written, not served | no |
+
+The mirror keys are the live mirror: `sync.sh` keeps them in step with master, and production
+falls back to them only while master exists. ADR 0017 copies releases up to 3.22 once into a
+read-only archive location; until that copy exists, dev reads those releases in place from the
+mirror's keys. Moving them is a key change like any other: the Worker learns the new location
+first, then the copy runs, then the Worker drops the old one.
+
+<a id="package-file-pointers"></a>
+
+## Package-file pointers in `bioc-registry`
+
+registry-next ([`packages/registry-next`](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next))
+owns the `bioc-registry` bucket. It stores every artifact's bytes once, at `cas/{sha256}`, and
+writes, for each package file it serves, a **pointer** that maps the file's public path to its
+bytes. A reader can serve a repository's files with no index to parse and no database.
+
+| Key | Written by | What a reader does with it |
+|---|---|---|
+| `pkg/{bioc_version}/{repo}/{path}` | registry-next, when it rewrites the repository (`materialize`) | The pointer of the file served at `/packages/{bioc_version}/{repo}/{path}`. An empty object; its custom metadata says which bytes to serve and how (below). |
+| `cas/{sha256}` | registry-next, when an artifact enters the store, or an archived release's `VIEWS` file is imported | The bytes. Never changes once written; `etag` is its md5. |
+| `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the new pointers; the rules below say when stale ones are deleted | Served as stored. Rewritten in place, so never immutable. |
+| `pkg/candidates/{bioc_version}/{path}`, `candidates/{bioc_version}/…` index files | registry-next, when the [candidates](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/registry-next/README.md#candidates) change | The same two kinds of key for `/candidates/{bioc_version}/{path}`, which only build jobs use. No `Archive/`, `VIEWS`, `index.json` or `checks.json`; never immutable; pointers are not deleted. |
+| `packages/versions.json` | registry-next, when `config.yaml` changes | `{release, devel, versions}`: which numbered version `release` and `devel` stand for. |
+
+`{bioc_version}` is always a number (`3.24`); `release` and `devel` are resolved through
+`packages/versions.json`. `{repo}` is `bioc`, `data/annotation`, `data/experiment`, `workflows`
+or `books`. `{path}` is one of:
+
+- `src/contrib/{package}_{version}.tar.gz`, a current source;
+- `bin/windows/contrib/{r}/{file}`, `bin/macosx/{dir}/contrib/{r}/{file}` and
+  `bin/linux/{distro}-{arch}/{r}/src/contrib/{file}`, a current binary in each directory it lands
+  in, whether its `PACKAGES` lists it or not (a Linux binary waiting for its load check,
+  [ADR 0018](../adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md));
+- `src/contrib/Archive/{package}/{package}_{version}.tar.gz`, a superseded source, only under the
+  repository the package is at home in: that of its current publication, else of its newest.
+
+Custom metadata, all strings:
+
+| Field | Value |
+|---|---|
+| `sha256` | 64 lowercase hex digits: the bytes are `cas/{sha256}` |
+| `size` | the file's length in bytes, decimal, so a reader answers `Range` without reading `cas/` first |
+| `origin` | the publication's origin: `r-universe`, `bioconductor` for a copy from bioconductor.org, or the id of a builder of ours (`bioc-package-builder`) |
+| `immutable` | `"true"` when the bytes at this numbered-version path never change; `"false"` for a copy from bioconductor.org, which a build of the same version replaces under the same name. A `release`/`devel` path is never immutable: it moves on a roll. |
+
+A pointer whose `sha256` or `size` is not well formed is no file. Fields may be added; none will
+be renamed.
+
+The rules a reader may rely on:
+
+- A rewrite writes a repository's new pointers before its index files. When it deletes the pointers
+  of files it no longer serves depends on the registry-next that is deployed:
+  - **Until the registry-next deploy that contains both
+    [#368](https://github.com/seandavi/bioc-infrastructure/issues/368) and
+    [#369](https://github.com/seandavi/bioc-infrastructure/issues/369)**, it deletes them before it
+    writes the index files. The old index files can name a file whose pointer is gone until the
+    rewrite replaces them or, if it stops partway, until a later rewrite does.
+  - **From that deploy on**, it deletes them last, after the index files. As long as a repository's
+    rewrites do not overlap, no pointer is deleted before the indexes that replace the ones naming
+    its file are written, even when a rewrite stops partway.
+- Until that same deploy, nothing stops two rewrites of a repository from overlapping. One can then
+  delete a pointer that the other's indexes need, and `pending` can say 0. The next rewrite of the
+  repository that overlaps no other puts it back, budget permitting. From that deploy on, only one step
+  of registry-next's cron rewrites repositories, one tick at a time, so a change can take until the
+  next tick to show, as a rule 15 minutes. One case is left: a request to R2 of a tick that died can land after
+  the next one has written. What it makes wrong stays so until the repository is next written, at the latest when its
+  turn comes after the next daily refresh that succeeds.
+- An index can name a file that has no pointer yet, or whose pointer still names the bytes it
+  replaced: a rewrite changes at most a budget of pointers, and writes the index files even when that
+  ran out. Later rewrites write the rest. This can happen to a new publication after the backfill
+  too; [#330](https://github.com/seandavi/bioc-infrastructure/issues/330) decides whether the indexes
+  should wait.
+- A pointer changes only when its file does (a new build, or a seed replaced); the bytes it names
+  never do.
+- **Until the backfill is done**, a file can still lack a pointer: registry-next writes at most a
+  budget of pointers per call, and its own serving resolves a file without one from `index.json`.
+  `/status`'s `pointers` shows what is pending, per version and repository; when all are 0,
+  [#330](https://github.com/seandavi/bioc-infrastructure/issues/330) removes that fallback and a
+  missing pointer means 404.
+
+`packages/registry-next/src/pointer-contract.json` is the fixture: the pointers registry-next
+writes for a small repository, which its tests check it writes. A reader's tests read a copy.
+
+### Read by the dev Worker
+
+The dev Worker (`SiteConfig.registry`) binds `bioc-registry` read only as `REGISTRY` and serves
+`/packages/{v}/{repo}/src/contrib/…`, `…/bin/…` and `…/VIEWS` from it, ahead of the Linux-binary
+proxy and the container-binaries aliases (which it rewrites first). It does so for every `{v}` in
+`packages/versions.json`'s `versions` after the frozen archive (3.23 on), `release` and `devel`
+resolved through the same file. `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds` and `VIEWS` are served
+as stored (`etag`, 304, five minutes of cache). Any other file is resolved by its pointer
+(`worker/src/filestore.ts`, the only code there that reads `pkg/` or `cas/`) and streamed from
+`cas/{sha256}`:
+
+- `etag` is `"{sha256}"`, so a revalidation is a 304 from the pointer alone; `HEAD` reads only
+  the pointer too.
+- One well-formed byte `Range` is a 206 (the pointer's `size` bounds it), an unsatisfiable one a
+  416; anything else gets the whole file.
+- An `immutable` file at a numbered version's path gets a year's `immutable` cache header and is
+  kept in the edge cache under its path; other files get five minutes and are not.
+- No pointer and no index file is the site's 404.
+
+Production binds nothing of this bucket and keeps proxying Linux binaries to registry-next.
+
+<a id="package-documents"></a>
+
+## Package documents in `bioc-registry`
+
+registry-next copies the documents of every source tarball it publishes out of the tarball, unchanged:
+
+| Key | Holds |
+|---|---|
+| `docs/{sha256}/{path}` | one file of the source tarball `cas/{sha256}`, at its path inside the package: everything under `inst/doc/`; `NEWS*`, `README*`, `INSTALL*`, `LICENSE*`, `LICENCE*` and `CITATION` at the top; `inst/NEWS*`, `inst/CITATION`, `build/vignette.rds`. `Content-Type` is set. A file over 20 MB is left out. |
+
+They are found by the tarball's `sha256`, which a [source pointer](#package-file-pointers) has. They
+are kept as long as the tarball.
+
+The dev Worker serves them where bioconductor.org has them, for the same versions as the repositories
+(`worker/src/docs.ts`). It finds the tarball by listing `pkg/{v}/{repo}/src/contrib/{package}_`.
+
+| Path under `/packages/{v}/{repo}/` | From, the first that exists |
+|---|---|
+| `vignettes/{package}/inst/doc/{file}` | `inst/doc/{file}` |
+| `news/{package}/NEWS` | `NEWS.md`, `inst/NEWS.md`, `NEWS`, `inst/NEWS` |
+| `readmes/{package}/README` | `README`, `README.md`, `README.org` |
+| `install/{package}/INSTALL` | `INSTALL`, `INSTALL.md` |
+| `licenses/{package}/LICENSE` | `LICENSE`, `LICENSE.md`, `LICENCE` |
+
+All but vignettes are sent as plain text. From a vignette's HTML the Worker removes scripts loaded from
+`r-universe.dev` (which start r-universe's analytics,
+[#355](https://github.com/seandavi/bioc-infrastructure/issues/355)), `plausible.io` and `polyfill.io`.
+
+Reference manuals, citation pages and the NEWS of packages that only have a `NEWS.Rd` are not files of the
+tarball. They have to be rendered ([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)) and are a
+404 on dev until then.
+
+<a id="captured-output"></a>
+
+## Captured build output in `bioc-registry`
+
+What each build job wrote, kept because GitHub deletes it. Written once, never changed, and read over HTTP
+(`https://registry.bioconductor.org/logs/{job}`, `/checks/{job}`, `/builds/{job}`), not from the bucket.
+
+| Key | Holds |
+|---|---|
+| `logs/{source}/{job}.txt` | the GitHub Actions log |
+| `checks/{source}/{job}.json` | the check output, a JSON object of file name to text |
+| `builds/{source}/{job}.json` | the build environment read from the log: image, repositories, dependency versions |
+
+`{job}` is the GitHub Actions job id. `{source}` is the r-universe universe that ran the job (`bioc`,
+`bioc-release`), whose output registry-next copies from GitHub, or the id of the builder that pushed it with its
+build (`bioc-package-builder`,
+[#384](https://github.com/seandavi/bioc-infrastructure/issues/384)). Logs and check output are gzipped,
+with `Content-Encoding: gzip` in the object's metadata; those from before
+[#182](https://github.com/seandavi/bioc-infrastructure/issues/182) are plain.
+
+## Checked by
+
+- `packages/edge/worker/test.ts`: the key mapping for both configurations, and that the
+  production configuration maps a fixed set of paths to the same keys as before the dev
+  configuration existed.
+- `packages/checks/check-base.sh`, run by `publish.sh`: no link in a `/checks/` build escapes
+  `/checks/`.
+- `packages/registry-next/src/filestore.test.ts`: registry-next writes exactly the pointers of
+  `src/pointer-contract.json`.
+- `packages/edge/worker/test.ts`: the dev Worker serves every pointer of its copy,
+  `worker/pointer-contract.json`, with the cache rule its metadata gives; `./check-seams.sh`
+  fails when the two copies differ.
