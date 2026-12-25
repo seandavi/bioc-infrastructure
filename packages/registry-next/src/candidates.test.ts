@@ -122,6 +122,19 @@ test("aa build that is not whole, not the package's own, or not what it says is 
   assert.equal((await refresh()).read, 0, "what cannot be used is read once");
 });
 
+test("a held build that r-universe replaces stays until the new one is copied", async () => {
+  await published("pp", "1.0");
+  await held("pp", "1.1");
+  await refresh();
+  await sql`update waiting_builds set waiting = false, replaced_at = now() where version = '1.1'`;
+  await held("pp", "1.2", [false, false], 0);
+  await refresh();
+  assert.deepEqual(await list(), ["pp 1.1 r-universe"]);
+  await sql`update waiting_builds set replaced_at = now() - interval '2 days' where version = '1.1'`;
+  await refresh();
+  assert.deepEqual(await list(), ["pp 1.0 r-universe"], "what replaced it never came");
+});
+
 test("the files: every binary whatever its checks said, a source where Linux has none, and only this version's R line", async () => {
   const f = await pushed(1, "xx", "1.0", { configs: { "linux-devel-x86_64": "ERROR", "windows-devel-x86_64": "ERROR", "windows-devel-arm64": "OK", "docker-devel-arm64": "OK" } });
   const pure = await pushed(2, "pure", "1.0", { desc: "NeedsCompilation: no\n", configs: { "linux-devel-x86_64": "OK" } });
@@ -175,6 +188,8 @@ test("rebuilds: a failed build whose direct dependency has come since it began, 
   await pushed(5, "checks", "1.0", { configs: { "linux-devel-x86_64": "ERROR" }, began: ago, record: { dependencies: ["dep"] } });
   await pushed(6, "advice", "1.0", { configs: { "linux-devel-x86_64": "OK" }, began: ago, record: { dependencies: ["dep"] } });
   await sql`update build_runs set record = jsonb_set(record, '{jobs,1}', '{"config": "bioc-checks", "verdict": "ERROR"}') where package = 'advice'`;
+  await pushed(10, "nodeps", "1.0", { began: ago, record: { dependencies: ["dep"], jobs: [{ config: "windows-devel-x86_64", verdict: null, conclusion: "failure", started_at: "2020-invalid" }] } });
+  await sql`update build_runs set received_at = ${ago} where package = 'nodeps'`;
   await pushed(7, "fixed", "1.0", { ...bad, began: ago, record: { dependencies: ["dep"] } });
   await pushed(8, "fixed", "1.0", { began: ago, record: { dependencies: ["dep"] } });
   await refresh();
@@ -182,10 +197,10 @@ test("rebuilds: a failed build whose direct dependency has come since it began, 
   await write();
   const found = await rebuilds(sql, "3.25");
   assert.deepEqual(found.map((r) => [r.package, r.build_id, r.because.map((x) => `${x.package} ${x.version}`)]),
-    [["checks", "5-1", ["dep 1.0"]], ["said", "2-1", ["dep 1.0"]], ["user", "1-1", ["dep 1.0"]]]);
+    [["checks", "5-1", ["dep 1.0"]], ["nodeps", "10-1", ["dep 1.0"]], ["said", "2-1", ["dep 1.0"]], ["user", "1-1", ["dep 1.0"]]]);
   const res = await get("/api/v1/rebuilds/devel");
   assert.deepEqual(await res.json(), { bioc_version: "3.25", builds: found });
-  assert.equal(((await (await get("/api/v1/candidates/3.25")).json()) as { packages: unknown[] }).packages.length, 5);
+  assert.equal(((await (await get("/api/v1/candidates/3.25")).json()) as { packages: unknown[] }).packages.length, 6);
 
   // Another build of the same version is no news, so two packages that need each other come to rest.
   const since = (await candidates(sql, "3.25")).find((c) => c.package === "dep")!.since;

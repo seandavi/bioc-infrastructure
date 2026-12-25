@@ -613,7 +613,8 @@ that. Two packages that need each other's new version would hold each other back
 `HDF5Array` 1.43.3 did on 2026-12-25. It publishes nothing and changes no decision. **It is for build jobs: packages in it can be broken.**
 
 - **Which:** of a version that r-universe builds, the current publications (copies from bioconductor.org left out), the
-  [builds the gate holds back](#builds-the-gate-holds-back) once each of their files was copied or tried, and the pushed builds that have
+  [builds the gate holds back](#builds-the-gate-holds-back) once each of their files was copied or tried (one that r-universe has replaced, for
+  a day at most, until the new one is here), and the pushed builds that have
   a source package, are of the package's own repository, and skipped nothing. The highest version is the candidate. Of equal ones a
   pushed build comes first, because its source package is plain `R CMD build` of the commit, and of those the newest.
 - **One Bioconductor version per repository**, and only that version's builds in it.

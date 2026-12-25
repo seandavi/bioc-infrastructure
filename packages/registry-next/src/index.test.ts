@@ -201,13 +201,13 @@ test("GET /openapi.json is generated from the routes", async () => {
   const doc = await body(await app.request("/openapi.json", {}, env));
   assert.deepEqual(Object.keys(doc.paths).sort(), [
     "/api/v1/binary-checks/pending",
-    "/api/v1/cas/{sha256}",
+    "/api/v1/candidates/{bioc_version}", "/api/v1/cas/{sha256}",
     "/api/v1/changes/{bioc_version}",
     "/api/v1/jobs/{job}",
     "/api/v1/metadata/{bioc_version}/packages.json",
     "/api/v1/metadata/{bioc_version}/tree.json",
     "/api/v1/packages/{bioc_version}/{package}",
-    "/api/v1/unresolvable/{bioc_version}",
+    "/api/v1/rebuilds/{bioc_version}", "/api/v1/unresolvable/{bioc_version}",
     "/builds/{job}",
     "/checks/{job}",
     "/data/datapackage.json",

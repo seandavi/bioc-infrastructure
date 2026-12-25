@@ -23,7 +23,9 @@ export const CANDIDATES = "candidates";
 // Source packages read per tick, and what that may cost: each is one get.
 export const READS_PER_TICK = 20;
 
-// A pushed build that can be a candidate: whole, of the package's own repository, with nothing skipped.
+// A pushed build that can be a candidate: whole, of the package's own repository, with nothing skipped. Its binaries are not
+// opened: whatever installs one runs the package's code anyway, in a build job that is thrown away.
+// ponytail: reads every stored record each tick, some 34 more a day; an indexed column when that is slow.
 const usable = (sql: Sql) => sql`b.status = 'stored' and b.received_at is not null and b.src_sha256 is not null
   and b.bioc_version is not null and b.reasons = '[]' and coalesce(b.record->>'skip', '') = ''
   and coalesce(b.record->'source'->>'subdir', '') = ''`;
@@ -35,7 +37,7 @@ const parts = (sql: Sql, version: ReturnType<Sql>) => sql`string_to_array(replac
 async function readDescriptions(bucket: R2Bucket, sql: Sql, limit: number): Promise<number> {
   const rows = await sql`select * from (select distinct on (b.bioc_version, b.package) b.package, b.version, b.src_sha256, b.description, b.run_id
       from build_runs b join bioc_versions v using (bioc_version) where ${usable(sql)} and v.universe is not null
-      order by b.bioc_version, b.package, ${parts(sql, sql`b.version`)} desc, b.run_id desc) n
+      order by b.bioc_version, b.package, ${parts(sql, sql`b.version`)} desc, b.run_id desc, b.run_attempt desc) n
     where description is null order by run_id desc limit ${limit}`;
   let read = 0;
   for (const { package: pkg, version, src_sha256 } of rows) {
@@ -48,7 +50,8 @@ async function readDescriptions(bucket: R2Bucket, sql: Sql, limit: number): Prom
       console.error("candidates", pkg, version, e instanceof Error ? e.message : String(e));
       if (e instanceof Unavailable) continue;
     }
-    await sql`update build_runs set description = ${sql.json(description)} where src_sha256 = ${src_sha256}`;
+    await sql`update build_runs set description = ${sql.json(description)} 
+      where (src_sha256, package, version) = (${src_sha256}, ${pkg}, ${version})`;
     read++;
   }
   return read;
@@ -80,12 +83,13 @@ export async function refreshCandidates(bucket: R2Bucket, sql: Sql, limit = READ
         from publications p join package_versions v on v.src_sha256 = p.src_sha256
         where p.superseded_at is null and p.origin <> 'bioconductor'
         union all
-        -- Once each of its files was copied or tried: those that are here.
+        -- Once each of its files was copied or tried: those that are here. One that r-universe has just replaced stays until the
+        -- build in its place is copied, for a day at most.
         select w.bioc_version, w.package, w.version, 'r-universe', null, w.src_sha256, w.detail->'description', 2, 0,
           (select coalesce(jsonb_agg(jsonb_build_object('os', x->'os', 'r_minor', x->'r_minor', 'arch', x->'arch', 'distro', x->'distro',
               'filename', x->'filename', 'sha256', x->'sha256') order by n), '[]')
             from jsonb_array_elements(w.detail->'binaries') with ordinality e(x, n) join cas_objects c on c.sha256 = x->>'sha256')
-        from waiting_builds w where w.waiting and w.detail is not null
+        from waiting_builds w where (w.waiting or w.replaced_at > now() - interval '1 day') and w.detail is not null
           and exists (select 1 from cas_objects c where c.sha256 = w.src_sha256)
           and not exists (select 1 from waiting_files f where (f.bioc_version, f.package, f.src_sha256) = (w.bioc_version, w.package, w.src_sha256)
             and f.sha256 is null and f.attempts = 0)),
@@ -144,7 +148,9 @@ export async function materializeCandidates(bucket: R2Bucket, sql: Sql, bioc_ver
   const files = new Map([...packageFiles(bioc_version, CANDIDATES, rows, [])].map(([path, f]) =>
     [prefix + path.slice(`${bioc_version}/${CANDIDATES}/`.length), { ...f, immutable: false }]));
   const { left } = await publishChanged(bucket, prefix, files, budget);
-  if (!left) for (const dir of new Set(["src/contrib", ...rows.flatMap((r) => binaryDirs(r.binaries))])) {
+  // Empty indexes, not stale ones, where nothing is left, as materialize() does.
+  const had = (await bucket.list({ prefix })).objects.flatMap((o) => /^(.*)\/PACKAGES(?:\.gz|\.rds)?$/.exec(o.key.slice(prefix.length))?.[1] ?? []);
+  if (!left) for (const dir of new Set(["src/contrib", ...rows.flatMap((r) => binaryDirs(r.binaries)), ...had])) {
     const sel = parseRepoDir(dir.split("/"));
     if (!sel) continue;
     const text = packagesDcf(rows, sel);
@@ -189,12 +195,13 @@ export type Rebuild = { package: string; version: string; commit: string; build_
 export async function rebuilds(sql: Sql, bioc_version: string): Promise<Rebuild[]> {
   const rows = await sql`select b.package, b.version, b.record->'source'->>'commit' as commit, b.run_id || '-' || b.run_attempt as build_id,
       b.record->'dependencies' as said, c.description,
-      coalesce((select min((j->>'started_at')::timestamptz) from jsonb_array_elements(b.record->'jobs') j where j->>'started_at' ~ '^\\d{4}-'), b.received_at) as began
+      coalesce((select min((j->>'started_at')::timestamptz) from jsonb_array_elements(b.record->'jobs') j where j->>'started_at' ~ '^\\d{4}-\\d\\d-\\d\\dT[\\d:.]+Z$'), b.received_at) as began
     from (select distinct on (package) * from build_runs where bioc_version = ${bioc_version} and package is not null
         and status = 'stored' and received_at is not null and reasons = '[]' order by package, run_id desc, run_attempt desc) b
     left join candidates c on (c.bioc_version, c.package) = (${bioc_version}, b.package)
     where b.record->>'status' <> 'ok' or exists (select 1 from jsonb_array_elements(b.record->'jobs') j
-      where j->>'config' <> 'bioc-checks' and j->>'verdict' in (select jsonb_array_elements_text(${sql.json([...GATE_BAD])})))
+      where j->>'config' <> 'bioc-checks' and (j->>'verdict' in (select jsonb_array_elements_text(${sql.json([...GATE_BAD])}))
+        or j->>'conclusion' in ('failure', 'timed_out')))
     order by b.package`;
   const now = new Map((await candidates(sql, bioc_version)).map((c) => [c.package, c]));
   return rows.flatMap(({ said, description: d, began, ...b }) => {
