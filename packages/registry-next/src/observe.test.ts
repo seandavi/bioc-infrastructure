@@ -51,7 +51,7 @@ const VERSIONS: BiocVersion[] = [
 ];
 const OK = [{ config: "source", r: "4.6.2", check: "OK" }, { config: "linux-release-x86_64", r: "4.6.2", check: "OK" }];
 const bin = (os: string, version: string, fill: string, arch?: string) =>
-  ({ os, r: "4.6.2", version, status: "success", fileid: `https://r2.ropensci.org/${fill.repeat(64)}`, arch });
+  ({ os, r: "4.6.2", version, status: "success", check: "OK", fileid: `https://r2.ropensci.org/${fill.repeat(64)}`, arch });
 const r = (Package: string, Version: string, o: Partial<ObsRecord> & { imports?: string[]; repository?: string } = {}): ObsRecord => ({
   Package, Version, _sha256: createHash("sha256").update(`${Package}_${Version}`).digest("hex"),
   _status: "success", _jobs: OK, RemoteRef: "RELEASE_3_24", License: "MIT",
@@ -121,8 +121,9 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
       git_commit_at: "2026-11-24T10:20:56.000Z" },
   });
   assert.deepEqual(c.binaries, [{ os: "linux", r_minor: "4.6", arch: "arm64", distro: "", filename: "new_2.0.tar.gz", sha256: "1".repeat(64),
-    check: null, built_at: null, build_url: null }],
-    "the win binary's family did not pass");
+    check: "OK", built_at: null, build_url: null }, { os: "win", r_minor: "4.6", arch: "", distro: "", filename: "new_2.0.zip",
+    sha256: "2".repeat(64), check: "OK", built_at: null, build_url: null }],
+    "each binary on its own check: the win build passed though no win job says so");
   assert.deepEqual(c.meta, { vignettes: [{ filename: "v.html", title: "V" }], devurl: "https://github.com/someone/new",
     bioccheck: { error: 0, warning: 1, note: 2 } });
   // Only versions the version rule let in are recorded: steady and broken sit at their published
@@ -130,7 +131,7 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
   assert.deepEqual(plan.decisions.map((d) => [d.package, d.propagate]), [["new", true], ["failing", false]]);
   assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "bioc", package: "late", publication_id: 7, archs: ["linux", "win"], widened: true, moved: false,
     binaries: [{ os: "win", r_minor: "4.6", arch: "", distro: "", filename: "late_1.0.zip", sha256: "4".repeat(64),
-      check: null, built_at: null, build_url: null }] }]);
+      check: "OK", built_at: null, build_url: null }] }]);
 });
 
 test("planWave: an assignment takes out its package and version, and changes nothing else in the wave", () => {
@@ -163,7 +164,7 @@ test("planWave: what the gate holds back waits, with its source and the binaries
   const old = { ...bin("linux", "1.0", "2", "x86_64"), r: "4.5.3" };
   const blocked = (pkg: string, o: Partial<ObsRecord> = {}) => r(pkg, "1.0", { imports: ["ghost"], ...o });
   const records = [
-    blocked("waits", { _binaries: [bin("linux", "1.0", "1", "x86_64"), old, bin("wasm", "1.0", "3"), bin("win", "1.0", "4"),
+    blocked("waits", { _binaries: [bin("linux", "1.0", "1", "x86_64"), old, bin("wasm", "1.0", "3"), { ...bin("win", "1.0", "4"), check: "ERROR" },
       bin("linux", "0.9", "5", "x86_64")] }),
     blocked("bad", { _jobs: [{ config: "source", r: "4.6.2", check: "ERROR" }] }), blocked("steady"), r("good", "1.0"), blocked("mine"),
   ];
@@ -285,7 +286,7 @@ test("observe: five candidates in a dependency chain, two per call, published in
   const winSha = await blob("a win zip");
   const chain = [
     await source("bioc-release", "Ax", "1.0", { _binaries: [
-      { os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winSha}`, arch: "x86_64" },
+      { os: "win", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${winSha}`, arch: "x86_64" },
     ], _jobs: [...OK, { config: "windows-release-x86_64", r: "4.6.2", check: "OK" }] }),
     await source("bioc-release", "Bx", "1.0", { imports: ["Ax"] }),
     await source("bioc-release", "Cx", "1.0", { imports: ["Bx"] }),
@@ -319,7 +320,7 @@ test("observe: five candidates in a dependency chain, two per call, published in
 test("observe: a source with no bytes stops what needs it, and the next call retries it", async () => {
   // P's linux binary is not in r-universe's store: it is left out, not fatal.
   const P = await source("bioc", "Px", "1.0", { RemoteRef: "HEAD", _binaries: [
-    { os: "linux", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${"e".repeat(64)}`, arch: "x86_64" }] });
+    { os: "linux", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${"e".repeat(64)}`, arch: "x86_64" }] });
   const Q = await source("bioc", "Qx", "1.0", { RemoteRef: "HEAD", imports: ["Px"] });
   const R = await source("bioc", "Rx", "1.0", { RemoteRef: "HEAD", imports: ["Qx"] });
   const S = await source("bioc", "Sx", "1.0", { RemoteRef: "HEAD" });
@@ -385,9 +386,9 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
   await observed("bioc-release", [
     // A's win slot is filled: the newer build must not replace it.
     { ...r("Ax", "1.0"), _sha256: src.Ax, _jobs: [...OK, winJob],
-      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winA}`, arch: "x86_64" }] },
+      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${winA}`, arch: "x86_64" }] },
     { ...r("Bx", "1.0", { imports: ["Ax"] }), _sha256: src.Bx, _jobs: [...OK, winJob],
-      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winB}`, arch: "amd64" }] },
+      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${winB}`, arch: "amd64" }] },
   ]);
   const res = await observe(env, sql, "bioc-release", { limit: 10, fetch: noNetwork });
   assert.deepEqual({ status: res.status, topped_up: res.topped_up, published: res.published, touched: res.touched },
@@ -806,7 +807,7 @@ const waitingFiles = async (pkg: string) => (await db.sql`select f.wanted, f.sha
   from waiting_files f join waiting_builds b using (bioc_version, package, src_sha256) where package = ${pkg}
   order by b.first_seen_at, f.wanted <> f.src_sha256, f.wanted`).map((x) => ({ ...x }));
 const win = (sha256: string, version = "1.0") => ({ _jobs: [...OK, { config: "windows-release-x86_64", r: "4.6.2", check: "OK" }],
-  _binaries: [{ os: "win", r: "4.6.2", version, status: "success", fileid: `x/${sha256}`, arch: "x86_64" }] });
+  _binaries: [{ os: "win", r: "4.6.2", version, status: "success", check: "OK", fileid: `x/${sha256}`, arch: "x86_64" }] });
 const observe324 = async (records: ObsRecord[]) => {
   await observed("bioc-release", records);
   return observe(env, sql, "bioc-release", { fetch: ru });

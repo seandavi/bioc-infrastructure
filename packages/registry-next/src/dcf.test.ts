@@ -239,3 +239,14 @@ test("parseDcf: stanzas, continuation lines, trailing record, colons in values",
   assert.equal(recs[1].URL, "https://example.org/x");
   assert.equal(recs[1]["mac.binary.ver"], "bin/beta.tgz");
 });
+
+test("packagesDcf lists a lagging binary at its own version and with its own fields; the source at the current", () => {
+  const r = row({ package: "L", version: "1.0.1", description: { License: "MIT", Imports: "new.dep" }, binaries: [
+    { os: "win", r_minor: "4.6", arch: "", distro: "", filename: "L_1.0.0.zip", sha256: "w", md5: null, size_bytes: 1,
+      version: "1.0.0", description: { License: "GPL-2", Imports: "old.dep" } },
+  ] });
+  assert.match(packagesDcf([r], { os: "src" }), /^Package: L\nVersion: 1\.0\.1\nImports: new\.dep\nLicense: MIT\n/);
+  assert.equal(packagesDcf([r], parseRepoDir(["bin", "windows", "contrib", "4.6"])!),
+    "Package: L\nVersion: 1.0.0\nImports: old.dep\nLicense: GPL-2\nFile: L_1.0.0.zip\n");
+});
+

@@ -158,7 +158,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   },
   "observations": [{"universe": "bioc", "obs_ts": "…", "processed_at": "…"}],
   "coverage": [{"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300}, "blocked": 12,
-                "blocked_by_rule": {"families": 9, "deps": 4}}],
+                "blocked_by_rule": {"source-check": 9, "deps": 4}}],
   "unresolvable": [{"bioc_version": "3.24", "checked_at": "…", "by_origin": {"r-universe": 4, "bioconductor": 4}}],
   "origin_bioconductor": [{"bioc_version": "3.24", "repo": "data/annotation", "publications": 912}],
   "pointers": [{"bioc_version": "3.24", "repo": "bioc", "pending": 0, "synced_at": "…"}],
@@ -252,6 +252,16 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 `bin/linux/{distro}-{arch}/{r}/src/contrib/` that has a binary (`PACKAGES`, `PACKAGES.gz`,
 `PACKAGES.rds`), `VIEWS`, `index.json` and `checks.json`. A Linux `PACKAGES` lists only what the
 listing rule allows ([Linux binaries](#linux-binaries)).
+
+What an r-universe build publishes: the source when its build succeeded (`build-status`) and R CMD
+check of it on Linux x86_64, on the version's gating R line, has no `ERROR` or `FAIL`
+(`source-check`), whatever any other platform says. Then each binary of that version on its own: built
+on the gating R line, and its own check not failed. A binary for another R line is not published, and
+wasm and arm64 binaries need their own check too. A platform whose binary failed lags: its directory
+keeps listing the newest earlier publication's binary for that slot in the same Bioconductor version,
+with that binary's own `Version` and DESCRIPTION fields in `PACKAGES`, until a top-up adds the current
+version's. The source is always the current version. `index.json` lists such a binary with its
+`version` and `description`.
 `materializeVersions` writes `packages/versions.json`:
 `{ release, devel, versions: { "3.24": { r_minor, role } } }`. An object is written only when its
 md5 differs from the stored etag, so unchanged files keep their etag. The repository's
@@ -595,7 +605,7 @@ it waits. Copying publishes nothing and changes no decision. Build jobs use the 
 - **Which:** each `observe()` ends by writing `waiting_builds`, a row per build (its source package) with whether it
   still waits and since when r-universe has shown another in its place, and `waiting_files`, a row per file. The files are the source
   package and the binaries, their checks passed or not, for the version's own R line. Publishing also takes
-  the binaries for other R lines and wasm; those are not copied ahead, and are missing if r-universe has lost them.
+  the wasm binaries; those are not copied ahead, and are missing if r-universe has lost them.
 - **The newest observation decides.** Calls can overlap; one that finishes late changes nothing here once a newer
   observation, or a later plan of the same one, is recorded.
 - **When:** the cron's last step, `copy`, so nothing that is published waits for it: at most 60 files a tick, 3 at a
@@ -1108,7 +1118,7 @@ through these rules, in this order; the first that fails decides its outcome. Ev
 | `evidence` | Every job a build must have says how it ended ([above](#what-is-trusted)). | rejected |
 | `newest` | No newer build of the same commit that passes the rules above, whatever became of it. | superseded |
 | `commit` | The commit is what git.bioconductor.org says the branch is at now. Asked at each look, and again right before the write. | superseded; waiting when git does not answer |
-| `build-status`, `families`, `bioccheck`, `version-parse`, `version-gate` | The [gate](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md), as for r-universe, but for seeds (above). BiocCheck is advisory. | rejected |
+| `build-status`, `source-check`, `bioccheck`, `version-parse`, `version-gate` | The [gate](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0011-one-propagation-gate-for-every-producer.md), as for r-universe, but for seeds (above). BiocCheck is advisory. | rejected |
 | `source-tarball` | The stored tarball is that package and version, and has what serving it needs: `Title`, `Description`, `License`, `Author`, `Maintainer`, `NeedsCompilation`. | rejected |
 | `deps` | The gate's dependency rule, on the tarball's own DESCRIPTION. | waiting |
 | `binary/{config}` | That config's own job passed, and its file is an installed package (`Meta/package.rds`, `Built`) of that name and version, for that platform and the version's R line; with no platform in `Built`, it has no `libs/`; the record says it was built from this tarball. | **left out**, and the build published without it; waiting when the file cannot be read from the store |

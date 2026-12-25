@@ -15,14 +15,10 @@ A build is published when all of these are true:
 3. **The version is higher** than the published one.
 4. **Every package it needs is available**, in a version that satisfies its `DESCRIPTION`. This covers `Depends`, `Imports` and `LinkingTo`.
 
-| Platform | The check that counts |
-|---|---|
-| Linux | x86_64 |
-| Windows | x86_64 |
-| macOS | arm64 |
+The check that counts for the package is the one on Linux x86_64. Every binary counts for itself, by the check on its own platform.
 
-A package that fails on Windows or macOS is still published, without the binary for that platform. These are shown, and hold nothing back: BiocCheck, WebAssembly, checks with
-other R versions, and checks on other processors.
+A package that fails on Windows or macOS is still published. That platform keeps the last binary that passed, until a newer one does. There are binaries only for the R version that this Bioconductor
+version uses. BiocCheck is shown, and holds nothing back.
 
 A package that is held back only by rule 4 is published by itself once the package it waits for is.
 

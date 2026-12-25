@@ -29,20 +29,20 @@ export const PKG_EXT: Record<string, string> = {
   src: "tar.gz", win: "zip", mac: "tgz", linux: "tar.gz", wasm: "tar.gz",
 };
 
-// A package propagates when it builds and its checks pass on Linux, which speaks for the source package
-// (#283); only the passing families' binaries propagate. bioc-checks (BiocCheck) and wasm stay
-// advisory. All of it as in BBS.
+// A package propagates when its source builds and passes R CMD check on Linux x86_64 on the gating
+// R line (source-check), whatever any other platform says. Each binary then propagates on its own
+// check alone, and only when built on the gating R line (binaryArtifacts). OK, NOTE and WARNING pass,
+// nothing else. bioc-checks (BiocCheck) stays advisory, mirroring BBS policy.
 export type GateJob = { config: string; r?: string; check?: string };
 export const GATE_BAD = new Set(["ERROR", "FAIL", "FAILURE"]);
-// What passes a family: these and nothing else, so a verdict that is missing or new blocks it (#282).
+// What passes: these and nothing else, so a verdict that is missing or new does not (#282).
 const GATE_GOOD = new Set(["OK", "NOTE", "WARNING"]);
 export const GATE_FAMILIES = ["linux", "win", "mac"] as const;
 export type Family = (typeof GATE_FAMILIES)[number];
 
 // Which family a check config verdicts, on production-BBS-equivalent platforms only: source +
 // linux x86_64 -> linux, windows x86_64 -> win, mac arm64 -> mac. Everything else gates nothing.
-// ponytail: family-level verdicts; linux arm64 binaries ride the x86_64 verdict, mac x86_64
-// rides arm64. Split per chip if that ever bites.
+// It labels jobs (checks.json's `gating`, a publication's archs); no binary rides its family's verdict.
 export function gateFamily(config: string): Family | null {
   if (config === "source") return "linux";
   const arm = config.includes("arm64");
@@ -52,8 +52,18 @@ export function gateFamily(config: string): Family | null {
   return null;
 }
 
-// Families with at least one gating job on the gating R line, all of them passed.
-// Without linux the package does not propagate.
+// The source's own check: R CMD check of the source on Linux x86_64, on the gating R line. Not the
+// `source` job, which only builds the tarball (its verdict is build_status's), and in devel runs on
+// the release R. At least one such job, and all of them passed (#282).
+export function sourceCheck(jobs: GateJob[], rMinor: string): { ok: boolean; detail: string } {
+  const lx = jobs.filter((j) => j.config.startsWith("linux-") && !j.config.includes("arm64") && j.r?.startsWith(rMinor + "."));
+  if (!lx.length) return { ok: false, detail: `no Linux x86_64 check on R ${rMinor}` };
+  const bad = lx.filter((j) => !GATE_GOOD.has(j.check ?? ""));
+  return { ok: !bad.length, detail: (bad.length ? bad : lx).map((j) => `${j.config} ${j.check ?? "no verdict"}`).join(", ") };
+}
+
+// Families with at least one gating job on the gating R line, all of them passed: recorded
+// as a publication's archs, for readers. It no longer decides what propagates.
 export function passingFamilies(jobs: GateJob[], rMinor: string): Family[] {
   const good = new Map<Family, boolean>();
   for (const j of jobs) {
@@ -70,14 +80,16 @@ export type ObsBinary = {
   arch?: string; distro?: string; check?: string; date?: string; buildurl?: string;
 };
 
-// The binaries of one observed build that may ride with `version`: built successfully, of that
-// version, and for a family the gate passed. wasm has no gating job, so it rides along.
+// The binaries of one observed build that may ride with a source that passed: of that version, built
+// on the gating R line, and passing their own check. Each platform alone: one that failed keeps
+// serving its last binary that passed (repoRows) until a build of it passes. r-universe does not check
+// wasm binaries, so those need no verdict. `unchecked`: whatever the verdict, for builds that only wait.
 export function binaryArtifacts(
-  pkg: string, version: string, bins: ObsBinary[] | undefined, archs: readonly string[]
+  pkg: string, version: string, bins: ObsBinary[] | undefined, rMinor: string, unchecked = false,
 ): Artifact[] {
   return (bins ?? [])
     .filter((b) => b.status === "success" && b.fileid && b.version === version)
-    .filter((b) => b.os === "wasm" || archs.includes(b.os))
+    .filter((b) => b.r?.startsWith(rMinor + ".") && (unchecked || GATE_GOOD.has(b.check ?? "") || (b.os === "wasm" && !b.check)))
     .map((b) => ({
       os: b.os, r: b.r ?? "", sha256: b.fileid!.split("/").pop()!,
       arch: b.arch, distro: b.distro,
@@ -273,8 +285,8 @@ export function gate(
     if (c.assigned_to) rule("assignment", c.assigned_to === c.origin, `assigned to ${c.assigned_to}`);
     rule("build-status", c.build_status === "success", c.build_status);
     const archs = passingFamilies(c.jobs, config.gating_r);
-    rule("families", archs.includes("linux"), archs.includes("linux") ? archs.join(",")
-      : archs.length ? `linux did not pass on R ${config.gating_r}, only ${archs.join(",")}` : `no family passed on R ${config.gating_r}`);
+    const sc = sourceCheck(c.jobs, config.gating_r);
+    rule("source-check", sc.ok, sc.detail);
     const bc = c.jobs.find((j) => j.config === "bioc-checks")?.check;
     rule("bioccheck", config.bioccheck === "advisory" || !GATE_BAD.has(bc ?? ""), `${bc ?? "not run"} (${config.bioccheck})`);
     rule("version-parse", R_VER.test(c.version), c.version);

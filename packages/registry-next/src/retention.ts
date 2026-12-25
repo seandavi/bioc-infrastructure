@@ -31,7 +31,9 @@ const oneBuilder = (sql: Db, id: ReturnType<Db>) => sql`coalesce(${sql.json(REPO
 // | Reference                        | Lets go when                                                        |
 // |----------------------------------|---------------------------------------------------------------------|
 // | a published source, a VIEWS file | never                                                               |
-// | a published binary               | a newer publication of the package replaces the one it is part of    |
+// | a published binary               | a newer publication of the package replaces the one it is part of,  |
+// |                                  | and has a binary for that platform: until then the old one is      |
+// |                                  | served in its place (repoRows())                                    |
 // | a file of a pushed build         | a newer build with files, of the same builder, package and version, |
 // |                                  | replaces it; or, for a build that only waits for a dependency, its  |
 // |                                  | Bioconductor version closes: the next one is released               |
@@ -82,6 +84,13 @@ const filesDue = (sql: Db, at: Date) => sql`with builds as (
       union all select x->>'sha256', null, null, null from candidates, jsonb_array_elements(binaries) x
       union all select a.sha256, p.origin, p.superseded_at, 'a newer version was published'
         from published_artifacts a join publications p on p.id = a.publication_id where a.sha256 is not null
+      -- The slots the current publication does not fill, on the version's R line. Every older binary of such a slot is
+      -- held, not only the newest, which is the one served. When the slot is filled, the time counts from the replacement.
+      union all select a.sha256, null, null, null
+        from publications p join publications q on q.bioc_version = p.bioc_version and q.package = p.package and q.superseded_at is not null
+          join published_artifacts a on a.publication_id = q.id join bioc_versions v on v.bioc_version = p.bioc_version and v.r_minor = a.r_minor
+        where p.superseded_at is null and a.sha256 is not null and not exists (select 1 from published_artifacts c
+          where c.publication_id = p.id and (c.os, c.r_minor, c.arch, c.distro) = (a.os, a.r_minor, a.arch, a.distro))
       union all select ref, builder, least(replaced, closed), case when replaced <= closed or closed is null
           then 'a newer build replaced it' else 'waited until its Bioconductor version closed' end
         from build_refs),

@@ -25,7 +25,7 @@
   ],
   "coverage": [
     {"role": "release", "bioc_version": "3.24", "publications": {"bioc": 2300, "data/experiment": 430},
-     "blocked": 12, "blocked_by_rule": {"families": 9, "deps": 4}},
+     "blocked": 12, "blocked_by_rule": {"source-check": 9, "deps": 4}},
     {"role": "devel", "bioc_version": "3.25", "publications": {"bioc": 2350}, "blocked": 30,
      "blocked_by_rule": {"build-status": 30}}
   ]

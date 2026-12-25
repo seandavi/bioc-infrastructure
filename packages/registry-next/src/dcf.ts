@@ -64,7 +64,7 @@ export const linuxDir = (distro: string, arch: string, r: string) =>
 // (unknown passes), and it has no compiled code or loaded in the image it is for. The Worker
 // serves an unlisted one all the same, for the checker to download.
 export const linuxListed = (r: RepoRow, b: Binary) =>
-  !GATE_BAD.has(b.check ?? "") && (!b.arch || r.description.NeedsCompilation === "no" || b.load_ok === true);
+  !GATE_BAD.has(b.check ?? "") && (!b.arch || (b.description ?? r.description).NeedsCompilation === "no" || b.load_ok === true);
 
 // The one spelling of a binary slot: the R minor ("4.6.1" -> "4.6"), and the arch as CRAN names
 // it, from r-universe's aarch64/amd64 or a platform triple's last part.
@@ -115,8 +115,11 @@ export function packagesRecords(rows: RepoRow[], sel: Sel): Record<string, strin
     const f = sel.os === "src" ? r.source
       : r.binaries.find((b) => matchSel(b, sel) && (b.os !== "linux" || linuxListed(r, b)));
     if (!f) continue;
+    // A binary lagging behind the source (repoRows) is listed as what it is: its own version and fields.
+    const lag = sel.os === "src" ? undefined : (f as Binary).version ? f as Binary : undefined;
+    const own = lag ? { description: lag.description ?? {}, version: lag.version! } : r;
     const all: Record<string, string | null | undefined> = {
-      ...r.description, Package: r.package, Version: r.version, MD5sum: f.md5, File: f.filename,
+      ...own.description, Package: r.package, Version: own.version, MD5sum: f.md5, File: f.filename,
     };
     const rec: Record<string, string> = {};
     // A whitespace-only value is left out, as write_PACKAGES() leaves it NA.

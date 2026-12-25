@@ -83,7 +83,13 @@ reasons array, not only dependency blocks.
 
 ## Amendment, 2026-12-25
 
-In registry-next, `families` now needs Linux to pass
-([#283](https://github.com/seandavi/bioc-infrastructure/issues/283)): the source package is published on its Linux check, as in BBS.
-Before, any one platform was enough. Only `OK`, `NOTE` and `WARNING` pass; a verdict that is missing or unknown does not
-([#282](https://github.com/seandavi/bioc-infrastructure/issues/282)). The gate in `packages/registry` is unchanged.
+In registry-next ([#381](https://github.com/seandavi/bioc-infrastructure/pull/381),
+[#282](https://github.com/seandavi/bioc-infrastructure/issues/282), [#283](https://github.com/seandavi/bioc-infrastructure/issues/283)):
+
+- `source-check` replaces `families`. The source package is published on its own check on Linux x86_64, as in BBS. Before, any one
+  platform was enough.
+- Each binary is published on its own check, and only for the R line of its Bioconductor version.
+- A platform whose build fails keeps the last binary that passed, at its own version, until a newer one passes.
+- Only `OK`, `NOTE` and `WARNING` pass. A verdict that is missing or unknown does not.
+
+The gate in `packages/registry` is unchanged.

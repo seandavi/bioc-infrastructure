@@ -22,6 +22,9 @@ export type Binary = {
   filename: string; sha256: string; md5: string | null; size_bytes: number;
   check?: string | null;     // r-universe's check verdict of the binary; null when not known
   load_ok?: boolean | null;  // its newest binary_checks row's ok; null when never checked
+  // Only on a binary served from an older publication, because this platform's build of the current
+  // version has not passed (repoRows): that binary's own version and DESCRIPTION, for PACKAGES.
+  version?: string; description?: Record<string, string>;
 };
 export type BinaryIn = Pick<Binary, "os" | "filename" | "sha256"> &
   Partial<Pick<Binary, "r_minor" | "arch" | "distro" | "check">> &
@@ -258,6 +261,13 @@ export async function setBiocViewsVocab(sql: Db, bioc_version: string, ref: stri
     on conflict (bioc_version) do update set ref = excluded.ref, edges = excluded.edges, fetched_at = now()`;
 }
 
+// One binary as repoRows lists it, from a published_artifacts row `a` and its cas_objects row `b`.
+const binaryJson = (sql: Db) => sql`jsonb_build_object(
+  'os', a.os, 'r_minor', a.r_minor, 'arch', a.arch, 'distro', a.distro,
+  'filename', a.filename, 'sha256', a.sha256, 'md5', b.md5, 'size_bytes', b.size_bytes,
+  'check', a."check", 'load_ok', (select k.ok from binary_checks k where k.sha256 = a.sha256
+    order by k.checked_at desc limit 1))`;
+
 // The versions with publications and no vocabulary. Archived releases have no publications, so no tree.json either.
 export async function versionsWithoutVocab(sql: Db): Promise<string[]> {
   return (await sql`select distinct bioc_version from publications p where superseded_at is null
@@ -269,7 +279,12 @@ export async function versionsWithoutVocab(sql: Db): Promise<string[]> {
 const buildId = (sql: Db) => sql`jsonb_strip_nulls(jsonb_build_object('build_id', p.build_id))`;
 
 // One query for a whole repository: the binaries are a correlated aggregate over their primary
-// key, not a query per package.
+// key, not a query per package. A slot on the version's R line that the current publication does not
+// fill keeps its newest superseded publication's binary, with that one's version and DESCRIPTION: a
+// platform whose build failed lags behind the source instead of going without. Current binaries come
+// first, so where both would land in one directory the current one is served.
+// ponytail: a platform dropped on purpose (OS_type, UnsupportedPlatforms) keeps its last binary too.
+// The gate does not drop one yet; when it does, end the lag there.
 async function rowsWhere(sql: Db, where: ReturnType<Db>): Promise<RepoRow[]> {
   const rows = await sql`select jsonb_build_object(
       'publication_id', p.id, 'repo', p.repo, 'package', p.package, 'version', p.version, 'origin', p.origin,
@@ -279,14 +294,22 @@ async function rowsWhere(sql: Db, where: ReturnType<Db>): Promise<RepoRow[]> {
       'git_commit_at', v.git_commit_at,
       'source', jsonb_build_object('filename', p.package || '_' || p.version || '.tar.gz',
         'sha256', c.sha256, 'md5', c.md5, 'size_bytes', c.size_bytes),
-      'binaries', coalesce((select jsonb_agg(jsonb_build_object(
-          'os', a.os, 'r_minor', a.r_minor, 'arch', a.arch, 'distro', a.distro,
-          'filename', a.filename, 'sha256', a.sha256, 'md5', b.md5, 'size_bytes', b.size_bytes,
-          'check', a."check", 'load_ok', (select k.ok from binary_checks k where k.sha256 = a.sha256
-            order by k.checked_at desc limit 1))
-          order by a.os, a.r_minor, a.arch, a.distro)
-        from published_artifacts a join cas_objects b on b.sha256 = a.sha256
-        where a.publication_id = p.id), '[]')) || ${buildId(sql)} as r
+      'binaries', coalesce((select jsonb_agg(x.bin order by x.lag, x.os, x.r_minor, x.arch, x.distro) from (
+          select false as lag, a.os, a.r_minor, a.arch, a.distro, ${binaryJson(sql)} as bin
+          from published_artifacts a join cas_objects b on b.sha256 = a.sha256
+          where a.publication_id = p.id
+          union all
+          (select distinct on (a.os, a.r_minor, a.arch, a.distro) true, a.os, a.r_minor, a.arch, a.distro,
+              ${binaryJson(sql)} || jsonb_build_object('version', q.version, 'description', qv.description)
+            from publications q
+            join published_artifacts a on a.publication_id = q.id
+            join cas_objects b on b.sha256 = a.sha256
+            join package_versions qv on qv.src_sha256 = q.src_sha256
+            where q.bioc_version = p.bioc_version and q.package = p.package and q.superseded_at is not null
+              and a.r_minor = (select r_minor from bioc_versions where bioc_version = p.bioc_version)
+              and not exists (select 1 from published_artifacts c where c.publication_id = p.id
+                and (c.os, c.r_minor, c.arch, c.distro) = (a.os, a.r_minor, a.arch, a.distro))
+            order by a.os, a.r_minor, a.arch, a.distro, q.id desc)) x), '[]')) || ${buildId(sql)} as r
     from publications p
     join package_versions v on v.src_sha256 = p.src_sha256
     join cas_objects c on c.sha256 = p.src_sha256

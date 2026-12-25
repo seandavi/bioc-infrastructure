@@ -39,7 +39,7 @@ def test_healthy_fixture(monkeypatch, th):
         "coverage/release": INFO, "coverage/devel": INFO,
     }
     assert res.status == INFO
-    assert "| release | 3.24 | 2730 | 12 | families 9, deps 4 |" in report._registry_next(res.data)
+    assert "| release | 3.24 | 2730 | 12 | source-check 9, deps 4 |" in report._registry_next(res.data)
 
 
 @pytest.mark.parametrize("minutes,want", [(45, OK), (46, FAIL)])

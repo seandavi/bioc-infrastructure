@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { fillBuildVersions } from "./builds.ts";
 import { BUILDERS } from "./record.ts";
 import { FILE_DAYS, LOG_MONTHS, dueFiles, dueLogs } from "./retention.ts";
-import { biocVersions, publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
+import { addBinaries, biocVersions, publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
 import { recordWaiting } from "./waiting.ts";
 import { testDb } from "./testdb.ts";
 
@@ -337,6 +337,19 @@ test("logs of failed builds of no known version count by universe, and by when t
   assert.deepEqual(await logs(), []);
   await job("r-universe", 3, 700, { ...f, universe: "bioc" });
   assert.deepEqual(await logs(), ["logs/bioc/1.txt"]);
+});
+
+test("an older binary is held while it is served for a platform the current version lacks", async () => {
+  await versions();
+  await published("1.0", 400);
+  await object("src p 1.1");
+  await putPackageVersion(sql, { src_sha256: sha("src p 1.1"), package: "p", version: "1.1", description: { Package: "p", Version: "1.1" } });
+  const now = await publish(sql, { bioc_version: "3.24", repo: "bioc", src_sha256: sha("src p 1.1"), origin: "r-universe", archs: ["linux"], binaries: [] });
+  await sql`update publications set superseded_at = ${ago(300)} where id = ${now.superseded!}`;
+  assert.deepEqual(await due(), [], "Windows still gets 1.0");
+  await object("bin p 1.1");
+  await addBinaries(sql, now.publication_id, [{ os: "win", r_minor: "4.6", arch: "x86_64", filename: "bin p 1.1", sha256: sha("bin p 1.1") }], ["win"]);
+  assert.deepEqual(await due(), ["bin p 1.0"]);
 });
 
 // ---------- the columns ----------

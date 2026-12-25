@@ -179,6 +179,7 @@ export function firstFailure(p: Pkg): Job | null {
 const refusal = ({ rule, detail = "failed" }: Reason) =>
   rule === "build-status" ? `the build's status was "${detail}", not "success"`
   : rule === "families" ? detail.replace("no family", "no platform family")
+  : rule === "source-check" ? `its check on Linux did not pass (${detail})`
   : rule === "deps" ? `it ${detail.replace(/^needs/, "needed").replace("which is not in this repository", "which was not in the new registry")}`
   : `${rule}: ${detail}`;
 
@@ -297,7 +298,8 @@ export const VERDICT_HELP: Record<string, string> = {
 // The propagation gate's rules, as packages/registry-next's gate names them.
 export const RULE_HELP: Record<string, string> = {
   "build-status": "The builder reported the whole build as a success. r-universe reports a failure when the source job fails, even if only on the vignettes.",
-  families: "Linux passed every gating job (source and Linux x86_64) on the gating R line. Windows x86_64 and macOS arm64 may fail; only passing families get binaries. Until 2026-12-25 any one family was enough.",
+  "source-check": "R CMD check of the source package on Linux x86_64 passed, on the gating R line. Every binary goes by its own check; a platform that fails keeps its last binary that passed.",
+  families: "The rule before source-check: at least one platform family passed every gating job on the gating R line.",
   bioccheck: "BiocCheck's verdict. Advisory: shown, never blocking.",
   "version-parse": "The version is a valid R package version.",
   "version-gate": "The version is newer than the one users get now. A package never goes backwards.",

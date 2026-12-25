@@ -420,7 +420,7 @@ test("of two builds of a commit the newest counts, even failed; one that is not 
   const r = await step();
   assert.deepEqual([r.superseded, r.rejected, r.published], [1, 2, []]);
   assert.deepEqual([await fate(1), await fate(2), await fate(3)],
-    [["superseded", ["newest"]], ["rejected", ["families"]], ["rejected", ["skip"]]]);
+    [["superseded", ["newest"]], ["rejected", ["source-check"]], ["rejected", ["skip"]]]);
 });
 
 test("a tarball of another package, or of another version, is refused and leaves nothing behind", async () => {
@@ -577,7 +577,7 @@ test("families: one that failed keeps its binary out, and all of them the build;
     set("windows-devel-x86_64", { verdict: "FAIL" })(r);
   } });
   assert.equal((await step()).rejected, 1);
-  assert.deepEqual(await fate(2), ["rejected", ["families"]]);
+  assert.deepEqual(await fate(2), ["rejected", ["source-check"]]);
   const { decisions } = (await get("/api/v1/packages/devel/gesel")).body;
   assert.deepEqual([decisions[0].version, decisions[0].propagate, decisions[0].origin], ["1.1.2", false, toy.id]);
 
@@ -771,7 +771,7 @@ test("one producer, at the write: whatever a Worker still believes, publish() an
 test("POST /gate says who an assigned package's builds must come from, and nothing new about others", async () => {
   const ask = async (origin?: string) => (await get("/gate", { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ bioc_version: "devel", repo: "bioc", candidates: ["gesel", "limma"].map((p) => ({ package: p, version: "2.0",
-      ...(origin ? { origin } : {}), jobs: [{ config: "source", r: "4.7.0", check: "OK" }] })) }) })).body;
+      ...(origin ? { origin } : {}), jobs: [{ config: "linux-devel-x86_64", r: "4.7.0", check: "OK" }] })) }) })).body;
   const before = await ask();
   assert.deepEqual(before.decisions.gesel, before.decisions.limma);
   assign("gesel");

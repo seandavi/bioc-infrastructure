@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { resolveFile } from "./filestore.ts";
 import { materialize, materializeVersions } from "./materialize.ts";
-import { publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
+import { addBinaries, publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
 import { testBucket } from "./testr2.ts";
 import { testDb } from "./testdb.ts";
 
@@ -207,6 +207,35 @@ test("pointers: every served file, Archive under the package's home repository, 
   assert.equal(await has("workflows/src/contrib/Archive/mv/mv_1.1.tar.gz"), hex("mv_1.1"));
   const [s] = await sql`select pending from pointer_sync where bioc_version = '3.27' and repo = 'workflows'`;
   assert.equal(s.pending, 0);
+});
+
+test("a platform whose build failed lags: its last passing binary is served at its own version until one passes", async () => {
+  const { bucket } = testBucket();
+  // A version of its own, on R 4.8, so no other test's rows or roles are touched.
+  await sql`insert into bioc_versions (bioc_version, r_minor) values ('3.31', '4.8') on conflict do nothing`;
+  const at = { bioc_version: "3.31", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const d = "packages/3.31/bioc/", has = async (path: string) => (await resolveFile(bucket, `3.31/bioc/${path}`))?.sha256 ?? null;
+  await publish(sql, { ...at, src_sha256: await source("lag", "1.0.0"), binaries: [
+    { os: "win", r_minor: "4.8", filename: "lag_1.0.0.zip", sha256: await blob("lag-win-1") },
+    { os: "win", r_minor: "4.7", filename: "lag_1.0.0.zip", sha256: await blob("lag-win-1-r47") },
+    { os: "mac", r_minor: "4.8", filename: "lag_1.0.0.tgz", sha256: await blob("lag-mac-1") }] });
+  // 1.0.1: the source and macOS passed, Windows did not.
+  const { publication_id } = await publish(sql, { ...at, src_sha256: await source("lag", "1.0.1"), binaries: [
+    { os: "mac", r_minor: "4.8", filename: "lag_1.0.1.tgz", sha256: await blob("lag-mac-2") }] });
+  await materialize(bucket, sql, "3.31", "bioc");
+  assert.match(await text(bucket, `${d}src/contrib/PACKAGES`), /Package: lag\nVersion: 1\.0\.1\n/, "the source is the newest");
+  assert.match(await text(bucket, `${d}bin/macosx/big-sur-x86_64/contrib/4.8/PACKAGES`), /Version: 1\.0\.1\n[^]*File: lag_1\.0\.1\.tgz/);
+  assert.match(await text(bucket, `${d}bin/windows/contrib/4.8/PACKAGES`), /Package: lag\nVersion: 1\.0\.0\n[^]*File: lag_1\.0\.0\.zip/,
+    "Windows lags at the version that last passed");
+  assert.equal(await has("bin/windows/contrib/4.8/lag_1.0.0.zip"), hex("lag-win-1"));
+  assert.equal(await bucket.get(`${d}bin/windows/contrib/4.7/PACKAGES`), null, "another R line's binary does not lag");
+
+  // Windows passes at 1.0.1: the lag ends, and the old binary is no longer served.
+  await addBinaries(sql, publication_id, [{ os: "win", r_minor: "4.8", filename: "lag_1.0.1.zip", sha256: await blob("lag-win-2") }], ["win"]);
+  await materialize(bucket, sql, "3.31", "bioc");
+  assert.match(await text(bucket, `${d}bin/windows/contrib/4.8/PACKAGES`), /Package: lag\nVersion: 1\.0\.1\n[^]*File: lag_1\.0\.1\.zip/);
+  assert.equal(await has("bin/windows/contrib/4.8/lag_1.0.1.zip"), hex("lag-win-2"));
+  assert.equal(await has("bin/windows/contrib/4.8/lag_1.0.0.zip"), null);
 });
 
 test("a rewrite that stops between its steps leaves no index naming a file without a pointer, and says what is pending", async () => {
