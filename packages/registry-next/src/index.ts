@@ -21,6 +21,7 @@ import {
   packageDoc, pendingBinaryChecks, published, repoRows,
 } from "./store.ts";
 import { unresolvable } from "./unresolvable.ts";
+import { candidateFiles, candidates, rebuilds } from "./candidates.ts";
 
 // The OpenAPI document is generated from these route definitions, so it cannot drift from them.
 // A request that fails its schema gets {error} and a 400, as the current registry answers.
@@ -146,6 +147,7 @@ app.route("/admin", admin);
 
 // Installable repository files at Bioconductor's paths; read from R2, not the database.
 app.route("/", repo);
+app.route("/candidates", candidateFiles);
 
 app.doc("/openapi.json", {
   openapi: "3.0.0",
@@ -442,6 +444,44 @@ reads(createRoute({
   if (!v.bioc_version) return c.json({ error: "not found" }, 404);
   const { revision, packages } = await changedSince(sql, v.bioc_version, since);
   return c.json({ revision, since, packages }, 200);
+});
+
+reads(createRoute({
+  method: "get", path: "/api/v1/candidates/{bioc_version}",
+  summary: "What build jobs take dependencies from: per package the newest version from any trusted builder, published or not",
+  description: "The repository itself is at /candidates/{bioc_version}/, with a numbered version. Its packages can be broken: install packages from bioconductor.org.",
+  request: { params: z.object({ bioc_version: VERSION }) },
+  responses: {
+    200: json(z.object({ bioc_version: z.string(), packages: z.array(z.object({
+      package: z.string(), version: z.string(), builder: z.string(),
+      build_id: z.string().nullable().openapi({ description: "a pushed build's (GET /v1/builds/{id}); null for r-universe's" }),
+      since: TS.nullable().openapi({ description: "from when the repository had this version; null until it does" }),
+    })) }), "By name; none for a version that is not being built"),
+    404: json(Err, "No version has that role"),
+  },
+}), async (c) => {
+  const v = await resolve(c.get("sql"), c.req.valid("param").bioc_version);
+  if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+  return c.json({ bioc_version: v.bioc_version, packages: await candidates(c.get("sql"), v.bioc_version) }, 200, { "cache-control": "public, max-age=60" });
+});
+
+reads(createRoute({
+  method: "get", path: "/api/v1/rebuilds/{bioc_version}",
+  summary: "Pushed builds that failed and may end otherwise now, because a direct dependency has a new version",
+  description: "The newest build of each package, when it failed in anything but BiocCheck and a package in its Depends, Imports, LinkingTo or Suggests has "
+    + "had another candidate version since it began. A report: whoever builds decides whether to build again.",
+  request: { params: z.object({ bioc_version: VERSION }) },
+  responses: {
+    200: json(z.object({ bioc_version: z.string(), builds: z.array(z.object({
+      package: z.string(), version: z.string(), commit: z.string(), build_id: z.string(),
+      because: z.array(z.object({ package: z.string(), version: z.string(), since: TS })),
+    })) }), "By name"),
+    404: json(Err, "No version has that role"),
+  },
+}), async (c) => {
+  const v = await resolve(c.get("sql"), c.req.valid("param").bioc_version);
+  if (!v.bioc_version) return c.json({ error: "not found" }, 404);
+  return c.json({ bioc_version: v.bioc_version, builds: await rebuilds(c.get("sql"), v.bioc_version) }, 200, { "cache-control": "public, max-age=60" });
 });
 
 reads(createRoute({
@@ -757,7 +797,7 @@ reads(createRoute({
 const Status = z.object({
   generated_at: TS.openapi({ description: "when the cron computed this snapshot" }),
   cron: z.array(z.object({
-    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, rewrites, dispatch/{workflow}, capture, builds, unresolvable, retention, store-check or copy" }),
+    step: z.string().openapi({ description: "assignments, refresh, versions, poll/{universe}, observe/{universe}, candidates, rewrites, dispatch/{workflow}, capture, builds, unresolvable, retention, store-check or copy" }),
     at: TS, ok: z.boolean(),
     code: z.string().nullable().openapi({ description: "null when ok; else http_<status>, timeout, database, rate_limited, no_token, held or error" }),
     counts: z.record(z.string(), z.number()).openapi({ description: "the step's counts, named per step" }),
@@ -806,7 +846,7 @@ const Status = z.object({
     files: z.number(), files_copied: z.number(),
     files_failing: z.number().openapi({ description: "not copied yet, and the last attempt failed; tried again" }),
     bytes_copied: z.number(),
-  })).openapi({ description: "r-universe's builds blocked only by a dependency, per version, and how much of them is copied here" }),
+  })).openapi({ description: "r-universe's builds that the gate holds back, per version, and how much of them is copied here" }),
   retention: z.object({
     due: z.object({ at: TS, due: z.array(z.object({
       class: z.enum(["files", "logs"]), builder: z.string(), objects: z.number(), bytes: z.number(),

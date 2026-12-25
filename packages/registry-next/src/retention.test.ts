@@ -109,7 +109,7 @@ test("a build blocked only by a dependency: kept while its version is open, 90 d
   assert.deepEqual(await due(), []);
   await versions("03/03/2027");
   assert.deepEqual((await due()).sort(), ["bin 1", "src 1"]);
-  assert.match((await dueFiles(sql, NOW))[0].reason, /waited for a dependency/);
+  assert.match((await dueFiles(sql, NOW))[0].reason, /waited until/);
   // Only such a build: a report, and one that failed its own checks, go when they are replaced.
   await build(2, 400, { pkg: "report", trust: "report" });
   await build(3, 400, { pkg: "bad", outcome: "rejected", failed: ["families"] });
@@ -226,7 +226,7 @@ test("a file that a waiting build wants counts from when that is recorded, not f
   await object("ru src");
   const record = (src: string, files: string[]) => {
     const b = { bioc_version: "3.24", package: "w", src_sha256: sha(src) };
-    return recordWaiting(sql, { universe: "bioc-release", digest: "d", planned_at: NOW }, [b], [{ ...b, version: "1.0", files: files.map(sha) }]);
+    return recordWaiting(sql, { universe: "bioc-release", digest: "d", planned_at: NOW }, [b], [{ ...b, version: "1.0", files: files.map(sha), detail: { description: {}, binaries: [] } }]);
   };
   assert.deepEqual((await due()).sort(), ["shared", "src 1"]);
   await record("ru src", ["ru src", "shared", "not here"]);

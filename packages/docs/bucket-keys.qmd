@@ -87,6 +87,7 @@ bytes. A reader can serve a repository's files with no index to parse and no dat
 | `pkg/{bioc_version}/{repo}/{path}` | registry-next, when it rewrites the repository (`materialize`) | The pointer of the file served at `/packages/{bioc_version}/{repo}/{path}`. An empty object; its custom metadata says which bytes to serve and how (below). |
 | `cas/{sha256}` | registry-next, when an artifact enters the store, or an archived release's `VIEWS` file is imported | The bytes. Never changes once written; `etag` is its md5. |
 | `packages/{bioc_version}/{repo}/…` index files: `src/contrib/` and each binary directory's `PACKAGES`, `PACKAGES.gz`, `PACKAGES.rds`; `VIEWS`; `index.json`; `checks.json` | the same rewrite, after the new pointers; the rules below say when stale ones are deleted | Served as stored. Rewritten in place, so never immutable. |
+| `pkg/candidates/{bioc_version}/{path}`, `candidates/{bioc_version}/…` index files | registry-next, when the [candidates](https://github.com/seandavi/bioc-infrastructure/blob/main/packages/registry-next/README.md#candidates) change | The same two kinds of key for `/candidates/{bioc_version}/{path}`, which only build jobs use. No `Archive/`, `VIEWS`, `index.json` or `checks.json`; never immutable; pointers are not deleted. |
 | `packages/versions.json` | registry-next, when `config.yaml` changes | `{release, devel, versions}`: which numbered version `release` and `devel` stand for. |
 
 `{bioc_version}` is always a number (`3.24`); `release` and `devel` are resolved through

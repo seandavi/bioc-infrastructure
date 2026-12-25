@@ -159,7 +159,7 @@ test("planWave: an assignment takes out its package and version, and changes not
   assert.deepEqual(v325, before[1]);
 });
 
-test("planWave: what only the deps rule blocks waits, with its source and the binaries of the version's R line that passed", () => {
+test("planWave: what the gate holds back waits, with its source and the binaries of the version's R line, checks passed or not", () => {
   const old = { ...bin("linux", "1.0", "2", "x86_64"), r: "4.5.3" };
   const blocked = (pkg: string, o: Partial<ObsRecord> = {}) => r(pkg, "1.0", { imports: ["ghost"], ...o });
   const records = [
@@ -169,10 +169,13 @@ test("planWave: what only the deps rule blocks waits, with its source and the bi
   ];
   const plan = (list: Assignment[]) => planWave(records, VERSIONS, { "3.24": [pub("bioc", "steady", "1.0")] }, { "3.24": new Set(["Matrix"]) }, list)[0];
   const p = plan([{ package: "mine", bioc_version: "3.24", builder: "bioc-x" }]);
-  assert.deepEqual(p.waiting, [{ bioc_version: "3.24", package: "waits", version: "1.0", src_sha256: records[0]._sha256,
-    files: [records[0]._sha256, "1".repeat(64)] }]);
+  assert.deepEqual(p.waiting.map((w) => [w.package, w.version, w.src_sha256, w.files]), [
+    ["waits", "1.0", records[0]._sha256, [records[0]._sha256, "1".repeat(64), "4".repeat(64)]],
+    ["bad", "1.0", records[1]._sha256, [records[1]._sha256]]]);
+  assert.deepEqual([p.waiting[0].detail.description.Imports, p.waiting[0].detail.binaries.map((b) => [b.os, b.r_minor, b.sha256[0]])],
+    ["ghost", [["linux", "4.6", "1"], ["win", "4.6", "4"]]]);
   assert.deepEqual(p.approved.map((c) => c.package), ["good"]);
-  assert.deepEqual(plan([]).waiting.map((w) => w.package), ["waits", "mine"]);
+  assert.deepEqual(plan([]).waiting.map((w) => w.package), ["waits", "bad", "mine"]);
 });
 
 test("planWave: a Linux binary's slot includes its distro, and carries r-universe's check, date and run", () => {
@@ -894,10 +897,10 @@ test("copyWaiting: within its budget and time, three at a time, and only while t
   assert.equal((await copies({ files: 4, fetch: slow })).copied, 4);
   assert.equal(most, COPIES);
   assert.ok(FILES_PER_TICK < 100);
-  // Of the three left, one fails its own checks now, one has another file, one is as it was.
+  // Of the three left, one no longer needs what is missing and is published, one has another file, one is as it was.
   const waits = (await db.sql`select package from waiting_files where sha256 is null order by package`).map((x) => x.package);
   const extra = await blob("a win build that came later");
-  await observe324(recs.map((x) => x.Package === waits[0] ? { ...x, _jobs: [{ config: "source", r: "4.6.2", check: "ERROR" }] }
+  await observe324(recs.map((x) => x.Package === waits[0] ? { ...x, _dependencies: [] }
     : x.Package === waits[1] ? { ...x, ...win(extra) } : x));
   assert.equal((await copies()).copied, 3);
   assert.deepEqual((await waitingFiles(waits[0])).map((x) => [x.sha256, x.waiting]), [[null, false]]);
@@ -927,7 +930,7 @@ test("a waiting build is replaced when r-universe shows another, also one that f
   await observe324([{ ...two, _filesize: 1 }]);
   assert.equal(+(await waitingFiles("Repl"))[0].replaced_at, +x.replaced_at, "since the first time");
   await observe324([one]);
-  assert.deepEqual((await waitingFiles("Repl")).map((y) => [y.waiting, y.replaced_at]), [[true, null]], "shown again");
+  assert.deepEqual((await waitingFiles("Repl")).map((y) => [y.waiting, !y.replaced_at]), [[true, true], [false, false]], "shown again");
 });
 
 test("observe: an observation processed before waiting builds were recorded is planned once more; a failure to record them loses nothing", async () => {

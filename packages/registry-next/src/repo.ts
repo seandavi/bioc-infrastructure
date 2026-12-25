@@ -11,7 +11,7 @@ import { archivedSource } from "./store.ts";
 import type { Binary, RepoRow } from "./store.ts";
 
 const INDEXES = new Set(["PACKAGES", "PACKAGES.gz", "PACKAGES.rds"]);
-const notFound = () => new Response("not found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
+export const notFound = () => new Response("not found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } });
 
 // What serving a package's files needs from its index.json row; the rest stays in R2.
 type Served = {

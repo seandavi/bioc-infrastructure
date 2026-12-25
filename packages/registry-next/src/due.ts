@@ -13,6 +13,7 @@
 // store.ts), and a tick writes it when its turn comes.
 import type { Sql } from "postgres";
 import { metered } from "./capture.ts";
+import { CANDIDATES, materializeCandidates } from "./candidates.ts";
 import { materialize } from "./materialize.ts";
 import { markDue } from "./store.ts";
 
@@ -62,7 +63,9 @@ export async function writeDue(bucket: R2Bucket, sql: Sql, budget = WRITES_SUBRE
       try {
         // Read before the rows are, so that a change made from here on leaves the repository due.
         const [{ wanted }] = await sql`update repo_writes set tried_at = now() where ${row} returning wanted`;
-        await materialize(m.bucket, sql, bioc_version, repo, { pointers: share - REWRITE });
+        const pointers = { pointers: share - REWRITE };
+        if (repo === CANDIDATES) await materializeCandidates(m.bucket, sql, bioc_version, pointers);
+        else await materialize(m.bucket, sql, bioc_version, repo, pointers);
         const done = await sql`update repo_writes set written = ${wanted} where ${row}
           and exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${bioc_version}, ${repo}) and s.pending = 0) returning 1`;
         if (done.length) out.written.push(name);

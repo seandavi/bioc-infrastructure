@@ -233,7 +233,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const steps = await db.sql`select step, ok, code, counts from cron_state order by step`;
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
-    ["assignments", "builds", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
+    ["assignments", "builds", "candidates", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
       "poll/bioc-release", "refresh", "retention", "rewrites", "store-check", "unresolvable", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
@@ -246,7 +246,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.deepEqual([by.retention.counts, by["store-check"].counts], [{ reported: 1, due: 0 }, { listed: 1, orphans: 0, missing: 0 }]);
   assert.deepEqual([by.unresolvable.ok, by.unresolvable.counts], [true, { checked: 2 }]);
   assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
-  assert.deepEqual([by.rewrites.ok, by.rewrites.counts], [true, { due: 10, written: 10, failed: 0 }]);
+  assert.deepEqual([by.rewrites.ok, by.rewrites.counts], [true, { due: 11, written: 11, failed: 0 }]);
   for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
   const obj = store.objects.get("status.json");
@@ -261,7 +261,7 @@ test("cron: what is due is written; while another tick has the lease it says so,
   const index = "packages/3.24/bioc/index.json", again = () => call("/admin/materialize?bioc_version=3.24&repo=bioc");
   const rewrites = async () => { const s = stepOf(await status(), "rewrites"); return [s.ok, s.code, s.counts]; };
   await quietCron(); // with the refresh that failed above, which marks every repository
-  assert.deepEqual(await rewrites(), [true, null, { due: 10, written: 10, failed: 0 }]);
+  assert.deepEqual(await rewrites(), [true, null, { due: 11, written: 11, failed: 0 }]);
   store.objects.delete(index);
   await again();
   await db.sql`update repo_writer set leased_until = now() + interval '1 minute'`;
