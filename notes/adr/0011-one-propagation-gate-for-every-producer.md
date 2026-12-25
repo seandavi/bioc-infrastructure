@@ -80,3 +80,10 @@ reasons array, not only dependency blocks.
   publisher shrinks by the gating it no longer performs.
 - SPEC-014's publisher algorithm (bioc-build) and bioc-registry `docs/api.md`
   are updated in the same change.
+
+## Amendment, 2026-12-25
+
+In registry-next, `families` now needs Linux to pass
+([#283](https://github.com/seandavi/bioc-infrastructure/issues/283)): the source package is published on its Linux check, as in BBS.
+Before, any one platform was enough. Only `OK`, `NOTE` and `WARNING` pass; a verdict that is missing or unknown does not
+([#282](https://github.com/seandavi/bioc-infrastructure/issues/282)). The gate in `packages/registry` is unchanged.

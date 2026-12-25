@@ -29,11 +29,13 @@ export const PKG_EXT: Record<string, string> = {
   src: "tar.gz", win: "zip", mac: "tgz", linux: "tar.gz", wasm: "tar.gz",
 };
 
-// A package propagates when it builds and its checks pass on AT LEAST ONE architecture; only
-// the passing architectures' binaries propagate. NOTE/WARNING pass; ERROR/FAIL block, per
-// family. bioc-checks (BiocCheck) and wasm stay advisory, mirroring BBS policy.
+// A package propagates when it builds and its checks pass on Linux, which speaks for the source package
+// (#283); only the passing families' binaries propagate. bioc-checks (BiocCheck) and wasm stay
+// advisory. All of it as in BBS.
 export type GateJob = { config: string; r?: string; check?: string };
 export const GATE_BAD = new Set(["ERROR", "FAIL", "FAILURE"]);
+// What passes a family: these and nothing else, so a verdict that is missing or new blocks it (#282).
+const GATE_GOOD = new Set(["OK", "NOTE", "WARNING"]);
 export const GATE_FAMILIES = ["linux", "win", "mac"] as const;
 export type Family = (typeof GATE_FAMILIES)[number];
 
@@ -50,15 +52,15 @@ export function gateFamily(config: string): Family | null {
   return null;
 }
 
-// Families with at least one gating job on the gating R line and no ERROR/FAIL among them.
-// Empty = the package does not propagate.
+// Families with at least one gating job on the gating R line, all of them passed.
+// Without linux the package does not propagate.
 export function passingFamilies(jobs: GateJob[], rMinor: string): Family[] {
   const good = new Map<Family, boolean>();
   for (const j of jobs) {
     if (!j.r?.startsWith(rMinor + ".")) continue;
     const f = gateFamily(j.config);
     if (!f) continue;
-    good.set(f, (good.get(f) ?? true) && !GATE_BAD.has(j.check ?? ""));
+    good.set(f, (good.get(f) ?? true) && GATE_GOOD.has(j.check ?? ""));
   }
   return GATE_FAMILIES.filter((f) => good.get(f) === true);
 }
@@ -271,7 +273,8 @@ export function gate(
     if (c.assigned_to) rule("assignment", c.assigned_to === c.origin, `assigned to ${c.assigned_to}`);
     rule("build-status", c.build_status === "success", c.build_status);
     const archs = passingFamilies(c.jobs, config.gating_r);
-    rule("families", archs.length > 0, archs.length ? archs.join(",") : `no family passed on R ${config.gating_r}`);
+    rule("families", archs.includes("linux"), archs.includes("linux") ? archs.join(",")
+      : archs.length ? `linux did not pass on R ${config.gating_r}, only ${archs.join(",")}` : `no family passed on R ${config.gating_r}`);
     const bc = c.jobs.find((j) => j.config === "bioc-checks")?.check;
     rule("bioccheck", config.bioccheck === "advisory" || !GATE_BAD.has(bc ?? ""), `${bc ?? "not run"} (${config.bioccheck})`);
     rule("version-parse", R_VER.test(c.version), c.version);
