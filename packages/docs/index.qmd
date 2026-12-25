@@ -14,9 +14,9 @@ written down anywhere a newcomer — or a future maintainer — could find in on
 | Report something broken, slow or missing | [Reporting a problem](report.qmd) |
 | Run a mirror | [Running a mirror](mirror-how-to.qmd) |
 | Understand how a request is answered and how content is published | [How bioconductor.org works](how-it-works.qmd), then this page |
-| Operate the stack, or know who does | [Operations](operations.qmd): who runs what, runbooks, top risks |
-| See what is waiting on a decision | [Decisions pending](operations.qmd#decisions-pending) and the [roadmap](roadmap.qmd) |
-| Know why it was built this way | The [ADRs](adr/0008-three-repos-and-a-strangler-migration.md) |
+| Operate the stack, or know who does | [Operations](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md): who runs what, runbooks, top risks |
+| See what is waiting on a decision | [Decisions pending](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md#decisions-pending) and the [roadmap](roadmap.qmd) |
+| Know why it was built this way | The [ADRs](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0008-three-repos-and-a-strangler-migration.md) |
 
 ## TL;DR
 
@@ -26,19 +26,19 @@ can proceed — or be replaced — without stopping the others.
 
 | Repo | What it is | Retires | Status |
 |---|---|---|---|
-| [bioc-registry](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry) | The data plane: an r-universe observer plus the propagation gate that decides *which build is fit to publish and what is true about a package*, exposed as an installable repository and a Parquet archive. It publishes at its own host; bioconductor.org does not serve from it yet ([registry switch](registry-switch.qmd)) | Planned: the three builders and the legacy build system. Today bioconductor.org's packages still come from BBS and r-universe through master ([how it works](how-it-works.qmd#publishing)) | [![freshness](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-freshness.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-freshness.yml) |
+| [bioc-registry](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry) | The data plane: an r-universe observer plus the propagation gate that decides *which build is fit to publish and what is true about a package*, exposed as an installable repository and a Parquet archive. It publishes at its own host; bioconductor.org does not serve from it yet ([registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md)) | Planned: the three builders and the legacy build system. Today bioconductor.org's packages still come from BBS and r-universe through master ([how it works](how-it-works.qmd#publishing)) | [![freshness](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-freshness.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/registry-freshness.yml) |
 | [bioconductor.org, `astro` branch](https://github.com/seandavi/bioconductor.org/tree/astro) | The site build: Bioconductor/bioconductor.org's own source with an Astro build in place of nanoc, published immutably by CI. Serves production since 2026-11-16; merges back into `devel` when the core team is ready ([#440](https://github.com/Bioconductor/bioconductor.org/issues/440)) | The master and staging webservers, and nanoc | [![astro](https://github.com/seandavi/bioconductor.org/actions/workflows/astro.yml/badge.svg)](https://github.com/seandavi/bioconductor.org/actions/workflows/astro.yml) |
 | [bioc-website](https://github.com/seandavi/bioc-website) | The package-data pipeline: Python that renders package truth into the data snapshot the site build reads. Its own Astro build served production from 2026-09-28 to 2026-11-16 and is now the fallback | Nothing on its own | [![site](https://github.com/seandavi/bioc-website/actions/workflows/site.yml/badge.svg)](https://github.com/seandavi/bioc-website/actions/workflows/site.yml) |
 | [bioc-edge](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/edge) | The serving side: a Cloudflare Worker and the R2 mirror behind `bioconductor.org`, owner of the route table that decides *what is served where* | CloudFront, the S3 bucket, the Open Storage Network buckets | [![health](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/edge-health.yml) |
 | [bioc-traffic](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/traffic) | Downstream of the request logs. Today: the daily check that yesterday's logs arrived, log analysis, and a first (v0) traffic classification ([bioc-traffic#5](https://github.com/seandavi/bioc-traffic/issues/5), still open). Planned: download statistics from it. Published statistics still come from the legacy pipelines ([download stats](download-stats.qmd)) | The legacy download-stats pipelines | Not yet producing statistics |
-| [bioc-build](https://github.com/seandavi/bioc-build) and [bioc-manifest](https://github.com/seandavi/bioc-manifest) | The standalone build system for the packages r-universe doesn't build, and the reviewed manifest that authorizes what it builds ([ADR 0010](adr/0010-two-new-repos-for-the-build-system-and-the-manifest-name.md)) | The legacy build machines, for data and workflow packages | Proof of concept |
+| [bioc-build](https://github.com/seandavi/bioc-build) and [bioc-manifest](https://github.com/seandavi/bioc-manifest) | The standalone build system for the packages r-universe doesn't build, and the reviewed manifest that authorizes what it builds ([ADR 0010](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0010-two-new-repos-for-the-build-system-and-the-manifest-name.md)) | The legacy build machines, for data and workflow packages | Proof of concept |
 | [bioc-infrastructure](https://github.com/seandavi/bioc-infrastructure) | This documentation site | Nothing. It is the map. | [![docs](https://github.com/seandavi/bioc-infrastructure/actions/workflows/docs.yml/badge.svg)](https://github.com/seandavi/bioc-infrastructure/actions/workflows/docs.yml) |
 
 Two prototypes are archived (read-only, and private) since 2026-09-29: bioc-cloudflare, whose history continues in bioc-edge, and bioc-origin. Older pages and ADRs link to their issues, which remain readable; a mention of bioc-cloudflare as where code lives means bioc-edge today.
 
 The **health** and **freshness** badges are daily probes of the live system, so red means
 something is down or stale. The **site** and **docs** badges are build workflows; red means
-the last build failed. More in [CI & scheduled jobs](ci.qmd). Where this is all going, milestone by
+the last build failed. More in [CI & scheduled jobs](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/ci.md). Where this is all going, milestone by
 milestone: **the [roadmap](roadmap.qmd)**. How a request is answered and how content gets
 published today, with the terms these pages use: **[how bioconductor.org works](how-it-works.qmd)**.
 
@@ -77,7 +77,7 @@ flowchart TB
 
 Solid lines to `bioconductor.org` are the path that serves it today: packages come from
 master through the hourly sync, and the registry is not in that path. Dashed lines are the
-registry's own outputs and the [planned switch](registry-switch.qmd). Detail:
+registry's own outputs and the [planned switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md). Detail:
 [how bioconductor.org works](how-it-works.qmd).
 
 The organising principle is one idea applied at two scales: **define where the data comes
@@ -121,20 +121,20 @@ request in the same field vocabulary as the CloudFront logs it replaces, deliver
 Logpush to Google Cloud Storage, so both eras can be one query rather than a migration
 project. Analysis lives in [bioc-traffic](https://github.com/seandavi/bioc-infrastructure/tree/main/packages/traffic). The record keeps the raw client address; de-identification is a view, and
 nothing published carries the address
-([ADR 0012](adr/0012-client-addresses-are-stored-raw-and-hashed-in-views.md)).
+([ADR 0012](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0012-client-addresses-are-stored-raw-and-hashed-in-views.md)).
 
 ## Where this stands
 
 The serving replacement took over `bioconductor.org` on 2026-09-28: nameservers moved to
 Cloudflare in the afternoon and the site followed that evening
-([DNS runbook](dns-cutover.qmd)). The legacy servers still run behind it, and still produce
+([DNS runbook](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/dns-cutover.md)). The legacy servers still run behind it, and still produce
 the content it mirrors, until [milestone M2](roadmap.qmd) retires them. Package landing pages
 exist for 36 versions: 3.23, 3.24 and 3.25 (the next devel, added 2026-11-24) are regenerated,
 and the 33 older releases are a frozen
-snapshot ([ADR 0006](https://seandavi.github.io/bioc-infrastructure/adr/0006-old-releases-and-their-checkresults-are-archival.html),
-[site build](astro-site-build.qmd)). The build-system track is earlier. Software source
+snapshot ([ADR 0006](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0006-old-releases-and-their-checkresults-are-archival.md),
+[site build](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/astro-site-build.md)). The build-system track is earlier. Software source
 tarballs are still built by BBS and most binaries by r-universe; serving them from the
-registry instead is the [registry switch](registry-switch.qmd). Annotation, experiment-data
+registry instead is the [registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md). Annotation, experiment-data
 and workflow packages have no replacement builder running yet
 ([bioc-build](https://github.com/seandavi/bioc-build) is a proof of concept).
 
@@ -168,7 +168,7 @@ Stated here rather than discovered later:
   (the freshness badge above).
 - **One person operates the new stack, with no named backup**, on a personal Cloudflare
   account and one host. This and the other operational risks are on
-  [operations](operations.qmd#risks).
+  [operations](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md#risks).
 - **Some facts are written in several places** — release numbers, repository lists, display
   labels — and at least one set of display labels already disagrees with itself.
 
@@ -178,13 +178,13 @@ The sidebar groups pages by reader and by how they are kept:
 
 - **Using** and **How it works** describe the system today and are kept current: a stale
   statement there is a bug.
-- **Operating** is for whoever runs the stack: [operations](operations.qmd) and
-  [CI & scheduled jobs](ci.qmd).
+- **Operating** is for whoever runs the stack: [operations](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/operations.md) and
+  [CI & scheduled jobs](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/ci.md).
 - **Plans** carry a status line that should match their tracking issues: the
-  [roadmap](roadmap.qmd), the [registry switch](registry-switch.qmd) and the
-  [Cloudflare account migration](cloudflare-account-migration.qmd).
+  [roadmap](roadmap.qmd), the [registry switch](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/registry-switch.md) and the
+  [Cloudflare account migration](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/plans/cloudflare-account-migration.md).
 - **Records** are dated snapshots of the legacy estate and the transition, including the
-  executed [DNS cutover](dns-cutover.qmd). They are corrected if they were wrong at the
+  executed [DNS cutover](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/dns-cutover.md). They are corrected if they were wrong at the
   time, not updated to track the system; a status banner points to the current page.
   [What the new site has changed](improvements.qmd) is the one record that is appended to.
 - **Decisions (ADRs)** record the reasoning, including decisions later reversed. They are

@@ -160,7 +160,7 @@ for text, line in ((record, 'trust: "report",'), (record, "ASSIGNMENTS: Assignme
     if line not in text: sys.exit(f"no longer in the registry's code: {line}")
 
 G = "https://github.com/seandavi/bioc-package-builder"; I = "https://github.com/seandavi/bioc-infrastructure"
-ADR = "https://seandavi.github.io/bioc-infrastructure/adr/0021-builders-push-finished-builds-the-registry-only-listens.html"
+ADR = "https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md"
 def c(s): return f"<code>{s}</code>"
 
 body = f"""

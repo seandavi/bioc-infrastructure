@@ -31,14 +31,14 @@ curl -sI https://bioconductor.org/packages/release/bioc/src/contrib/PACKAGES | g
 
 - **Same URLs, same content.** Landing pages, vignettes, archives and old releases all live at
   the addresses they always had. Two exceptions: `/talks/` pages return 404
-  ([ADR 0013](adr/0013-redirects-land-on-content-or-they-go.md)), and site search (`/solr`)
+  ([ADR 0013](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0013-redirects-land-on-content-or-they-go.md)), and site search (`/solr`)
   is not served.
 - **Smaller downloads.** Everything is compressed, including the repository indexes R reads
   on every install: `PACKAGES` goes over the wire at about a quarter of its size.
 - **Package updates appear within about an hour** of being published, as before.
   "Published" means built by the Bioconductor Build System (BBS) and propagated to
   master.bioconductor.org, not pushed to git.bioconductor.org. A URL requested just before a
-  file appears can 404 for up to ten minutes more (see [edge cache](cache.qmd)).
+  file appears can 404 for up to ten minutes more (see [edge cache](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md)).
 
 ## Reporting problems
 

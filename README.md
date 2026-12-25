@@ -16,10 +16,11 @@ and decisions for all of it. The documentation is published at
 | [`packages/edge`](packages/edge) | Serves bioconductor.org: the Worker in front of R2, and the sync that mirrors master's docroot into R2 | Cloudflare Worker `bioc-site`; systemd units on onclappc02 |
 | [`packages/traffic`](packages/traffic) | Access logs to Parquet, dashboard rollups, and the download statistics | systemd units on onclappc02 |
 | [`packages/health`](packages/health) | A read-only health check across the whole stack | On demand (the `bioc-health` agent skill) |
-| [`packages/docs`](packages/docs) | The documentation site and the architecture decision records ([`adr/`](packages/docs/adr)) | GitHub Pages |
+| [`packages/docs`](packages/docs) | The documentation site, for package developers, users and mirror operators | GitHub Pages |
+| [`notes`](notes) | Everything else we write down: decisions ([`adr/`](notes/adr)), incidents, runbooks, plans and dated records | Not published; read it on GitHub |
 
 Kept in their own repositories, because something about them has to differ
-([ADR 0014](https://seandavi.github.io/bioc-infrastructure/adr/0014-one-platform-repo-the-website-build-and-manifest-stay-separate.html)):
+([ADR 0014](notes/adr/0014-one-platform-repo-the-website-build-and-manifest-stay-separate.md)):
 
 - [bioc-website](https://github.com/seandavi/bioc-website): the site's renderer, to be handed to
   the Bioconductor core team. It reads registry data like any other consumer.
@@ -59,8 +60,8 @@ not be read to tell whether dev was deployed.
 | bioc-website | build and deploy to R2 | [![site](https://github.com/seandavi/bioc-website/actions/workflows/site.yml/badge.svg)](https://github.com/seandavi/bioc-website/actions/workflows/site.yml) |
 | bioc-website | daily link check of the served site | [![links](https://github.com/seandavi/bioc-website/actions/workflows/links.yml/badge.svg)](https://github.com/seandavi/bioc-website/actions/workflows/links.yml) |
 
-Every workflow, with its trigger and purpose, is listed on the docs site's
-[CI page](https://seandavi.github.io/bioc-infrastructure/ci.html).
+How the workflows fit together, and how to list them all, is in the
+[CI note](notes/ops/ci.md).
 
 ## Working here
 
@@ -71,8 +72,8 @@ Every workflow, with its trigger and purpose, is listed on the docs site's
   each other's source. `check-seams.sh` enforces it and the `seams` workflow runs it on every
   change. Consumers of registry data should build on its stable tier
   ([#167](https://github.com/seandavi/bioc-infrastructure/issues/167)).
-- **This repository is public, and so is the docs site.** Merging to `main` publishes it. See
-  [ADR 0001](https://seandavi.github.io/bioc-infrastructure/adr/0001-public-docs-site-with-a-publication-boundary.html)
+- **This repository is public, `notes/` included, and so is the docs site.** Merging to `main` publishes it. See
+  [ADR 0001](notes/adr/0001-public-docs-site-with-a-publication-boundary.md)
   for what must never be written here.
 
 | Package | Tests |
@@ -93,20 +94,20 @@ Every workflow, with its trigger and purpose, is listed on the docs site's
 | Registry and edge Workers | By hand, by the maintainer: `npx wrangler deploy` from `packages/registry` or `packages/edge/worker`. CI never deploys a Worker |
 | edge and traffic units on onclappc02 | They run from an operations clone of `main` at `/data/davsean/bioc-ops/bioc-infrastructure`, never from a development checkout. Deploy: `git -C /data/davsean/bioc-ops/bioc-infrastructure pull`, then restart the affected units |
 | Registry publisher | A GitHub Actions cron; its secrets are in the `registry` environment, available to `main` only |
-| Docs site | Automatic, on every push to `main` that touches `packages/docs` or a workflow |
+| Docs site | Automatic, on every push to `main` that touches `packages/docs` |
 
 ## History
 
 Until 2026-11-01 the registry, edge and traffic were separate repositories:
 `seandavi/bioc-registry`, `seandavi/bioc-edge` and `seandavi/bioc-traffic`, now archived. Their
 history was carried into `packages/`. Their open issues moved here; the old→new numbers are in
-[`packages/docs/adr/0014/issue-map.tsv`](packages/docs/adr/0014/issue-map.tsv). Closed issues
+[`notes/adr/0014/issue-map.tsv`](notes/adr/0014/issue-map.tsv). Closed issues
 remain readable in the archived repositories.
 
 ## License
 
 - Code in `packages/registry`, `packages/registry-client`, `packages/edge` and `packages/traffic`: [Apache 2.0](packages/registry/LICENSE),
   in each package's `LICENSE`.
-- The documentation in `packages/docs`: [CC BY 4.0](packages/docs/LICENSE).
+- The documentation in `packages/docs` and `notes`: [CC BY 4.0](packages/docs/LICENSE).
 
 [Contributing](CONTRIBUTING.md) · [Code of Conduct](CODE_OF_CONDUCT.md) · [Security](SECURITY.md)

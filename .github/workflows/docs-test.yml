@@ -2,9 +2,9 @@ name: docs / test
 
 on:
   pull_request:
-    paths: ['packages/docs/**', '.github/workflows/docs-*.yml']
+    paths: ['**.md', 'notes/**', 'packages/docs/**', '.github/workflows/docs-*.yml']
   push:
-    paths: ['packages/docs/**', '.github/workflows/docs-*.yml']
+    paths: ['**.md', 'notes/**', 'packages/docs/**', '.github/workflows/docs-*.yml']
     branches: [main]
 
 defaults:
@@ -12,6 +12,12 @@ defaults:
     working-directory: packages/docs
 
 jobs:
+  links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: links between files, and redirects
+        run: python3 ../../notes/check-links.py
   mirror-sync:
     runs-on: ubuntu-latest
     steps:

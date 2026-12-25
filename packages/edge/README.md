@@ -109,7 +109,7 @@ master's symlinks do. The `checkResults/` and `books/` aliases still come from m
 
 For the versions in `worker/src/linux-binaries.json` (3.25), `/packages/<v>/<repo>/bin/linux/`
 is not in R2: the Worker proxies it to registry-next, which owns those files
-([ADR 0018](https://seandavi.github.io/bioc-infrastructure/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.html)).
+([ADR 0018](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md)).
 BiocManager's container repository, `/packages/<v>/container-binaries/<name>/src/contrib/`, is
 an alias row in the same file, rewritten to `bioc/bin/linux/<distro>-<arch>/<R minor>/`. Both
 run before the redirect table, so 3.24 and earlier, and names without a row, keep their GCS
@@ -118,13 +118,13 @@ redirect. Adding a version or an image name is an edit to that file and a deploy
 ## The dev environment
 
 `env.dev` in `worker/wrangler.jsonc` is a second deployment of the same code, `bioc-site-dev`
-([ADR 0019](https://seandavi.github.io/bioc-infrastructure/adr/0019-workers-builders-and-content-deploy-on-their-own.html)):
+([ADR 0019](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0019-workers-builders-and-content-deploy-on-their-own.md)):
 builds from its own bucket at the `site/dev` pointer, releases up to 3.22 from `bioc-site`, no
 mirror fallback, `noindex`, the checks pages at `/checks/`, and the repository files of 3.23 on
 (`src/contrib/`, `bin/`, `VIEWS`) straight from registry-next's bucket by their pointers
 (`worker/src/registry.ts`, `worker/src/filestore.ts`). `SITE_ENV=dev` selects that
 behaviour (`siteConfig()` in `worker/src/keys.ts`); unset is production. Every bucket's keys are on
-the [bucket key contract](https://seandavi.github.io/bioc-infrastructure/bucket-keys.html) page.
+the [bucket key contract](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/bucket-keys.md) page.
 Deploy with `npx wrangler deploy --env dev` once its bucket exists.
 
 ## The API

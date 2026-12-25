@@ -34,8 +34,8 @@ if [[ ${LINKS:-1} == 1 ]]; then
   while read -r u; do
     c=$(curl -s -o /dev/null -I -L --max-time 20 -w '%{http_code}' "$u")
     [[ $c == 405 || $c == 403 || $c == 000 ]] && c=$(curl -s -o /dev/null -L --max-time 20 -w '%{http_code}' "$u")
-    [[ $c =~ ^(2|3) || $c == 405 ]] || report+="LINK    $c  $u  (in: $(grep -l -F "$u" *.qmd adr/*.md | tr '\n' ' '))"$'\n'
-  done < <(grep -h -v 'docs-check: ok' *.qmd adr/*.md | grep -o -E 'https?://[^ )>"`]+' | sed -E 's/[.,;:]+$//' | sort -u |
+    [[ $c =~ ^(2|3) || $c == 405 ]] || report+="LINK    $c  $u  (in: $(grep -l -F "$u" *.qmd ../../notes/*/*.md | tr '\n' ' '))"$'\n'
+  done < <(grep -h -v 'docs-check: ok' *.qmd ../../notes/*/*.md | grep -o -E 'https?://[^ )>"`]+' | sed -E 's/[.,;:]+$//' | sort -u |
            grep -v -E '(localhost|127[.]0[.]0[.]1|example[.](org|com))' |
            # Placeholders in examples (<path>, %s, $1, {a,b}) aren't links.
            grep -v -E '[<{$%]' |

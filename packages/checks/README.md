@@ -60,7 +60,7 @@ registry events, when the pages have readers.
 ## Publishing to the site bucket
 
 The dev environment of bioconductor.org serves these pages at `/checks/`, from the `checks/` keys
-of its bucket ([bucket key contract](https://seandavi.github.io/bioc-infrastructure/bucket-keys.html)).
+of its bucket ([bucket key contract](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/bucket-keys.md)).
 
 ```bash
 CHECKS_BUCKET=bioc-web ./publish.sh     # or: npm run publish:checks

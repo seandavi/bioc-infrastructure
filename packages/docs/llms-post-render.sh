@@ -32,4 +32,11 @@ done
     cat "$out/$p"
   done
 } > "$out/llms-full.txt"
+# Pages that moved to /notes: old path (no extension), a tab, path under notes/.
+while IFS=$'\t' read -r old new; do
+  to=https://github.com/seandavi/bioc-infrastructure/blob/main/notes/$new
+  mkdir -p "$out/$(dirname "$old")"
+  printf '<!doctype html><meta charset="utf-8"><title>Moved</title><meta name="robots" content="noindex"><link rel="canonical" href="%s"><script>location.replace("%s" + location.hash)</script><noscript><meta http-equiv="refresh" content="0; url=%s"></noscript><p>This page moved to <a href="%s">%s</a>.\n' "$to" "$to" "$to" "$to" "$to" > "$out/$old.html"
+  printf 'This page moved to %s\n' "${to/github.com\/seandavi\/bioc-infrastructure\/blob/raw.githubusercontent.com\/seandavi\/bioc-infrastructure}" > "$out/$old.llms.md"
+done < redirects.tsv
 echo "llms.txt installed; llms-full.txt: ${#pages[@]} pages, $(wc -c < "$out/llms-full.txt") bytes"
