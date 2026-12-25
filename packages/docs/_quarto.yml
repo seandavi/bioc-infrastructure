@@ -106,6 +106,8 @@ website:
         contents:
           - href: improvements.qmd
             text: What the New Site Has Changed
+          - href: incident-2026-12-14-devel-annotation.qmd
+            text: "Incident: Devel Annotation (2026-12-14)"
           - href: traffic-2026-09-30.qmd
             text: One Day of Traffic (2026-09-30)
           - href: dns-cutover.qmd

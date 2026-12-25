@@ -132,6 +132,12 @@ bioc-infrastructure, with the run's journal and log files.
 4. If the purge step failed, the files are in R2 but the edge may still serve old copies.
    Purge the keys from the run's log ([below](#purge)).
 5. When a run succeeds (`systemctl --user status bioc-sync.service`), close the issue.
+6. If package files were missing from bioconductor.org meanwhile, look for r-universe builds that
+   failed because of it, and ask for them to be rebuilt: r-universe builds a package again only
+   when it has a new commit. Two such builds
+   [held back 370 packages](incident-2026-12-14-devel-annotation.qmd). A list of them is
+   [#444](https://github.com/seandavi/bioc-infrastructure/issues/444); until then, look at the logs
+   of failed builds from that time.
 
 A missed hour is caught up by the timer (`Persistent=true`). `bioc-reconcile` failing to get
 the lock within two hours also files an issue.
