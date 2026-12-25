@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  approveByDeps, binaryArtifacts, depConstraints, describe, gate, gateFamily, gateInputFromStaged,
+  approveByDeps, binaryArtifacts, depConstraints, describe, gate, gateFamily,
   packageNames, passingFamilies, rejectedRule, verGt, waveGateConfig,
 } from "./gate.ts";
 import type { Origin, Published } from "./gate.ts";
@@ -38,7 +38,7 @@ test("gateFamily maps BBS-equivalent configs and nothing else", () => {
   assert.equal(gateFamily("macos-release-x86_64"), null);
 });
 
-test("one passing architecture is enough, and only it passes", () => {
+test("each family passes on its own jobs", () => {
   const jobs = [
     { config: "source", r: "4.6.1", check: "OK" },
     { config: "linux-release-x86_64", r: "4.6.1", check: "ERROR" },
@@ -74,6 +74,13 @@ test("all gating jobs of a family must be clean, source counts against linux", (
     { config: "windows-release-x86_64", r: "4.6.1", check: "OK" },
   ];
   assert.deepEqual(passingFamilies(jobs, "4.6"), ["win"]);
+});
+
+test("a verdict that is missing or unknown does not pass (#282)", () => {
+  for (const check of [undefined, "", "TIMEOUT", "ok"])
+    assert.deepEqual(passingFamilies([{ config: "linux-release-x86_64", r: "4.6.1", check: "OK" }, { config: "source", r: "4.6.1", check }], "4.6"), [], String(check));
+  for (const check of ["OK", "NOTE", "WARNING"])
+    assert.deepEqual(passingFamilies([{ config: "linux-release-x86_64", r: "4.6.1", check }], "4.6"), ["linux"]);
 });
 
 test("verGt compares numerically, part by part", () => {
@@ -248,6 +255,8 @@ test("gate: source-check is R CMD check on Linux x86_64 on the gating R line; bi
   assert.equal(winErr.propagate, true);
   assert.deepEqual(winErr.archs, ["linux"]);
   // The source job only builds the tarball, and arm64 checks no source of x86_64's.
+  for (const check of [undefined, "", "TIMEOUT"])  // a verdict that is missing or unknown is no pass (#282)
+    assert.equal(rejectedRule(decide([{ config: "linux-release-x86_64", r: "4.6.2", check }])), "source-check", String(check));
   for (const jobs of [[{ config: "source", r: "4.6.2", check: "OK" }], [{ config: "linux-release-arm64", r: "4.6.2", check: "OK" }]])
     assert.match(decide(jobs).reasons.find((r) => r.rule === "source-check")!.detail!, /no Linux x86_64 check on R 4\.6/);
   const bcErr = cand({ jobs: [...LINUX_OK, { config: "bioc-checks", check: "ERROR" }] });
@@ -285,7 +294,8 @@ test("gate: deps rule is the wave fixpoint, ordered dependency-first, and blocks
 
 test("binaryArtifacts keeps each binary of the version on its own check, on the gating R line only", () => {
   const a = binaryArtifacts("P", "1.0", [
-    { os: "win", r: "4.6.1", version: "1.0", status: "success", fileid: "x/a" },
+    { os: "win", r: "4.6.1", version: "1.0", status: "success", check: "OK", fileid: "x/a" },
+    { os: "win", r: "4.6.1", version: "1.0", status: "success", fileid: "x/j" }, // no verdict
     { os: "mac", r: "4.6.1", version: "1.0", status: "success", check: "NOTE", fileid: "x/b" },
     { os: "wasm", r: "4.6.0", version: "1.0", status: "success", fileid: "x/c" },
     { os: "win", r: "4.6.1", version: "0.9", status: "success", fileid: "x/d" },
@@ -297,19 +307,4 @@ test("binaryArtifacts keeps each binary of the version on its own check, on the 
     { os: "linux", r: undefined, version: "1.0", status: "success", fileid: "x/i" },
   ], "4.6");
   assert.deepEqual(a.map((x) => [x.sha256, x.file]), [["a", "P_1.0.zip"], ["b", "P_1.0.tgz"], ["c", "P_1.0.tar.gz"]]);
-});
-
-test("gateInputFromStaged: bioc-build's linux job and BiocCheck in the r-universe job shape", () => {
-  const st = {
-    status: "ok", stream: "release", manifest_commit: null,
-    source: { git_url: "https://git.bioconductor.org/packages/msdata" },
-    build: { r_version: "4.6.1" }, check: { status: "warning", bioccheck: "error" },
-  };
-  const c = gateInputFromStaged("msdata", { version: "0.52.0", desc: { License: "GPL" } }, st, null);
-  assert.deepEqual(c.jobs, [
-    { config: "linux-x86_64", r: "4.6.1", check: "WARNING" },
-    { config: "bioc-checks", check: "ERROR" },
-  ]);
-  assert.equal(c.build_status, "success");
-  assert.equal(gateInputFromStaged("msdata", c, { ...st, status: "failed:check" }, null).build_status, "failed:check");
 });

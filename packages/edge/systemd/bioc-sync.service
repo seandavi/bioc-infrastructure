@@ -31,7 +31,11 @@ ExecStart=/bin/sh -c 'flock -n -E 75 "$1" "$2"; rc=$?; if [ "$rc" = 75 ]; then e
 # a slow one is safe -- but the ceiling has to be above a normal full pull.
 TimeoutStartSec=6h
 Nice=10
-IOSchedulingClass=idle
+# The lowest best-effort priority, not `idle`: an idle job waits for every other
+# one, and this disk is shared and often busy. Runs with many rebuilt check
+# reports went past the 6 h limit above (#341). The weekly reconcile stays idle.
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 
 [Install]
 WantedBy=default.target

@@ -2,7 +2,8 @@ import {
   candidates,
   cacheControl,
   cacheUrl,
-  contentType,
+  servedType,
+  withServedType,
   previewElsewhere,
   decodePath,
   notModified,
@@ -44,6 +45,7 @@ import {
   type Routes,
   type SiteConfig,
 } from "./keys.ts";
+import { docType, docsKeys, docsTarget, unwantedScript } from "./docs.ts";
 import { REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
@@ -155,6 +157,14 @@ async function buildSha(env: Env, routes: Routes | null): Promise<string | null>
 /** Does a page exist, by probeKeys: the mirror key in production, the build (and the archive) in dev. */
 async function has(env: Env, key: string): Promise<boolean> {
   const cfg = siteConfig(env.SITE_ENV);
+  if (cfg.registry && env.REGISTRY) {
+    const vs = await registryVersions(env);
+    const t = vs && docsTarget(`/${key}`, vs);
+    if (t) {
+      for (const k of await docsKeys(env.REGISTRY, t)) if (await env.REGISTRY.head(k)) return true;
+      return false;
+    }
+  }
   const sha = cfg.mirrorFallback ? null : await buildSha(env, await routesFor(env));
   for (const k of probeKeys(key, sha, cfg)) if (await bucketFor(env, k).head(k)) return true;
   return false;
@@ -240,7 +250,7 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // Dev: the registry's repositories from its bucket, Linux binaries and
   // their container aliases included, ahead of the proxy.
   if (cfg.registry && env.REGISTRY) {
-    const res = await registryFile(req, env, ctx, url, linux ?? path, t0);
+    const res = (await registryFile(req, env, ctx, url, linux ?? path, t0)) ?? (await registryDoc(req, env, ctx, path, t0));
     if (res) return res;
   }
   if (linux) return linuxBinary(req, env, ctx, linux, t0);
@@ -346,12 +356,12 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // to plaintext http along the way (MIGRATION.md, "Redirects"). One hop
   // instead: same destination, no downgrade. worker/gen-redirects.ts is
   // what produced redirects.json from inventory/htaccess-20260730.conf.
-  const target = redirectFor(path, redirects as Redirects);
-  if (target) {
-    log(env, ctx, req, 301, "REDIRECT", null, t0);
+  const redirect = redirectFor(path, redirects as Redirects);
+  if (redirect) {
+    log(env, ctx, req, redirect.status, "REDIRECT", null, t0);
     return new Response(null, {
-      status: 301,
-      headers: { location: target, "cache-control": "public, max-age=3600" },
+      status: redirect.status,
+      headers: { location: redirect.to, "cache-control": "public, max-age=3600" },
     });
   }
 
@@ -387,8 +397,9 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // build lacks still skips the edge cache; package files don't (#35).
   if (!ranged) {
     for (const key of lookup) {
-      const hit = await cache.match(cacheUrl(url.origin, key));
-      if (hit) {
+      const cached = await cache.match(cacheUrl(url.origin, key));
+      if (cached) {
+        const hit = withServedType(key, cached);
         if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
         if (notModified(req, hit)) {
           log(env, ctx, req, 304, "HIT", null, t0);
@@ -425,12 +436,14 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     }
   }
 
-  if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
-
-  // Only write what a later lookup can read.
+  // Only write what a later lookup can read. Before the slash redirect, so
+  // repeating a slashless directory URL doesn't pay for its listing each time
+  // (where the lookup has the page's key: see listing()).
+  const slash = needsSlash(path, key);
   if (key && lookup.includes(key) && res.status === 200 && req.method === "GET" && !ranged) {
-    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), res.clone()));
+    ctx.waitUntil(cache.put(cacheUrl(url.origin, key), slash ? res : res.clone()));
   }
+  if (slash) return slashRedirect(env, ctx, req, url, t0);
   // A final 404: nothing matched, no listing, no package redirect.
   if (!key && res.status === 404 && req.method === "GET" && !ranged) {
     res = new Response(res.body, res);
@@ -501,6 +514,43 @@ async function registryFile(req: Request, env: Env, ctx: ExecutionContext, url: 
   return out.res;
 }
 
+/**
+ * A package's document (docs.ts), or null to fall through. The path stays the
+ * same when the package's next version replaces it, so five minutes of cache
+ * and never the edge's.
+ */
+async function registryDoc(req: Request, env: Env, ctx: ExecutionContext, path: string, t0: number): Promise<Response | null> {
+  const vs = await registryVersions(env);
+  const t = vs && docsTarget(path, vs);
+  if (!t) return null;
+  const html = /\.html?$/i.test(path);
+  // HTML is rewritten on the way out, so a range of what is stored is not a range of what is sent.
+  const headers = new Headers(req.headers);
+  if (html) headers.delete("range");
+  const keys = await docsKeys(env.REGISTRY!, t);
+  let { res, key, size } = await fromR2(new Request(req, { headers }), env, keys, env.REGISTRY);
+  if (key) {
+    res.headers.set("cache-control", "public, max-age=300");
+    res.headers.set("content-type", t.text ? "text/plain; charset=utf-8" : docType(path, res.headers.get("content-type")));
+    if (html) {
+      res.headers.delete("content-length");
+      res.headers.delete("accept-ranges");
+      size = undefined;
+      if (res.status === 200 && res.body) {
+        res = new HTMLRewriter()
+          .on("script[src]", {
+            element(el) {
+              if (unwantedScript(el.getAttribute("src")!)) el.remove();
+            },
+          })
+          .transform(res);
+      }
+    }
+  }
+  log(env, ctx, req, res.status, res.status === 206 ? "RANGE" : "MISS", res, t0, size ?? null);
+  return res;
+}
+
 // ponytail: 302 like the origin's observed answer, not a 301 -- browsers keep 301s forever.
 function slashRedirect(env: Env, ctx: ExecutionContext, req: Request, url: URL, t0: number): Response {
   log(env, ctx, req, 302, "REDIRECT", null, t0);
@@ -514,17 +564,18 @@ async function fromR2(
   req: Request,
   env: Env,
   keys: string[],
+  from?: R2Bucket,
 ): Promise<{ res: Response; key: string | null; size?: number }> {
   for (const key of keys) {
     let obj: R2Object | R2ObjectBody | null;
     try {
-      obj = await bucketFor(env, key).get(key, { onlyIf: req.headers, range: req.headers });
+      obj = await (from ?? bucketFor(env, key)).get(key, { onlyIf: req.headers, range: req.headers });
     } catch (e) {
       // R2 throws on a range past the end of the object (10039); uncaught, the
       // client got a 500. Answer as Apache does (issue #28) -- typically a
       // client resuming a download it already has in full.
       if (!String(e).includes("(10039)")) throw e;
-      const head = await bucketFor(env, key).head(key);
+      const head = await (from ?? bucketFor(env, key)).head(key);
       if (!head) continue;
       return {
         res: new Response(null, {
@@ -540,7 +591,7 @@ async function fromR2(
     obj.writeHttpMetadata(headers);
     // R2 returns no Content-Type at all when the object was stored without
     // one, so derive it rather than letting the browser sniff.
-    if (!headers.get("content-type")) headers.set("content-type", contentType(key));
+    headers.set("content-type", servedType(key, headers.get("content-type")));
     headers.set("etag", obj.httpEtag);
     // Same value under a non-standard name. If this survives on text/html
     // while `etag` does not, the header is being removed downstream rather
@@ -591,8 +642,10 @@ async function fromR2(
  * Runs only after every candidate key has missed, so the R2 LIST it costs
  * falls on requests that were going to 404 anyway -- and only on the few
  * prefixes `listablePrefix()` recognises. Returned under the `index.html`
- * candidate key, which is the key the cache lookup above already checks, so a
- * PoP that has served this page once does not list again until it expires.
+ * candidate key. Under checkResults/ the cache lookup above checks that key, so
+ * a location with a fresh copy does not list again. On a routed path the rss/
+ * and Archive/ pages are not cached and list every time: their keys are HTML
+ * a build could own (mirrorOnly), so a cached listing could shadow its page.
  */
 async function listing(env: Env, keys: string[]): Promise<{ res: Response; key: string } | null> {
   for (const key of keys) {

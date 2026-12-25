@@ -4,47 +4,33 @@ import { Hono } from "hono";
 import type { Sql } from "postgres";
 import { z } from "zod";
 import { ArchiveRefused, importArchive } from "./archive.ts";
-import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered } from "./capture.ts";
+import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQUEST_MARGIN, drain, metered, recordSizes } from "./capture.ts";
+import type { CaptureKind } from "./capture.ts";
 import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
 import { connect } from "./db.ts";
 import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
+import { PAGES_PER_TICK, checkStore, reportDue } from "./cleanup.ts";
+import { COPY_UNTIL_MS, FILES_PER_TICK, FILE_SUBREQUESTS, copyWaiting } from "./waiting.ts";
+import { WRITES_SUBREQUESTS, writeDue } from "./due.ts";
+import { refreshCandidates } from "./candidates.ts";
 import { IMPORT_REPO, importLegacy } from "./import.ts";
-import { POINTERS_PER_CALL, materialize, materializeChecks, materializeVersions } from "./materialize.ts";
+import { materializeVersions } from "./materialize.ts";
 import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
 import { ASSIGNMENTS } from "./record.ts";
+import { checkUnresolvable } from "./unresolvable.ts";
 import { normArch } from "./dcf.ts";
 import {
-  IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, isArchived, recordBinaryChecks, status, statusSnapshot,
-  syncAssignments,
+  IMAGE_BY_DIGEST, REPOS, UnknownBinaries, biocVersion, dueRepos, isArchived, markDue, recordBinaryChecks, status,
+  statusSnapshot, syncAssignments,
 } from "./store.ts";
 
 const admin = new Hono<{ Bindings: Env; Variables: { sql: Sql } }>();
 
 admin.post("/migrate", async (c) => c.json({ applied: await migrate(c.get("sql")) }));
-
-// The repository files are written right after the work that changes them, never on a read.
-// The repositories share one call's pointer budget, or several calls' when it is given.
-async function write(env: Env, sql: Sql, touched: [string, string][] = [], budget = { pointers: POINTERS_PER_CALL }): Promise<string[]> {
-  const written: string[] = [];
-  for (const [v, repo] of touched) written.push(...await materialize(env.BUCKET, sql, v, repo, budget));
-  return written;
-}
-
-// A drain followed by the checks.json of each repository whose failed builds it gave a version:
-// at most one per repository of the versions r-universe builds, two R2 calls each (inside the
-// cron's subrequest margin), so a failure is listed in the same tick rather than at the next
-// processed observation.
-async function capture(env: Env, sql: Sql, opts: Parameters<typeof drain>[2]) {
-  const r = await drain(env, sql, opts);
-  if (r.status === "skipped") return r;
-  const written: string[] = [];
-  for (const [v, repo] of r.touched) written.push(...await materializeChecks(env.BUCKET, sql, v, repo));
-  return { ...r, written };
-}
 
 // A limit given as digits, or the default when absent. Infinity for anything else, so that
 // "limit=" is a 400 rather than 0.
@@ -53,7 +39,7 @@ const count = (raw: string | undefined, dflt: number) =>
 
 admin.post("/refresh", async (c) => {
   const r = await refresh(c.get("sql"));
-  return c.json({ ...r, written: await materializeVersions(c.env.BUCKET, c.get("sql")) });
+  return c.json({ ...r, written: await materializeVersions(c.env.BUCKET, c.get("sql")), due: await dueRepos(c.get("sql")) });
 });
 
 const isUniverse = (u: string) => (UNIVERSES as readonly string[]).includes(u);
@@ -71,8 +57,7 @@ admin.post("/observe", async (c) => {
   if (!isUniverse(universe)) return c.json(UNIVERSE_ERROR, 400);
   const limit = count(c.req.query("limit"), 10);
   if (limit > 500) return c.json({ error: "limit must be 0..500" }, 400);
-  const r = await observe(c.env, c.get("sql"), universe, { limit, write: (t) => write(c.env, c.get("sql"), t) });
-  return c.json({ ...r, written: r.written ?? [] });
+  return c.json({ ...await observe(c.env, c.get("sql"), universe, { limit }), due: await dueRepos(c.get("sql")) });
 });
 
 // What the cron does after observing: due captures copied from GitHub, within `budget`
@@ -83,7 +68,26 @@ admin.post("/capture", async (c) => {
   const budget = count(c.req.query("budget"), DRAIN_SUBREQUESTS);
   if (logs > 200 || checks > 100 || budget > BUDGET_MAX)
     return c.json({ error: `logs must be 0..200, checks 0..100 and budget 0..${BUDGET_MAX}` }, 400);
-  return c.json(await capture(c.env, c.get("sql"), { logs, checks, budget }));
+  const r = await drain(c.env, c.get("sql"), { logs, checks, budget });
+  return c.json(r.status === "skipped" ? r : { ...r, due: await dueRepos(c.get("sql")) });
+});
+
+// The operator's one-time backfill of the sizes of captures stored before they were recorded (#386), a few
+// thousand objects a call: `after` is the `next` of the call before (README).
+const SIZE_KINDS = new Map<string | undefined, CaptureKind>([["logs", "log"], ["checks", "check"], ["builds", "env"]]);
+admin.post("/capture-sizes", async (c) => {
+  const kind = SIZE_KINDS.get(c.req.query("prefix")), pages = count(c.req.query("pages"), 20);
+  if (!kind || pages < 1 || pages > 100) return c.json({ error: "prefix must be logs, checks or builds, and pages 1..100" }, 400);
+  return c.json(await recordSizes(c.env.BUCKET, c.get("sql"), kind, { after: c.req.query("after") || undefined, pages }));
+});
+
+// What a cleanup would delete, reported and kept for /status; and cas/ compared with cas_objects, a few pages a
+// call, until `status` is finished (cleanup.ts). Neither deletes anything.
+admin.post("/retention-report", async (c) => c.json({ due: await reportDue(c.get("sql")) }));
+admin.post("/store-check", async (c) => {
+  const pages = count(c.req.query("pages"), 20);
+  if (pages < 1 || pages > 100) return c.json({ error: "pages must be 1..100" }, 400);
+  return c.json(await checkStore(c.env.BUCKET, c.get("sql"), { pages }));
 });
 
 // The operator's backfill of job_runs from the current registry's history (scripts/backfill-jobs.py).
@@ -144,13 +148,14 @@ admin.post("/import-jobs", async (c) => {
       returning status`;
     const capture = { pending: 0, done: 0, gone: 0 } as Record<string, number>;
     for (const q of queued) capture[q.status]++;
+    // checks.json lists a failed build, and has the commit of a job it lists from here.
+    if (rows.length) await markDue(tx, "all");
     return { rows: rows.length, ...runs, capture };
   }));
 });
 
 // TEMPORARY (#322): one version's data/annotation copied from bioconductor.org (import.ts), by
-// hand in a loop, then that repository's files rewritten. No other repository: the import is the
-// exception for what only master builds.
+// hand in a loop. No other repository: the import is the exception for what only master builds.
 admin.post("/import-legacy", async (c) => {
   const sql = c.get("sql");
   const v = await biocVersion(sql, c.req.query("bioc_version") ?? "");
@@ -161,7 +166,7 @@ admin.post("/import-legacy", async (c) => {
   // ~10 subrequests a package, is what bounds a call (README).
   if (limit > 50) return c.json({ error: "limit must be 0..50" }, 400);
   const r = await importLegacy(c.env, sql, v.bioc_version, { limit, after: c.req.query("after") || undefined });
-  return c.json({ ...r, written: await write(c.env, sql, "touched" in r ? r.touched : []) });
+  return c.json({ ...r, due: await dueRepos(sql) });
 });
 
 // One repository of an archived release (up to 3.22), its metadata only, from its VIEWS file
@@ -179,24 +184,20 @@ admin.post("/import-archive", async (c) => {
   }
 });
 
-// Rewrite one repository's files from the database, e.g. after a change to how they are rendered,
-// making at most `pointers` pointer changes: the pointer backfill calls this until
-// pointers_pending is 0 (README).
+// Has one repository's files written from the database, e.g. after a change to how they are rendered. By the cron, as
+// all of them (due.ts): the answer is only that they are due, and GET /admin/status says when they no longer are.
 admin.post("/materialize", async (c) => {
   const sql = c.get("sql");
   const v = await biocVersion(sql, c.req.query("bioc_version") ?? "");
   const repo = c.req.query("repo") ?? "";
   if (!v || !(REPOS as readonly string[]).includes(repo))
     return c.json({ error: `bioc_version must be known and repo one of ${REPOS.join(", ")}` }, 400);
-  const pointers = count(c.req.query("pointers"), POINTERS_PER_CALL);
-  if (pointers > 5000) return c.json({ error: "pointers must be 0..5000" }, 400);
-  const written = await materialize(c.env.BUCKET, sql, v.bioc_version, repo, { pointers });
-  const [s] = await sql`select pending from pointer_sync where bioc_version = ${v.bioc_version} and repo = ${repo}`;
-  return c.json({ written, pointers_pending: s.pending as number });
+  await markDue(sql, [[v.bioc_version, repo]]);
+  return c.json({ due: await dueRepos(sql) }, 202);
 });
 
-// The load checker's results (ADR 0018), one image and arch per call: recorded, then every
-// repository holding one of those binaries is rewritten, so a binary that loaded is listed.
+// The load checker's results (ADR 0018), one image and arch per call: recorded, and every
+// repository holding one of those binaries is then due, so a binary that loaded is listed at the next tick.
 // A detail longer than 2000 characters keeps its end, where an error says what failed.
 const CheckBody = z.object({
   image: z.string().regex(IMAGE_BY_DIGEST), image_tag: z.string().max(200).nullish().transform((v) => v ?? null),
@@ -219,8 +220,7 @@ admin.post("/binary-checks", async (c) => {
     if (e instanceof UnknownBinaries) return c.json({ error: e.message }, 400);
     throw e;
   }
-  await write(c.env, sql, touched);
-  return c.json({ recorded: results.length, materialized: touched.map(([v, repo]) => `${v}/${repo}`) });
+  return c.json({ recorded: results.length, due: touched.map(([v, repo]) => `${v}/${repo}`) });
 });
 
 // What the cron would decide about pushed builds were their packages assigned to their builder, and
@@ -233,7 +233,7 @@ admin.get("/builds/preview", async (c) => {
   return c.json(await preview(c.env, c.get("sql"), { ids, limit, after: c.req.query("after") }));
 });
 
-admin.get("/status", async (c) => c.json(await status(c.get("sql"))));
+admin.get("/status", async (c) => c.json({ ...await status(c.get("sql")), due: await dueRepos(c.get("sql")) }));
 
 export default admin;
 
@@ -277,7 +277,7 @@ async function step<T>(sql: Sql, name: string, run: () => Promise<T>, judge: (r:
 // package, well inside a scheduled run's 15 minutes; the first backfill is driven by calling
 // POST /admin/observe in a loop.
 export async function cron(base: Env, limit = 25): Promise<void> {
-  const sql = connect(base);
+  const sql = connect(base), started = Date.now();
   // Counted, so the drain is given what poll and observe left of the subrequest limit.
   const m = metered(base.BUCKET, globalThis.fetch);
   const env = { ...base, BUCKET: m.bucket }, f = m.fetch;
@@ -301,30 +301,53 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       // last one archived.
       await step(sql, `poll/${u}`, () => poll(env, sql, u, f), (r) => ok({ archived: r.status === "archived" ? 1 : 0 }));
       // A package that failed is not ok; one left for the next tick by the limit is.
-      await step(sql, `observe/${u}`, () => observe(env, sql, u, { limit, fetch: f, write: (t) => write(env, sql, t) }), (r) => {
+      await step(sql, `observe/${u}`, () => observe(env, sql, u, { limit, fetch: f }), (r) => {
         const counts = { published: r.published?.length ?? 0, topped_up: r.topped_up ?? 0,
           failed: r.failed?.length ?? 0, remaining: r.remaining ?? 0 };
         return r.failed?.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
       });
     }
-    // After observe, so a revision it moved is seen this tick. Skipped (no token) is not ok.
+    // What the steps from the drain on may spend, less what those have to have that come after it.
+    const spare = () => Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - PAGES_PER_TICK - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    // After observe, for what it published, and before the files are written.
+    await step(sql, "candidates", () => refreshCandidates(env.BUCKET, sql), (r) => ok(r));
+    // After observe, for what it published, and before the dispatches, whose workflows read these files. What a later
+    // step changes is for the next tick: a build that takes the invocation down (below) must not take the files with it.
+    await step(sql, "rewrites", () => writeDue(env.BUCKET, sql, Math.min(WRITES_SUBREQUESTS, spare())), (r) => {
+      const counts = { due: r.due.length, written: r.written.length, failed: r.failed.length };
+      if (r.held && r.due.length) return { ok: false, code: "held", counts };
+      return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+    });
+    // After those, so a revision they moved is seen this tick. Skipped (no token) is not ok.
     const dispatched = (r: DispatchResult): Outcome =>
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
     await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
     await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
-    const budget = Math.max(0, SUBREQUESTS - SUBREQUEST_MARGIN - (ASSIGNMENTS.length ? BUILDS_RESERVE : 0) - m.used());
+    const left = spare();
+    const files = Math.min(FILES_PER_TICK, Math.floor(left / FILE_SUBREQUESTS)), budget = left - files * FILE_SUBREQUESTS;
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.
-    await step(sql, "capture", () => capture(base, sql, { budget }), (r) => {
+    await step(sql, "capture", () => drain(base, sql, { budget }), (r) => {
       if (r.status === "skipped") return { ok: false, code: "no_token", counts: {} };
       const counts = { done: r.done, gone: r.gone, present: r.present };
       return r.status === "stopped" ? { ok: false, code: errorCode(r.stopped.error), counts } : ok(counts);
     });
-    // Last: it reads what builders sent, and a file that takes the invocation down takes no other
-    // step with it. One that waits is fine; one that failed is not.
-    const pointers = { pointers: POINTERS_PER_CALL };
-    await step(sql, "builds", () => publishBuilds(base, sql, { write: (t) => write(base, sql, t, pointers) }), (r) => {
+    // After every step that others wait for: it reads what builders sent, and a file that takes the invocation
+    // down takes no other step with it. One that waits is fine; one that failed is not.
+    await step(sql, "builds", () => publishBuilds(base, sql), (r) => {
       const counts = { considered: r.considered, published: r.published.length, waiting: r.waiting,
         superseded: r.superseded, rejected: r.rejected, failed: r.failed.length };
+      return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
+    });
+    // After all that publishes.
+    await step(sql, "unresolvable", () => checkUnresolvable(sql), (checked) => ok({ checked: checked.length }));
+    // Reports only, one a day and one a month.
+    await step(sql, "retention", () => reportDue(sql, { daily: true }), (r) =>
+      ok(r ? { reported: 1, due: r.reduce((n, x) => n + x.objects, 0) } : { reported: 0 }));
+    await step(sql, "store-check", () => checkStore(base.BUCKET, sql, { pages: PAGES_PER_TICK, monthly: true }), (r) =>
+      ok(r.status === "not_due" ? { listed: 0 } : { listed: r.listed, orphans: r.orphans.objects, missing: r.missing.objects }));
+    // Last, once all that is to be published is. A file r-universe no longer has is no failure of this step.
+    await step(sql, "copy", () => copyWaiting(base, sql, { files, until: started + COPY_UNTIL_MS }), (r) => {
+      const counts = { copied: r.copied, gone: r.gone, failed: r.failed.length };
       return r.failed.length ? { ok: false, code: errorCode(r.failed[0].error), counts } : ok(counts);
     });
     // /status serves this, so a request never runs the aggregates.

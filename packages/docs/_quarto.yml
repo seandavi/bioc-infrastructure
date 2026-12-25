@@ -2,18 +2,18 @@ project:
   type: website
   output-dir: _site
   # Replaces the generated llms.txt with the hand-written one; builds llms-full.txt.
+  # Then writes the redirects of pages that moved to /notes (redirects.tsv).
   post-render: ./llms-post-render.sh
-  # This repo is public, so there is no render-list boundary to maintain:
-  # everything here is published, including the ADRs. See adr/0001.
+  # For developers, users and mirror operators; the rest is in /notes (ADR 0023).
   render:
     - "*.qmd"
-    - "communications/*.qmd"
-    - "adr/*.md"
   # Served for mirror operators to download (mirror-how-to.qmd).
   resources:
     - mirror-sync.sh
-    # Unlinked architecture diagram (archify 3.0.1); regenerate from diagrams/architecture.json.
-    - diagrams/architecture.html
+    # Written by build-system/make.py; the bioc-package-builder README shows the figure from here.
+    - build-system/index.html
+    - build-system/architecture-light.svg
+    - build-system/architecture-dark.svg
 
 website:
   site-url: "https://seandavi.github.io/bioc-infrastructure/"
@@ -33,8 +33,8 @@ website:
     left:
       - href: index.qmd
         text: Overview
-      - href: roadmap.qmd
-        text: Roadmap
+      - href: new-version.qmd
+        text: New Versions
       - href: install.qmd
         text: Installing Packages
       - href: report.qmd
@@ -42,11 +42,9 @@ website:
   sidebar:
     style: docked
     contents:
-      - href: start-here.qmd
-        text: Start here
       - href: index.qmd
         text: Overview
-      - section: Using
+      - section: Using packages
         contents:
           - href: install.qmd
             text: Installing Packages
@@ -54,77 +52,26 @@ website:
             text: Reporting a Problem
           - href: mirror-how-to.qmd
             text: Running a Mirror
+      - section: Maintaining a package
+        contents:
+          - href: new-version.qmd
+            text: "Why Isn't My New Version Live?"
+          - href: r-universe-size-limits.qmd
+            text: Package Size Limits
+          - href: download-stats.qmd
+            text: Download Statistics
       - section: How it works
         contents:
           - href: how-it-works.qmd
             text: How bioconductor.org Works
-          - href: dev-environment.qmd
-            text: "Dev Environment: What Runs Where"
-          - href: cache.qmd
-            text: Edge Cache
-          - href: astro-site-build.qmd
-            text: Astro Site Build
-          - href: bucket-keys.qmd
-            text: Bucket Key Contract
           - href: propagation-gate.qmd
-            text: Propagation Gate
-      - section: Operating
-        contents:
-          - href: operations.qmd
-            text: Operations &amp; Runbooks
-          - href: release-runbook.qmd
-            text: Release Runbook
-          - href: ci.qmd
-            text: CI &amp; Scheduled Jobs
-      - section: Plans
-        contents:
-          - href: roadmap.qmd
-            text: Roadmap
-          - href: registry-switch.qmd
-            text: Registry Switch (plan)
-          - href: cloudflare-account-migration.qmd
-            text: Cloudflare Account Migration
-      - section: Proposals
-        contents:
-          - href: proposal-unified-search.qmd
-            text: Unified Search
-      - section: Communications
-        contents:
-          - href: communications/2026-12-website-on-cloudflare.qmd
-            text: "Draft Post: A New Front Door"
-      - section: Records
-        contents:
-          - href: improvements.qmd
-            text: What the New Site Has Changed
-          - href: traffic-2026-09-30.qmd
-            text: One Day of Traffic (2026-09-30)
-          - href: dns-cutover.qmd
-            text: DNS Inventory &amp; Cutover
-          - href: r-universe-size-limits.qmd
-            text: r-universe Size Limits
-          - href: r-universe-tarballs.qmd
-            text: r-universe Source Tarballs
-          - href: data-packages-in-r-universe.qmd
-            text: Data Packages in r-universe
-          - href: current-state.qmd
-            text: Current State (legacy)
-          - href: legacy-propagation.qmd
-            text: Legacy Propagation & Push Hooks
-          - href: builder-transition.qmd
-            text: Builder Transition
-          - href: views-and-r-universe.qmd
-            text: VIEWS &amp; r-universe
-          - href: reproducing-package-pages.qmd
-            text: Package Pages
-          - href: download-stats.qmd
-            text: Download Stats
-          - href: r2-migration.qmd
-            text: R2 Migration
-          - href: decommission-plan.qmd
-            text: Decommission Plan
-      - section: Decisions (ADRs)
-        contents:
-          - auto: "adr/*.md"
+            text: What the Registry Publishes
+          - href: build-system/index.html
+            text: How Packages Are Built and Delivered
+          - href: build-record.qmd
+            text: Build Record v2
+      - text: "Notes: Decisions, Runbooks, Records"
+        href: https://github.com/seandavi/bioc-infrastructure/tree/main/notes
 
 format:
   html:

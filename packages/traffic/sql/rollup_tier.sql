@@ -1,6 +1,6 @@
 -- Dashboard rollups, one tier at a time (seandavi/bioc-traffic#10). DuckDB.
 --
--- Load after sql/access.sql and sql/client_class.sql (`just duckdb` loads both):
+-- Load after sql/access.sql and the classifiers (`just duckdb` loads them):
 --   FROM rollup_tier('hour', TIMESTAMP '2026-09-29', TIMESTAMP '2026-09-30')
 --
 -- One long table per tier: t, dimension, value, client_class, rule_version, requests, bytes,
@@ -15,8 +15,27 @@
 -- drops the t NULL rows, so each t depends only on its own requests and a stored tier can be
 -- updated a few buckets at a time (rollup_merge, #19).
 --
--- Production traffic only. Classes step at the 2026-09-28 cutover for classifier reasons:
--- the CloudFront era has no ASN or bot label (#11 comment), so publish with rule_version.
+-- Production traffic only. Two classifier versions are in use (rollup_rule_version), so publish
+-- with rule_version. v0's classes also step at the 2026-09-28 cutover for classifier reasons:
+-- the CloudFront era has no ASN or bot label (#11 comment).
+
+-- The classifier version a new or --full tier uses. v1 judges an address by its whole UTC day,
+-- so only the day tier can use it: in the minute and hour tiers the class of a request would
+-- change as its day goes on, after its bucket was stored.
+CREATE OR REPLACE MACRO rollup_rule_version(grain) AS CASE grain WHEN 'day' THEN 'v1' ELSE 'v0' END;
+
+-- Where a tier brought up to t ends: at t in v0, at the UTC midnight before it in v1, which calls
+-- too many requests of an unfinished day human (8% too many for 2026-12-22 as of 10:30 UTC).
+CREATE OR REPLACE MACRO rollup_end(t, version) AS CASE version WHEN 'v0' THEN t ELSE date_trunc('day', t) END;
+
+-- The one rule_version in a stored tier. An incremental run continues in it, so a tier changes
+-- version only when --full rebuilds all of it. A tier with no rows is v0: a window without traffic
+-- must neither lose the version nor start v1.
+CREATE OR REPLACE MACRO rollup_stored_version(stored) AS (
+    SELECT CASE WHEN count(DISTINCT rule_version) > 1
+                THEN error(stored || ' mixes rule versions: rebuild it with --full')
+                ELSE coalesce(max(rule_version), 'v0') END
+    FROM read_parquet(stored));
 
 -- Coarse client software, for the dashboard: R, curl, python, the browser, or the bot's own
 -- name. u is client_ua_v0(ua). Not a class: a browser UA can be a crawler (client_class).
@@ -52,15 +71,16 @@ CREATE OR REPLACE MACRO package_download_v0(uri, status, method) AS
                         || '/+(bin|src)/+.*_.*\.(tar\.gz|zip|tgz)$')
     AND status IN ('200', '301', '302', '307', '308') AND method <> 'HEAD';
 
--- Production requests with every rollup dimension derived.
-CREATE OR REPLACE VIEW hits AS
-SELECT ts, year, date,
+-- Production requests of the UTC days d0..d1, classified by version, with every rollup dimension
+-- derived. The classifier is picked by name through query(), so v0 never binds v1, which fails
+-- without ipref.py's data. version must be a constant or a variable.
+CREATE OR REPLACE MACRO hits(d0, d1, version) AS TABLE
+SELECT ts,
        -- ponytail: a 64-bit hash of client_id for count(DISTINCT); collisions ~n²/2^65, nil
        -- at millions of clients.
        hash(client_id) AS client_key,
        TRY_CAST(sc_bytes AS BIGINT) AS bytes,
-       client_class_v0(cs_user_agent, cs_uri_stem, cs_method,
-                       bot_category := bot_category, asn := cf_asn) AS client_class,
+       client_class,
        'all' AS overall,
        left(sc_status, 1) || 'xx' AS status_class,
        sc_status AS status,
@@ -75,7 +95,7 @@ SELECT ts, year, date,
             THEN regexp_extract(cs_uri_stem, '/([^/_]+)_[^/]*\.(tar\.gz|zip|tgz)$', 1) END AS package,
        CASE WHEN package_download_v0(cs_uri_stem, sc_status, cs_method)
             THEN regexp_extract(cs_uri_stem, '^/+packages/+([^/]+)/', 1) END AS bioc_version
-FROM access
+FROM query('FROM classified_access_' || version || '(DATE ''' || d0 || ''', DATE ''' || d1 || ''')')
 WHERE production;
 
 -- Tier windows: minute grain for 6 h, hour for 30 d, day for 90 d.
@@ -100,13 +120,13 @@ CREATE OR REPLACE MACRO rollup_late(grain) AS CASE grain
 CREATE OR REPLACE MACRO rollup_start(grain, t0, t1, last_t, since := NULL) AS
     greatest(t0, least(last_t, date_trunc(grain, t1 - rollup_late(grain)), since));
 
-CREATE OR REPLACE MACRO rollup_tier(grain, t0, t1, top_n := 25, per_bucket := false) AS TABLE
+-- version NULL is rollup_rule_version(grain).
+CREATE OR REPLACE MACRO rollup_tier(grain, t0, t1, top_n := 25, per_bucket := false,
+                                    version := NULL) AS TABLE
 WITH h AS (
-    FROM hits
+    FROM hits(CAST(t0 AS DATE), CAST(t1 - INTERVAL 1 MICROSECOND AS DATE),
+              coalesce(version, rollup_rule_version(grain)))
     WHERE ts >= t0 AND ts < t1
-      -- Plain comparisons on the Hive year, then date's row-group stats, keep the scan to the
-      -- window. An expression over year/month prunes nothing: a 1 h window then took minutes.
-      AND year BETWEEN year(t0) AND year(t1) AND date BETWEEN CAST(t0 AS DATE) AND CAST(t1 AS DATE)
 ),
 long AS NOT MATERIALIZED (
     UNPIVOT (SELECT date_trunc(grain, ts) AS t, client_key, bytes, client_class, overall, status_class, status, country,
@@ -137,14 +157,15 @@ per_client AS (
     FROM folded
     GROUP BY ALL
 )
-SELECT t, dimension, v AS value, client_class, client_class_rule_version() AS rule_version,
+SELECT t, dimension, v AS value, client_class,
+       coalesce(version, rollup_rule_version(grain)) AS rule_version,
        CAST(sum(requests) AS BIGINT) AS requests, CAST(sum(bytes) AS BIGINT) AS bytes,
        count(DISTINCT client_key) AS clients
 FROM per_client
 GROUP BY GROUPING SETS ((t, dimension, v, client_class), (t, dimension, v))
 UNION ALL
 -- The whole-window rows, t NULL; per_bucket tiers skip them.
-SELECT NULL, dimension, v, client_class, client_class_rule_version(),
+SELECT NULL, dimension, v, client_class, coalesce(version, rollup_rule_version(grain)),
        CAST(sum(requests) AS BIGINT), CAST(sum(bytes) AS BIGINT), count(DISTINCT client_key)
 FROM per_client
 WHERE NOT per_bucket
@@ -152,33 +173,36 @@ GROUP BY GROUPING SETS ((dimension, v, client_class), (dimension, v))
 ORDER BY dimension, t NULLS FIRST, requests DESC;
 
 -- A stored per_bucket tier brought up to t1: its rows in [t0, ti) kept, [ti, t1) recomputed,
--- rows before t0 (past retention) dropped. Equals rollup_tier(grain, t0, t1, per_bucket := true)
--- as long as nothing before ti changed upstream since the stored file was written.
-CREATE OR REPLACE MACRO rollup_merge(grain, stored, t0, ti, t1) AS TABLE
-FROM (FROM read_parquet(stored) WHERE t >= t0 AND t < ti
+-- rows before t0 (past retention) dropped. Equals rollup_tier(grain, t0, t1, per_bucket := true,
+-- version := version) as long as nothing before ti changed upstream since the stored file was
+-- written. version is the stored tier's (rollup_stored_version); keeping a row of any other
+-- version is an error.
+CREATE OR REPLACE MACRO rollup_merge(grain, stored, t0, ti, t1, version) AS TABLE
+FROM (SELECT * REPLACE (CASE WHEN rule_version = version THEN rule_version
+                             ELSE error(stored || ' has rows that are not ' || version
+                                        || ': rebuild it with --full') END AS rule_version)
+      FROM read_parquet(stored) WHERE t >= t0 AND t < ti
       UNION ALL
-      FROM rollup_tier(grain, ti, t1, per_bucket := true))
+      FROM rollup_tier(grain, ti, t1, per_bucket := true, version := version))
 ORDER BY dimension, t, requests DESC;
 
--- Exact distinct clients over the hour (30 d) and day (90 d) tier windows, overall and per
--- client_class (NULL: all classes). The tiers no longer carry window rows, and summed per-t
--- clients double-count; one 90 d scan, so the daily run computes it, not the hourly one.
-CREATE OR REPLACE MACRO rollup_window_clients(t1) AS TABLE
-WITH w AS (
-    SELECT grain, date_trunc(grain, t1 - rollup_window(grain)) AS window_start
-    FROM (VALUES ('hour'), ('day')) v(grain)
-),
-per_client AS (
-    SELECT grain, window_start, client_class, client_key, count(*) AS requests, sum(bytes) AS bytes
-    FROM hits JOIN w ON ts >= window_start
-    WHERE ts < t1
-      AND year BETWEEN year(t1 - INTERVAL 91 DAY) AND year(t1)
-      AND date BETWEEN CAST(t1 - INTERVAL 91 DAY AS DATE) AND CAST(t1 AS DATE)
+-- Exact distinct clients over a tier's window ending at t1 (hour 30 d, day 90 d), overall and
+-- per client_class (NULL: all classes). The tiers no longer carry window rows, and summed
+-- per-t clients double-count. A scan of the whole window, so the daily run computes it, not the
+-- hourly one. version should be the tier's own; NULL is rollup_rule_version(grain).
+CREATE OR REPLACE MACRO rollup_window_clients(grain, t1, version := NULL) AS TABLE
+WITH per_client AS (
+    SELECT client_class, client_key, count(*) AS requests, sum(bytes) AS bytes
+    FROM hits(CAST(t1 - rollup_window(grain) AS DATE), CAST(t1 - INTERVAL 1 MICROSECOND AS DATE),
+              coalesce(version, rollup_rule_version(grain)))
+    WHERE ts >= date_trunc(grain, t1 - rollup_window(grain)) AND ts < t1
     GROUP BY ALL
 )
-SELECT grain, window_start, client_class, client_class_rule_version() AS rule_version,
+SELECT grain AS grain, date_trunc(grain, t1 - rollup_window(grain)) AS window_start, client_class,
+       coalesce(version, rollup_rule_version(grain)) AS rule_version,
        CAST(sum(requests) AS BIGINT) AS requests, CAST(sum(bytes) AS BIGINT) AS bytes,
        count(DISTINCT client_key) AS clients
 FROM per_client
-GROUP BY GROUPING SETS ((grain, window_start, client_class), (grain, window_start))
-ORDER BY grain, client_class NULLS FIRST;
+GROUP BY GROUPING SETS ((client_class), ())
+HAVING count(*) > 0   -- () makes a row even of no requests
+ORDER BY client_class NULLS FIRST;

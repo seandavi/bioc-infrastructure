@@ -31,10 +31,12 @@ export const PKG_EXT: Record<string, string> = {
 
 // A package propagates when its source builds and passes R CMD check on Linux x86_64 on the gating
 // R line (source-check), whatever any other platform says. Each binary then propagates on its own
-// check alone, and only when built on the gating R line (binaryArtifacts). NOTE/WARNING pass;
-// ERROR/FAIL block. bioc-checks (BiocCheck) stays advisory, mirroring BBS policy.
+// check alone, and only when built on the gating R line (binaryArtifacts). OK, NOTE and WARNING pass,
+// nothing else. bioc-checks (BiocCheck) stays advisory, mirroring BBS policy.
 export type GateJob = { config: string; r?: string; check?: string };
 export const GATE_BAD = new Set(["ERROR", "FAIL", "FAILURE"]);
+// What passes: these and nothing else, so a verdict that is missing or new does not (#282).
+const GATE_GOOD = new Set(["OK", "NOTE", "WARNING"]);
 export const GATE_FAMILIES = ["linux", "win", "mac"] as const;
 export type Family = (typeof GATE_FAMILIES)[number];
 
@@ -52,15 +54,15 @@ export function gateFamily(config: string): Family | null {
 
 // The source's own check: R CMD check of the source on Linux x86_64, on the gating R line. Not the
 // `source` job, which only builds the tarball (its verdict is build_status's), and in devel runs on
-// the release R. At least one such job, and none failed.
+// the release R. At least one such job, and all of them passed (#282).
 export function sourceCheck(jobs: GateJob[], rMinor: string): { ok: boolean; detail: string } {
   const lx = jobs.filter((j) => j.config.startsWith("linux-") && !j.config.includes("arm64") && j.r?.startsWith(rMinor + "."));
   if (!lx.length) return { ok: false, detail: `no Linux x86_64 check on R ${rMinor}` };
-  const bad = lx.filter((j) => GATE_BAD.has(j.check ?? ""));
+  const bad = lx.filter((j) => !GATE_GOOD.has(j.check ?? ""));
   return { ok: !bad.length, detail: (bad.length ? bad : lx).map((j) => `${j.config} ${j.check ?? "no verdict"}`).join(", ") };
 }
 
-// Families with at least one gating job on the gating R line and no ERROR/FAIL among them: recorded
+// Families with at least one gating job on the gating R line, all of them passed: recorded
 // as a publication's archs, for readers. It no longer decides what propagates.
 export function passingFamilies(jobs: GateJob[], rMinor: string): Family[] {
   const good = new Map<Family, boolean>();
@@ -68,7 +70,7 @@ export function passingFamilies(jobs: GateJob[], rMinor: string): Family[] {
     if (!j.r?.startsWith(rMinor + ".")) continue;
     const f = gateFamily(j.config);
     if (!f) continue;
-    good.set(f, (good.get(f) ?? true) && !GATE_BAD.has(j.check ?? ""));
+    good.set(f, (good.get(f) ?? true) && GATE_GOOD.has(j.check ?? ""));
   }
   return GATE_FAMILIES.filter((f) => good.get(f) === true);
 }
@@ -80,13 +82,14 @@ export type ObsBinary = {
 
 // The binaries of one observed build that may ride with a source that passed: of that version, built
 // on the gating R line, and passing their own check. Each platform alone: one that failed keeps
-// serving its last binary that passed (repoRows) until a build of it passes.
+// serving its last binary that passed (repoRows) until a build of it passes. r-universe does not check
+// wasm binaries, so those need no verdict. `unchecked`: whatever the verdict, for builds that only wait.
 export function binaryArtifacts(
-  pkg: string, version: string, bins: ObsBinary[] | undefined, rMinor: string,
+  pkg: string, version: string, bins: ObsBinary[] | undefined, rMinor: string, unchecked = false,
 ): Artifact[] {
   return (bins ?? [])
     .filter((b) => b.status === "success" && b.fileid && b.version === version)
-    .filter((b) => b.r?.startsWith(rMinor + ".") && !GATE_BAD.has(b.check ?? ""))
+    .filter((b) => b.r?.startsWith(rMinor + ".") && (unchecked || GATE_GOOD.has(b.check ?? "") || (b.os === "wasm" && !b.check)))
     .map((b) => ({
       os: b.os, r: b.r ?? "", sha256: b.fileid!.split("/").pop()!,
       arch: b.arch, distro: b.distro,
@@ -316,30 +319,6 @@ export function gate(
     d.reasons.push({ rule: "deps", ok: false, detail: `needs ${b.needs}` });
   }
   return { decisions, approved: approved.map((p) => p.package) };
-}
-
-// The build details the gate needs, straight out of bioc-build's staged.json (SPEC-014).
-export type PublishStaged = {
-  status: string; stream: string; manifest_commit: string | null;
-  source: { git_url: string | null }; build: { r_version: string | null };
-  check: { status: string | null; bioccheck: string | null };
-};
-
-// bioc-build's one linux job, in the shape r-universe jobs already have, so the same families
-// rule reads both. check.status is ok|warning|error (SPEC-014).
-export function gateInputFromStaged(
-  pkg: string, entry: { version: string; desc: Desc }, st: PublishStaged, manifest: GateManifest | null
-): GateInput {
-  const jobs: GateJob[] = [
-    { config: "linux-x86_64", r: st.build.r_version ?? "", check: (st.check.status ?? "").toUpperCase() },
-  ];
-  if (st.check.bioccheck) jobs.push({ config: "bioc-checks", check: st.check.bioccheck.toUpperCase() });
-  return {
-    package: pkg, version: entry.version, origin: "bioc-build",
-    build_status: st.status.startsWith("failed") ? st.status : "success",
-    jobs, desc: entry.desc, manifest,
-    source_git_url: st.source.git_url ?? undefined, stream: st.stream,
-  };
 }
 
 // The first failed rule, for the rejected:<rule> vocabulary.

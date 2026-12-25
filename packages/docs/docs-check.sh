@@ -4,7 +4,8 @@
 #   LINKS=0 ./docs-check.sh   skip the external link check (offline)
 # Lines ending in <!-- docs-check: ok --> are skipped: the phrase is intended there.
 # Checks: phrases that only made sense before the cutover, names of retired
-# repos, and external links that no longer resolve. Migration-record
+# repos, external links that no longer resolve, and a build system page that no
+# longer matches the code. Migration-record
 # pages (banner "migration record") are exempt from the phrase checks: they're
 # dated snapshots by design (CONTRIBUTING.md).
 set -uo pipefail
@@ -33,13 +34,17 @@ if [[ ${LINKS:-1} == 1 ]]; then
   while read -r u; do
     c=$(curl -s -o /dev/null -I -L --max-time 20 -w '%{http_code}' "$u")
     [[ $c == 405 || $c == 403 || $c == 000 ]] && c=$(curl -s -o /dev/null -L --max-time 20 -w '%{http_code}' "$u")
-    [[ $c =~ ^(2|3) || $c == 405 ]] || report+="LINK    $c  $u  (in: $(grep -l -F "$u" *.qmd adr/*.md | tr '\n' ' '))"$'\n'
-  done < <(grep -h -v 'docs-check: ok' *.qmd adr/*.md | grep -o -E 'https?://[^ )>"`]+' | sed -E 's/[.,;:]+$//' | sort -u |
+    [[ $c =~ ^(2|3) || $c == 405 ]] || report+="LINK    $c  $u  (in: $(grep -l -F "$u" *.qmd ../../notes/*/*.md | tr '\n' ' '))"$'\n'
+  done < <(grep -h -v 'docs-check: ok' *.qmd ../../notes/*/*.md | grep -o -E 'https?://[^ )>"`]+' | sed -E 's/[.,;:]+$//' | sort -u |
            grep -v -E '(localhost|127[.]0[.]0[.]1|example[.](org|com))' |
            # Placeholders in examples (<path>, %s, $1, {a,b}) aren't links.
            grep -v -E '[<{$%]' |
            # Private repos 404 for anonymous readers by design; ADRs that cite them stay as written.
            grep -v -E 'github[.]com/seandavi/(bioc-cloudflare|bioc-origin|bioc-traffic|infra-costs|monode)([/]|$)')
+fi
+# The build system page quotes the schema and says which switches are off. Needs the network.
+if [[ ${LINKS:-1} == 1 ]]; then
+  out=$(python3 build-system/make.py --check 2>&1) || report+="PAGE    build-system/index.html: $(tail -1 <<< "$out")"$'\n'
 fi
 report=$(grep . <<< "$report")
 [[ -z $report ]] && { echo "docs-check: clean"; exit 0; }

@@ -45,6 +45,25 @@ jobs:
           install-r: true
       - run: npm test
 
+  # The data catalog of a small bucket that its producer makes, as the Worker serves it (README, "Data catalog").
+  catalog:
+    runs-on: ubuntu-latest
+    env:
+      DIR: ${{ github.workspace }}/catalog-sample
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: packages/registry-next/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+      - run: npm ci
+      - run: uv run --script scripts/package_changes.py --selftest "$DIR"
+      - run: node --experimental-strip-types scripts/sample-catalog.ts "$DIR"
+      # Its Parquet reader does not count bytes and calls that a mismatch; the self-test checks bytes and hash.
+      - run: uvx --from 'frictionless[pandas,parquet]==5.21.0' frictionless validate "$DIR/datapackage.json" --skip-errors byte-count,hash-count
+
   # What keeps one package from another in the Linux load check, in the image it runs (#370).
   load-check:
     runs-on: ubuntu-latest

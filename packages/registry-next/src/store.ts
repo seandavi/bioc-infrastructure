@@ -14,6 +14,9 @@ type Db = Sql | TransactionSql;
 // Bioconductor's repositories within a version. The publications table checks the same list.
 export const REPOS = ["bioc", "data/annotation", "data/experiment", "workflows", "books"] as const;
 
+// Where raw evidence is served (index.ts). Absolute, so a link in a saved document still works.
+const RAW_URL = "https://registry.bioconductor.org/raw";
+
 export type Binary = {
   os: string; r_minor: string; arch: string; distro: string;
   filename: string; sha256: string; md5: string | null; size_bytes: number;
@@ -46,11 +49,10 @@ export type RepoRow = {
 export async function putCasObject(sql: Db, o: {
   sha256: string; md5?: string | null; size_bytes: number; source_url?: string | null;
 }): Promise<void> {
-  // An object's bytes never change, so a second put only fills in an md5 learned later.
+  // An object's bytes never change, so neither does its row, which PACKAGES is written from: a second put does nothing.
   await sql`insert into cas_objects (sha256, md5, size_bytes, source_url)
     values (${o.sha256}, ${o.md5 ?? null}, ${o.size_bytes}, ${o.source_url ?? null})
-    on conflict (sha256) do update set md5 = excluded.md5
-    where cas_objects.md5 is null and excluded.md5 is not null`;
+    on conflict do nothing`;
 }
 
 export type PackageVersionIn = {
@@ -122,7 +124,10 @@ export type BiocVersion = {
 };
 
 // Upserts every mapped version and moves the roles and universes, so exactly one version holds
-// each. updated_at is touched on every call: it is when config.yaml was last read.
+// each. updated_at is touched on every call: it is when config.yaml was last read. Every call also marks every
+// repository, whether anything changed or not. The cron makes one when the last that succeeded is more than a day old.
+// So whatever is wrong in the files for a reason that marks nothing is put right after the next one, when the
+// repository's turn comes: above all a write to R2 that landed after its tick had died and another had taken over (due.ts).
 export async function setBiocVersions(sql: Sql, configYaml: string): Promise<BiocVersion[]> {
   const c = parseBiocConfig(configYaml);
   const rows = Object.entries(c.r).map(([bioc_version, r_minor]) => ({
@@ -145,6 +150,7 @@ export async function setBiocVersions(sql: Sql, configYaml: string): Promise<Bio
       on conflict (bioc_version) do update set r_minor = excluded.r_minor, role = excluded.role,
         universe = excluded.universe, released = coalesce(excluded.released, bioc_versions.released),
         updated_at = now()`;
+    await markDue(tx, "all");
   });
   return biocVersions(sql);
 }
@@ -218,12 +224,28 @@ export async function knownExternal(sql: Db, bioc_version: string): Promise<Set<
   return rows.length ? new Set(rows.map((r) => r.name as string)) : undefined;
 }
 
+// What the gate goes by changed here, for one version or for all, and r-universe may show nothing new for
+// hours (#230): the newest observation of the universe that builds it is to be planned again. `replan` is a new
+// value each time, and planned() clears only the one observe() read before it planned, so a change made while it
+// runs is planned by the next call. A version no universe builds is never planned.
+const planAgain = (tx: Db, bioc_version?: string) => tx`update bioc_versions set replan = gen_random_uuid()
+  where universe is not null ${bioc_version ? tx`and bioc_version = ${bioc_version}` : tx``}`;
+
+// observe() did all that `replan`, read before it planned, asked for.
+export async function planned(sql: Db, replan: string): Promise<void> {
+  await sql`update bioc_versions set replan = null where replan = ${replan}`;
+}
+
+// Replaces a version's names, and has it planned again whether they changed or not. refresh() calls this daily,
+// so that also bounds how long anything planAgain() was not called for can wait.
 export async function setKnownExternal(sql: Sql, bioc_version: string, names: string[]): Promise<void> {
   await sql.begin(async (tx) => {
     await tx`delete from known_external_deps where bioc_version = ${bioc_version}`;
     await tx`insert into known_external_deps (bioc_version, name)
       select ${bioc_version}, n from jsonb_array_elements_text(${tx.json(names)}) as n
       on conflict do nothing`;
+    await tx`update bioc_versions set names_at = now() where bioc_version = ${bioc_version}`;
+    await planAgain(tx, bioc_version);
   });
 }
 
@@ -245,6 +267,12 @@ const binaryJson = (sql: Db) => sql`jsonb_build_object(
   'filename', a.filename, 'sha256', a.sha256, 'md5', b.md5, 'size_bytes', b.size_bytes,
   'check', a."check", 'load_ok', (select k.ok from binary_checks k where k.sha256 = a.sha256
     order by k.checked_at desc limit 1))`;
+
+// The versions with publications and no vocabulary. Archived releases have no publications, so no tree.json either.
+export async function versionsWithoutVocab(sql: Db): Promise<string[]> {
+  return (await sql`select distinct bioc_version from publications p where superseded_at is null
+    and not exists (select 1 from biocviews_vocab v where v.bioc_version = p.bioc_version)`).map((r) => r.bioc_version as string);
+}
 
 // A publication's build_id as a key of its own, only where there is one: what is written about every
 // other publication does not change.
@@ -320,6 +348,31 @@ export async function archivedSources(sql: Db, bioc_version: string, repo: strin
     order by p.package, p.version, p.id desc`) as unknown as ArchivedSource[];
 }
 
+// ---------- the repositories whose files are due ----------
+
+// In the transaction that changes what repositories' files show, and last in it: their files are to be written.
+// due.ts writes them, and nothing else does. "all": every repository of every version that is published or that a
+// universe builds, whether it has files yet or not, and any that ever had. For whatever can put a package in another
+// repository's checks.json, which can be another version's (checkRows()): to say which costs more than to write them,
+// since what did not change is only compared. The rows are locked in one order, and nothing is locked after them, so
+// two transactions that mark cannot deadlock.
+export async function markDue(tx: Db, repos: [string, string][] | "all"): Promise<void> {
+  const which = repos === "all"
+    ? tx`select v.bioc_version, r from (select bioc_version from bioc_versions where universe is not null
+          union select bioc_version from publications) v, jsonb_array_elements_text(${tx.json(REPOS)}) r
+        union select bioc_version, repo from repo_writes`
+    : tx`select distinct x->>0, x->>1 from jsonb_array_elements(${tx.json(repos)}) x`;
+  await tx`insert into repo_writes as w (bioc_version, repo, wanted)
+    select v, r, 1 from (${which}) m(v, r) order by v, r
+    on conflict (bioc_version, repo) do update set wanted = w.wanted + 1`;
+}
+
+// "3.25/bioc": changed in the database, and its files not written since, or not all of them.
+export async function dueRepos(sql: Db): Promise<string[]> {
+  return (await sql`select bioc_version || '/' || repo as r from repo_writes where wanted > written
+    order by bioc_version, repo`).map((x) => x.r as string);
+}
+
 // What a repository's last rewrite left of its pointer changes (filestore.ts), for /status.
 export async function setPointersPending(sql: Db, bioc_version: string, repo: string, pending: number): Promise<void> {
   await sql`insert into pointer_sync (bioc_version, repo, pending) values (${bioc_version}, ${repo}, ${pending})
@@ -393,9 +446,7 @@ export async function syncAssignments(sql: Sql, list = ASSIGNMENTS): Promise<boo
     const added = await tx`insert into assignments (bioc_version, package, builder)
       select w.bioc_version, w.package, w.builder from ${want} on conflict do nothing returning 1`;
     if (!gone.length && !added.length) return false;
-    await tx`update observations o set processed_at = null
-      from (select distinct on (universe) universe, digest from observations order by universe, obs_ts desc, seen_at desc) n
-      where (o.universe, o.digest) = (n.universe, n.digest)`;
+    await planAgain(tx);
     return true;
   }) as Promise<boolean>;
 }
@@ -407,7 +458,8 @@ export async function syncAssignments(sql: Sql, list = ASSIGNMENTS): Promise<boo
 // version's next revision, and its binaries. A package assigned to a builder is published by that builder
 // alone, and a pushed build only of a package assigned to its builder. The repository is an attribute (#259): the same
 // bytes under another one move the current row, and a new version supersedes the row wherever
-// it was. A no-op or a refusal leaves the revision alone.
+// it was. A no-op or a refusal leaves the revision alone. A new publication that is not observe()'s
+// has the version planned again, for the r-universe builds that wait for it.
 export async function publish(sql: Sql, p: PublishInput): Promise<{
   changed: boolean; publication_id: number; superseded?: number;
 }> {
@@ -432,6 +484,7 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
       if (cur.repo === p.repo) return { changed: false, publication_id: cur.id };
       await tx`with r as (${bump(tx, p.bioc_version)})
         update publications set repo = ${p.repo}, revision = r.revision from r where id = ${cur.id}`;
+      await markDue(tx, "all");
       return { changed: true, publication_id: cur.id };
     }
     // The same rule gate() applied. r-universe's build replaces a seed at its own version; a seed does not,
@@ -449,6 +502,11 @@ export async function publish(sql: Sql, p: PublishInput): Promise<{
       from r
       returning id::float8 as id`;
     await insertBinaries(tx, row.id, p.binaries ?? []);
+    // Only observe() publishes r-universe's builds, and its plan has their dependents in it already.
+    if (p.origin !== "r-universe") await planAgain(tx, p.bioc_version);
+    // It takes the package out of the checks.json where its jobs or its gate decisions had it, and in any version it
+    // can be where one of its failed builds is listed from now on (checkRows()).
+    await markDue(tx, "all");
     return cur ? { changed: true, publication_id: row.id, superseded: cur.id }
       : { changed: true, publication_id: row.id };
   }) as never;
@@ -478,6 +536,7 @@ export async function addBinaries(
     if (added || row.repo !== old.repo || JSON.stringify(row.archs) !== JSON.stringify(old.archs)) {
       const [r] = await bump(tx, row.bioc_version);
       await tx`update publications set revision = ${r.revision} where id = ${publication_id}`;
+      await markDue(tx, row.repo === old.repo ? [[row.bioc_version, row.repo]] : "all");
     }
     return { added, archs: row.archs };
   }) as never;
@@ -516,7 +575,7 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
   if (!rows.length) return 0;
   return sql.begin(async (tx) => {
     await tx`select pg_advisory_xact_lock(7203115)`;
-    return (await tx`insert into gate_decisions
+    const stored = await tx`insert into gate_decisions
       (bioc_version, repo, package, version, origin, propagate, archs, reasons)
     select x.bioc_version, x.repo, x.package, x.version, x.origin, x.propagate,
       array(select jsonb_array_elements_text(x.archs)), x.reasons
@@ -528,7 +587,10 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
         where d.bioc_version = x.bioc_version and d.package = x.package and d.version = x.version
         order by d.decided_at desc, d.id desc limit 1) l
       where l.repo = x.repo and l.propagate = x.propagate and to_jsonb(l.archs) = x.archs and l.reasons = x.reasons)
-    returning 1`).length;
+    returning 1`;
+    // checks.json has a package's latest decision, which can also say which repository's file the package is in.
+    if (stored.length) await markDue(tx, "all");
+    return stored.length;
   }) as never;
 }
 
@@ -568,7 +630,7 @@ export const IMAGE_BY_DIGEST = /^[a-z0-9][a-z0-9._\/-]*@sha256:[0-9a-f]{64}$/;
 export type BinaryCheck = { sha256: string; ok: boolean; detail: string | null };
 
 // Upserts one image's load checks and returns the (version, repository) pairs whose current
-// publications hold those binaries, for the caller to re-materialize. Throws UnknownBinaries,
+// publications hold those binaries, whose files are then due. Throws UnknownBinaries,
 // writing nothing, when a sha256 is not a published Linux binary.
 export class UnknownBinaries extends Error {}
 export async function recordBinaryChecks(sql: Sql, image: string, image_tag: string | null, arch: string,
@@ -588,7 +650,9 @@ export async function recordBinaryChecks(sql: Sql, image: string, image_tag: str
       join published_artifacts a on a.publication_id = p.id
       where p.superseded_at is null and a.sha256 in (select jsonb_array_elements_text(${shas}))
       order by 1, 2`;
-    return touched.map((t): [string, string] => [t.bioc_version, t.repo]);
+    const repos = touched.map((t): [string, string] => [t.bioc_version, t.repo]);
+    await markDue(tx, repos);
+    return repos;
   }) as never;
 }
 
@@ -679,8 +743,8 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
             and j.package = f.package and j.repo is not null order by j.config limit 1),
             (select p.repo from publications p where p.package = f.package
               order by p.published_at desc, p.id desc limit 1), 'bioc'), 4
-          from job_runs f, seen where f.failure and f.bioc_version = ${bioc_version} and f.last_obs_ts = seen.ts
-            and f.package is not null ${one}
+          from job_runs f, seen where f.builder = 'r-universe' and f.failure and f.bioc_version = ${bioc_version}
+            and f.last_obs_ts = seen.ts and f.package is not null ${one}
       ) x order by package, o) y ${repo ? sql`where repo = ${repo}` : sql``})
     select jsonb_build_object('package', k.package, 'repo', k.repo,
       'published', (select jsonb_build_object('version', p.version, 'origin', p.origin, 'published_at', p.published_at)
@@ -697,7 +761,7 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
         where j.bioc_version = ${bioc_version} and j.package = k.package),
       'failure', (select jsonb_build_object('version', f.version, 'commit', f.commit, 'job', f.job, 'config', f.config,
           'check', f."check")
-        from job_runs f, seen where f.failure and f.bioc_version = ${bioc_version} and f.package = k.package
+        from job_runs f, seen where f.builder = 'r-universe' and f.failure and f.bioc_version = ${bioc_version} and f.package = k.package
           and f.last_obs_ts = seen.ts
         order by f.first_obs_ts desc, f.job desc limit 1))
       || coalesce((select jsonb_build_object('pushed', jsonb_build_object('build_id', p.build_id, 'builder', b.builder,
@@ -712,28 +776,39 @@ export async function checkRows(sql: Db, bioc_version: string, repo: string | nu
 }
 
 // One build job: its row, the other configs' newest jobs for the same package version, the
-// newest passing job of the same config before it, and what has been captured. Null when unknown.
+// newest passing job of the same config before it, both of the same builder, and what has been captured.
+// Null when unknown. Newest is by when the registry first saw a job, but for a pushed build's by when it
+// finished: a later attempt pushes the job again under another id (push.ts), and that is not a job before it.
+// A job id is one builder's; were another's record to claim it, r-universe's own stands.
 // Job ids are bigint; GitHub's are far below 2^53, so they are read as numbers.
+// `raw` is where the job's evidence is served, whether or not any is stored: capture_queue tells how a capture
+// went, not which bytes the bucket holds (a log captured again is pending while its first copy is there).
 export async function jobDoc(sql: Db, job: number) {
   const [run] = await sql`select builder, universe, job::float8 as job, package, version, src_sha256, config, r, "check",
-      time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts
-    from job_runs where job = ${job} order by builder, universe limit 1`;
+      time_s, artifact, bioc_version, commit, failure, built_at, expires_at, first_obs_ts, last_obs_ts, build_id
+    from job_runs where job = ${job} order by builder <> 'r-universe', builder, universe limit 1`;
   if (!run) return null;
   const same = sql`builder = ${run.builder} and universe = ${run.universe} and package = ${run.package}`;
+  const at = run.build_id ? sql`coalesce(built_at, first_obs_ts)` : sql`first_obs_ts`;
+  const before = run.build_id ? sql`${at} < ${run.built_at ?? run.first_obs_ts}` : sql`${at} <= ${run.first_obs_ts}`;
   const siblings = await sql`select distinct on (config) config, "check", r, time_s, job::float8 as job, failure
     from job_runs where ${same} and version is not distinct from ${run.version}
-      and bioc_version is not distinct from ${run.bioc_version}
-    order by config, first_obs_ts desc, job desc`;
+      and bioc_version is not distinct from ${run.bioc_version} and config is not null
+    order by config, ${at} desc, job desc`;
   const [last_pass] = await sql`select job::float8 as job, version, commit, "check", r, built_at from job_runs
-    where ${same} and config = ${run.config} and job <> ${run.job} and first_obs_ts <= ${run.first_obs_ts}
+    where ${same} and config = ${run.config} and job <> ${run.job} and ${before}
       and "check" in ('OK', 'NOTE', 'WARNING')
-    order by first_obs_ts desc, job desc limit 1`;
+    order by ${at} desc, job desc limit 1`;
   const captured = Object.fromEntries((await sql`select kind, status from capture_queue
     where builder = ${run.builder} and universe = ${run.universe} and job = ${run.job}`).map((c) => [c.kind, c.status]));
-  const { universe, ...rest } = run;
+  const { universe, build_id, ...rest } = run;
+  // A pushed build's branch is its record's; r-universe's jobs have no build_id.
+  const [pushed] = build_id ? await sql`select coalesce(record->'source'->>'branch', record->>'bioc_branch') as branch from build_runs
+    where builder = ${run.builder} and run_id || '-' || run_attempt = ${build_id} and run_id = split_part(${build_id}, '-', 1)::bigint` : [];
   return {
-    ...rest, branch: branchOf(universe, run.bioc_version),
+    ...rest, ...(build_id ? { build_id } : {}), branch: build_id ? pushed?.branch ?? null : branchOf(universe, run.bioc_version),
     captured: { log: captured.log ?? null, check: captured.check ?? null },
+    raw: { log: `${RAW_URL}/logs/${run.job}`, check: `${RAW_URL}/checks/${run.job}`, build: `${RAW_URL}/builds/${run.job}` },
     siblings: [...siblings], last_pass: last_pass ?? null,
   };
 }
@@ -754,13 +829,32 @@ export type JobRun = {
 
 export type Observation = {
   digest: string; r2_key: string; obs_ts: Date; processed_at: Date | null; recorded_at: Date | null;
+  waiting_at: Date | null;   // when the plan its waiting builds were recorded from began (waiting.ts)
+  read_at: Date;
+  replan: string | null;   // set: to be planned again, processed or not (planAgain())
 };
 
 // The universe's newest observation, as poll() archived it.
 export async function latestObservation(sql: Db, universe: string): Promise<Observation | undefined> {
-  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at from observations
-    where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
+  const [row] = await sql`select digest, r2_key, obs_ts, processed_at, recorded_at, waiting_at, clock_timestamp() as read_at,
+      (select replan from bioc_versions v where v.universe = o.universe) as replan
+    from observations o where universe = ${universe} order by obs_ts desc, seen_at desc limit 1`;
   return row as Observation | undefined;
+}
+
+// Observations after `since`, oldest first: `limit` of them, and any more with the last one's obs_ts, so that
+// going on from that obs_ts skips none of them. A snapshot seen again is one row, at its newest obs_ts and key.
+// Not a change feed: poll() takes obs_ts before it stores the snapshot, so a row can appear behind a newer one.
+export async function observationsSince(sql: Db, o: { universe?: string; since: Date; limit: number }) {
+  const rows = await sql`select universe, obs_ts, digest, r2_key from observations
+    where obs_ts > ${o.since} ${o.universe ? sql`and universe = ${o.universe}` : sql``}
+    order by obs_ts fetch first ${o.limit} rows with ties`;
+  return rows.map(({ r2_key, ...r }) => ({ ...r, url: `${RAW_URL}/${r2_key}` })) as
+    { universe: string; obs_ts: Date; digest: string; url: string }[];
+}
+
+export async function isObservation(sql: Db, universe: string, r2_key: string): Promise<boolean> {
+  return (await sql`select 1 from observations where universe = ${universe} and r2_key = ${r2_key} limit 1`).length > 0;
 }
 
 // An observation's jobs, once (recorded_at is the marker), in one transaction: that universe's
@@ -813,10 +907,12 @@ export async function recordObservation(sql: Sql, o: {
       union all
       select builder, universe, job, 'check', artifact, expires_at from runs where fresh and artifact is not null
       on conflict do nothing`;
+    await markDue(tx, "all");
     return true;
   }) as Promise<boolean>;
 }
 
+// Planned again, it keeps the time it was first processed.
 export async function markProcessed(sql: Db, universe: string, digest: string): Promise<void> {
   await sql`update observations set processed_at = now()
     where universe = ${universe} and digest = ${digest} and processed_at is null`;
@@ -835,6 +931,7 @@ export async function status(sql: Db) {
 
 // GET /status (#265): counts and timestamps only, one query per group. The cron computes this
 // once per tick into status.json, so no request runs these aggregates.
+// The capture queue is what is copied from GitHub: a pushed build's outputs are stored, never queued.
 // ponytail: the capture group is one scan of capture_queue per tick; if that table outgrows it,
 // keep the counts in cron_state from the drain instead.
 export async function statusSnapshot(sql: Db) {
@@ -845,7 +942,7 @@ export async function statusSnapshot(sql: Db) {
       count(*) filter (where done_at > now() - interval '24 hours')::int as last_24h,
       count(*) filter (where done_at > now() - interval '7 days')::int as last_7d,
       min(expires_at) filter (where status = 'pending') as oldest_expires_at
-    from capture_queue group by 1, 2 order by 1, 2`;
+    from capture_queue where builder = 'r-universe' group by 1, 2 order by 1, 2`;
   const observations = await sql`select distinct on (universe) universe, obs_ts, processed_at
     from observations order by universe, obs_ts desc, seen_at desc`;
   // A package is blocked when its latest decision in the version does not propagate; it counts
@@ -882,6 +979,27 @@ export async function statusSnapshot(sql: Db) {
   // is not assigned to their builder. A published one counts once its files are written.
   const pushed = await sql`select outcome, count(*)::int as count from build_runs
     where status = 'stored' and received_at is not null group by 1 order by 1`;
+  // r-universe's builds that the gate holds back, and how far copying their files is (waiting.ts).
+  const waiting_copies = await sql`select bioc_version, count(*)::int as builds,
+      count(*) filter (where f.copied = f.files)::int as builds_copied, sum(f.files)::int as files,
+      sum(f.copied)::int as files_copied, sum(f.failing)::int as files_failing, sum(f.bytes)::float8 as bytes_copied
+    from waiting_builds b join bioc_versions v using (bioc_version)
+    cross join lateral (select count(*) as files, count(x.sha256) as copied, count(x.last_error) as failing,
+        coalesce(sum(c.size_bytes), 0) as bytes
+      from waiting_files x left join cas_objects c using (sha256)
+      where (x.bioc_version, x.package, x.src_sha256) = (b.bioc_version, b.package, b.src_sha256)) f
+    where b.waiting and v.universe is not null group by 1 order by min(string_to_array(bioc_version, '.')::int[])`;
+  // Published packages that cannot be installed (unresolvable.ts), counted from what the last check stored.
+  const unresolvable = await sql`select bioc_version, u.checked_at, case when u.packages is not null then
+      (select coalesce(jsonb_object_agg(origin, n), '{}') from (select x->>'origin' as origin, count(*)::int as n
+        from jsonb_array_elements(u.packages) x group by 1) o) end as by_origin
+    from unresolvable u join bioc_versions v using (bioc_version)
+    where v.universe is not null order by string_to_array(bioc_version, '.')::int[]`;
+  // The cleanup's dry run (cleanup.ts): the newest whole report of each kind, without its examples.
+  const reports = await sql`select distinct on (kind) kind, started_at, finished_at, report from retention_reports
+    where finished_at is not null order by kind, id desc`;
+  const due = reports.find((r) => r.kind === "due"), compared = reports.find((r) => r.kind === "store");
+  const counts = ({ objects, bytes }: { objects: number; bytes: number }) => ({ objects, bytes });
   const pending = queue.filter((q) => q.oldest_expires_at).map((q) => +q.oldest_expires_at);
   const oldest = pending.length ? new Date(Math.min(...pending)) : null;
   const gone = queue.filter((q) => q.status === "gone");
@@ -897,9 +1015,16 @@ export async function statusSnapshot(sql: Db) {
     },
     observations: [...observations],
     coverage: [...coverage],
+    unresolvable: [...unresolvable],
     origin_bioconductor: [...origin_bioconductor],
     pointers: [...pointers],
     unresolved_failures: [...unresolved_failures],
     pushed_builds: { assigned: ASSIGNMENTS.length, builds: [...pushed] },
+    waiting_copies: [...waiting_copies],
+    retention: {
+      due: due ? { at: due.finished_at, due: due.report.due } : null,
+      store: compared ? { started_at: compared.started_at, finished_at: compared.finished_at, note: compared.report.note, listed: compared.report.listed,
+        orphans: counts(compared.report.orphans), missing: counts(compared.report.missing) } : null,
+    },
   };
 }

@@ -180,6 +180,10 @@ export function archiveFallback(key: string, links: Links = {}): string | null {
  *   packages/<ver>/<repo>/src/contrib/Archive/         172 package dirs in 3.23
  *   packages/<ver>/<repo>/src/contrib/Archive/<pkg>/   the archived tarballs
  *   rss/
+ *   checkResults/<ver>/<report>/<pkg>/raw-results/             linked from every report page
+ *   checkResults/<ver>/<report>/<pkg>/raw-results/<builder>/   its logs, at most 8 files
+ *
+ * checkResults/ needs a numeric version: links are resolved before this runs.
  *
  * The tarballs under Archive/ were always mirrored -- only the generated page
  * was missing, so the directory 404'd while the file under it served fine
@@ -192,6 +196,7 @@ export function archiveFallback(key: string, links: Links = {}): string | null {
 const LISTABLE = [
   /^(?:archive\.bioconductor\.org\/)?packages\/[^/]+\/[^/]+(?:\/[^/]+)?\/src\/contrib\/Archive\/(?:[^/]+\/)?$/,
   /^rss\/$/,
+  /^checkResults\/\d+\.\d+\/[^/]+\/[^/]+\/raw-results\/(?:[^/]+\/)?$/,
 ];
 
 export function listablePrefix(key: string): string | null {
@@ -442,12 +447,18 @@ export function statsKey(path: string): string | null {
 
 /** Shape of worker/src/redirects.json -- see worker/gen-redirects.ts. */
 export interface Redirects {
-  exact: Record<string, string>;
-  prefix: { from: string; to: string; keepSuffix: boolean }[];
+  /** A bare string is a 301; so is a prefix rule without a status. */
+  exact: Record<string, string | Redirect>;
+  prefix: { from: string; to: string; keepSuffix: boolean; status?: number }[];
+}
+
+export interface Redirect {
+  to: string;
+  status: number;
 }
 
 /**
- * Path -> redirect target, or null to fall through to R2.
+ * Path -> redirect target and status, or null to fall through to R2.
  *
  * `exact` first because it is O(1) and the common case (an old bookmark for
  * one specific URL). Among `prefix` entries, the longest `from` wins -- a
@@ -458,15 +469,16 @@ export interface Redirects {
  * longest-first for a readable diff, but correctness shouldn't depend on a
  * second file keeping that sort intact.
  */
-export function redirectFor(path: string, redirects: Redirects): string | null {
+export function redirectFor(path: string, redirects: Redirects): Redirect | null {
   const exact = redirects.exact[path];
-  if (exact) return exact;
+  if (exact) return typeof exact === "string" ? { to: exact, status: 301 } : exact;
   let best: Redirects["prefix"][number] | null = null;
   for (const rule of redirects.prefix) {
     if (path.startsWith(rule.from) && (!best || rule.from.length > best.from.length)) best = rule;
   }
   if (!best) return null;
-  return best.keepSuffix ? best.to + path.slice(best.from.length) : best.to;
+  const to = best.keepSuffix ? best.to + path.slice(best.from.length) : best.to;
+  return { to, status: best.status ?? 301 };
 }
 
 const TYPES: Record<string, string> = {
@@ -499,8 +511,35 @@ const TYPES: Record<string, string> = {
  */
 export function contentType(key: string): string {
   const last = key.slice(key.lastIndexOf("/") + 1);
+  if (VERSION_FILES.has(last)) return TYPES.txt;
   const dot = last.lastIndexOf(".");
   return TYPES[dot > 0 ? last.slice(dot + 1).toLowerCase() : ""] ?? "text/html; charset=utf-8";
+}
+
+/**
+ * The type to send for an object stored as `stored`. rclone stores an
+ * extension it does not know (.dcf) as octet-stream, which browsers download
+ * (issue #142), so a text extension we know wins over that. HTML does not:
+ * it is also contentType()'s answer for an extension it has never heard of.
+ */
+export function servedType(key: string, stored: string | null): string {
+  if (stored && stored !== "application/octet-stream") return stored;
+  const known = contentType(key);
+  return stored && (!known.startsWith("text/") || known === TYPES.html) ? stored : known;
+}
+
+/**
+ * An edge-cached response with servedType()'s answer. Entries cached before a
+ * type was corrected live for up to a year, and nothing purges an archived
+ * release's files, so the correction has to apply to hits as well.
+ */
+export function withServedType(key: string, res: Response): Response {
+  const stored = res.headers.get("content-type");
+  const type = servedType(key, stored);
+  if (type === stored) return res;
+  const out = new Response(res.body, res);
+  out.headers.set("content-type", type);
+  return out;
 }
 
 /**
@@ -814,7 +853,10 @@ export function requestKeys(
 ): { routed: string[] | null; mirror: string[]; keys: string[]; lookup: string[] } {
   const all = candidates(path, links);
   const mirror = cfg.mirrorFallback ? all : all.filter(isArchived);
-  const routed = routes && sha ? routedKeys(path, routes, sha, links) : null;
+  let routed = routes && sha ? routedKeys(path, routes, sha, links) : null;
+  // buildKeys never tries an extensionless path as it is. With no mirror copy
+  // behind it, the build's version files need exactly that (issue #198).
+  if (routed && !cfg.mirrorFallback && VERSION_FILES.has(path.slice(1))) routed = [`site/${sha}${path}`];
   return { routed, mirror, keys: routed ? [...routed, ...mirror] : mirror, lookup: cacheKeys(routed, mirror) };
 }
 
@@ -863,10 +905,10 @@ export function withNoindex(res: Response): Response {
  * emitting them (Bioconductor/bioconductor.org#446): a cached mirror copy,
  * hours behind devel, would shadow the build's. BioC_mirrors.csv left it for
  * the same reason, when the build began writing it from config.yaml's
- * mirrors. bioc-version and bioc-devel-version stay, because buildKeys never
- * looks up an extensionless path as-is.
+ * mirrors. bioc-version and bioc-devel-version stay, because with the mirror
+ * behind the build the build's copies are never looked up (requestKeys).
  */
-const MIRROR_ROOT_FILES = new Set([
+const VERSION_FILES = new Set([
   "bioc-version",
   "bioc-devel-version",
 ]);
@@ -876,7 +918,7 @@ export function mirrorOnly(key: string): boolean {
   // Same rule inside it; nothing ever rewrites or purges it, and it doesn't
   // need to: it is immutable.
   if (key.startsWith(`${ARCHIVE_PREFIX}/`)) key = key.slice(ARCHIVE_PREFIX.length + 1);
-  if (MIRROR_ROOT_FILES.has(key)) return true;
+  if (VERSION_FILES.has(key)) return true;
   if (key.startsWith("checkResults/")) return true;
   return (key.startsWith("packages/") || key.startsWith("books/")) && !key.endsWith(".html");
 }

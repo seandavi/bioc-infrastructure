@@ -625,6 +625,8 @@ A rerun gets a new job id, so it changes the record and gets its own row.
 Built daily by `scripts/package_changes.py` (workflow `registry / package changes`)
 from the snapshots in `obs/`, which stay the source of truth; the file can always be
 rebuilt from them. It is replaced in one upload, around 05:30 UTC.
+A run that cannot read the whole current file, or does not find it, fails and writes nothing. To
+start over, run the script with `--root` on a local copy of `obs/` and copy the result in.
 
 | column | type | notes |
 |---|---|---|

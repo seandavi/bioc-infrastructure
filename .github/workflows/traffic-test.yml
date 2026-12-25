@@ -1,6 +1,7 @@
 name: traffic / test
 # bioc-traffic had no CI before the merge (ADR 0014): run every script's
-# --self-check, the same checks the justfile's *-self-check recipes run.
+# --self-check, the same checks the justfile's *-self-check recipes run. test-sql.sh runs
+# the SQL check files and the rollup recipes on made-up rows.
 on:
   pull_request:
     paths: ['packages/traffic/**', '.github/workflows/traffic-*.yml']
@@ -25,3 +26,8 @@ jobs:
           for s in $(grep -l -- '--self-check' *.py); do
             echo "::group::$s"; ./"$s" --self-check; echo "::endgroup::"
           done
+      - run: |
+          uv tool install duckdb-cli==2.0.1
+          uv tool install rust-just==1.43.0
+      - name: SQL checks
+        run: ./test-sql.sh

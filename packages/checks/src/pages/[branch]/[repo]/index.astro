@@ -4,13 +4,14 @@ import { targets } from "../../../data.ts";
 import type { Target } from "../../../data.ts";
 import Info from "../../../components/Info.astro";
 import Key from "../../../components/Key.astro";
-import { HELP, REPO_TITLE, cls, mark, note, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
+import { HELP, REPO_TITLE, cls, jobName, legacyReport, mark, note, onSite, sev, shortConfig, slug, sortConfigs, standing, tags, upstream } from "../../../lib.ts";
 
 export async function getStaticPaths() {
-  return (await targets()).map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t } }));
+  const all = await targets();
+  return all.map((t) => ({ params: { branch: t.branch, repo: slug(t.repo) }, props: { t, indexes: all.filter((x) => x.version === t.version) } }));
 }
-const { t } = Astro.props as { t: Target };
-const pkgs = Object.values(t.checks.packages).sort((a, b) => a.package.localeCompare(b.package));
+const { t, indexes } = Astro.props as { t: Target; indexes: Target[] };
+const pkgs = Object.values(t.checks?.packages ?? {}).sort((a, b) => a.package.localeCompare(b.package));
 const configs = sortConfigs(pkgs.flatMap((p) => p.jobs.map((j) => j.config)));
 
 // Per config: how many packages ended in each verdict, and whether any of its jobs gate.
@@ -29,32 +30,42 @@ const platforms = configs.map((config) => {
 const all = pkgs.map((p) => ({ p, s: standing(p), t: tags(p) }));
 const tally = (tag: string) => all.filter((x) => x.t.includes(tag)).length;
 const kpis = [
-  ["Packages", pkgs.length, "all", "Every package r-universe built for this repository, published or not. Click a total to filter the table below."],
-  ["Published", pkgs.filter((p) => p.published).length, null, HELP.published],
+  ["Packages", pkgs.length, "all", "Every package the new registry has published, checked or seen a build of in this repository."],
+  ["In the new registry", pkgs.filter((p) => p.published).length, null, HELP.published],
   ["Stuck on an older version", tally("blocked"), "blocked", HELP.blocked],
-  ["Never published here", tally("never"), "never", HELP.never],
+  ["Not in the new registry", tally("never"), "never", HELP.never],
   ["Source build fails", tally("srcfail"), "srcfail", HELP.srcfail],
   ["Newer commit failed", tally("newer"), "newer", HELP.newer],
 ] as const;
 const chips = [["all", "All"], ["blocked", "Stuck on an older version"], ["gatefail", "Gating job fails"],
-  ["never", "Never published"], ["srcfail", "Source build fails"], ["newer", "Newer commit failed"]];
+  ["never", "Not in the new registry"], ["srcfail", "Source build fails"], ["newer", "Newer commit failed"]];
 const fmt = (n: number) => n.toLocaleString("en-US");
 const base = import.meta.env.BASE_URL;
 ---
 <Base title={`${t.branch} ${REPO_TITLE[t.repo]}`} branch={t.branch}>
   <div class="crumb"><a href={base}>checks</a> / {t.branch}</div>
   <h1>{REPO_TITLE[t.repo]} · {t.branch}</h1>
-  <p class="muted">Bioconductor {t.version} · gating R {t.checks.gating_r}<Info text={HELP.gatingR} /> · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a></p>
+  <p class="muted">Bioconductor {t.version} · gating R {t.checks?.gating_r ?? "unknown"}<Info text={HELP.gatingR} /> · <a href={`https://bioc-registry-next.seandavi.workers.dev/packages/${t.version}/${t.repo}/checks.json`}>checks.json</a> · <a href={legacyReport(t.version, t.repo)}>legacy build report</a></p>
+  {!pkgs.length && <p class="card">The new registry has no records for this repository. That says nothing about its packages: see the <a href={legacyReport(t.version, t.repo)}>legacy build report</a>.</p>}
 
+  {pkgs.length > 0 && <>
   <div class="kpis">
     {kpis.map(([label, n, f, help], i) => (
       <div class="kpi">
-        {f ? <button data-pick={f}><b>{fmt(n)}</b><span>{label}</span></button> : <div><b>{fmt(n)}</b><span>{label}</span></div>}
+        <div data-pick={f}><b>{fmt(n)}</b><span>{label}</span></div>
         <Info text={help} right={i >= kpis.length - 2} />
       </div>))}
   </div>
 
-  <h2>By platform<Info text="How every package ended on each build configuration (operating system, R line, architecture)." /></h2>
+  <div class="filters" id="filters" role="search" aria-label="Packages in this repository">
+    <input id="q" type="search" placeholder="Filter packages" aria-label="Filter packages by name" autocomplete="off" autocapitalize="off" spellcheck="false" />
+    {chips.map(([id, label]) => <button class="chip" data-pick={id} aria-pressed={id === "all" ? "true" : "false"}>{label}</button>)}
+    <span id="shown" role="status"></span>
+  </div>
+
+  <details id="platforms" open>
+  <summary><h2>By platform, all packages</h2></summary>
+  <p class="muted small">How every package ended on each build configuration (operating system, R line, architecture). Filters do not change it.</p>
   <Key />
   <div class="scroll"><table class="plat">
     <thead><tr><th>Config</th><th>Role<Info text={HELP.gate} /></th><th class="bar">Share of packages built<Info text={HELP.share} /></th>{LEVELS.map((l) => <th class="num">{l === "WARNING" ? "WARN" : l}</th>)}</tr></thead>
@@ -68,60 +79,91 @@ const base = import.meta.env.BASE_URL;
         </tr>))}
     </tbody>
   </table></div>
-  <p class="muted small">Gating R here is {t.checks.gating_r}. A config marked gate has jobs on that R line for a platform the gate judges; the others are advisory.</p>
+  <p class="muted small">Gating R here is {t.checks?.gating_r ?? "unknown"}. A config marked gate has jobs on that R line for a platform the gate judges; the others are advisory.</p>
+  </details>
 
   <h2>Packages<Info text={HELP.cells} /></h2>
   <Key letters gate />
-  <div class="filters">
-    <input id="q" type="search" placeholder="Filter packages" aria-label="Filter packages" />
-    {chips.map(([id, label]) => <button class="chip" data-pick={id} aria-pressed={id === "all" ? "true" : "false"}>{label}</button>)}
-    <span id="shown" class="muted"></span>
-  </div>
+  <p id="none" hidden>No package here matches. <a href={base}>Search every branch and repository</a>, or see the <a href={legacyReport(t.version, t.repo)}>legacy build report</a>.</p>
   <div class="scroll"><table class="grid" id="grid">
-    <thead><tr><th class="name">Package</th><th>Users get → upstream<Info text={`${HELP.usersGet} ${HELP.upstream}`} /></th>{configs.map((c) => <th class="h" title={c}>{shortConfig(c)}</th>)}</tr></thead>
+    <thead><tr><th class="name">Package</th><th>bioconductor.org<Info text={HELP.usersGet} /></th><th>New registry → upstream<Info text={`${HELP.registry} ${HELP.upstream}`} /></th>{configs.map((c) => <th class="h" title={c}>{shortConfig(c)}</th>)}</tr></thead>
     <tbody>
       {all.map(({ p, s, t: tg }) => {
         const byConfig = new Map(p.jobs.map((j) => [j.config, j]));
-        const up = upstream(p);
+        const up = upstream(p), site = onSite(indexes, p.package, t.repo);
         return (
           <tr data-t={tg.join(" ")} data-n={p.package.toLowerCase()}>
             <th class="name"><a href={`${base}${t.branch}/package/${p.package}/`}>{p.package}</a><small>{note(p)}</small></th>
+            <td class="ver">{site === undefined ? "unknown" : site?.version ?? "—"}</td>
             <td class={`ver ${s}`}>{p.published?.version ?? "—"}{up && up !== p.published?.version ? ` → ${up}` : ""}</td>
             {configs.map((c) => { const j = byConfig.get(c); return j
-              ? <td><a class={j.gating ? `${cls(j.check)} gate` : cls(j.check)} href={`${base}job/?id=${j.job}`}>{mark(j.check)}</a></td>
+              ? <td><a class={j.gating ? `${cls(j.check)} gate` : cls(j.check)} href={`${base}job/?id=${j.job}`} aria-label={jobName(p.package, j)}>{mark(j.check)}</a></td>
               : <td></td>; })}
           </tr>);
       })}
     </tbody>
   </table></div>
   <p class="muted small">Each cell opens its job: the check output, the build environment and the log.</p>
+  </>}
 </Base>
 <script>
   // ponytail: one table of every package, ~2 MB for devel software before compression; page it if that bites.
-  const rows = [...document.querySelectorAll<HTMLTableRowElement>("#grid tbody tr")];
-  const q = document.getElementById("q") as HTMLInputElement, shown = document.getElementById("shown")!;
-  const chips = [...document.querySelectorAll<HTMLButtonElement>(".chip")];
-  let pick = new URLSearchParams(location.search).get("f") ?? "all";
-  function apply() {
-    const s = q.value.trim().toLowerCase();
-    let n = 0;
-    for (const r of rows) {
-      const ok = (pick === "all" || r.dataset.t!.split(" ").includes(pick)) && (!s || r.dataset.n!.includes(s));
-      r.hidden = !ok;
-      if (ok) n++;
+  import { withParams } from "../../../lib.ts";
+
+  const $ = (id: string) => document.getElementById(id)!;
+  // A repository without records has no table and no filter.
+  if ($("q")) filters();
+
+  function filters() {
+    const rows = [...document.querySelectorAll<HTMLTableRowElement>("#grid tbody tr")];
+    const q = $("q") as HTMLInputElement, platforms = $("platforms") as HTMLDetailsElement;
+    const chips = [...document.querySelectorAll<HTMLButtonElement>(".chip")];
+    const params = new URLSearchParams(location.search);
+    // An address with a filter this page doesn't have shows every package, not none.
+    let pick = chips.find((c) => c.dataset.pick === params.get("f"))?.dataset.pick ?? "all";
+    let filtered = false;
+    function apply() {
+      const s = q.value.trim();
+      let n = 0;
+      for (const r of rows) {
+        const ok = (pick === "all" || r.dataset.t!.split(" ").includes(pick)) && r.dataset.n!.includes(s.toLowerCase());
+        r.hidden = !ok;
+        if (ok) n++;
+      }
+      for (const c of chips) c.setAttribute("aria-pressed", String(c.dataset.pick === pick));
+      $("shown").textContent = `${n.toLocaleString("en-US")} of ${rows.length.toLocaleString("en-US")} packages`;
+      $("none").hidden = n > 0;
+      $("none").querySelector("a")!.href = import.meta.env.BASE_URL + withParams("", { q: s });
+      // The platform summary is about every package: fold it while a filter is on, so that the
+      // matches are next to the filter. A reader can still open it.
+      const now = pick !== "all" || !!s;
+      if (now !== filtered) platforms.open = !now;
+      filtered = now;
     }
-    for (const c of chips) c.setAttribute("aria-pressed", String(c.dataset.pick === pick));
-    shown.textContent = `${n.toLocaleString("en-US")} shown`;
-  }
-  for (const b of document.querySelectorAll<HTMLButtonElement>("[data-pick]"))
-    b.addEventListener("click", () => {
-      pick = b.dataset.pick!;
-      history.replaceState(null, "", pick === "all" ? location.pathname : `?f=${pick}`);
+    function changed() {
       apply();
-      if (b.closest(".kpi")) document.getElementById("grid")!.scrollIntoView({ behavior: "smooth" });
-    });
-  q.addEventListener("input", apply);
-  apply();
+      history.replaceState(null, "", location.pathname
+        + withParams(location.search, { f: pick === "all" ? "" : pick, q: q.value.trim() }) + location.hash);
+    }
+    // The totals are plain text in the page, as a button would do nothing without this script.
+    for (const total of document.querySelectorAll<HTMLElement>(".kpi > [data-pick]")) {
+      const b = document.createElement("button");
+      b.dataset.pick = total.dataset.pick;
+      b.title = "Filter the table below";
+      b.append(...total.childNodes);
+      total.replaceWith(b);
+    }
+    for (const b of document.querySelectorAll<HTMLButtonElement>("[data-pick]"))
+      b.addEventListener("click", () => {
+        pick = b.dataset.pick!;
+        changed();
+        if (b.closest(".kpi")) $(filtered ? "filters" : "grid").scrollIntoView({ behavior: "smooth" });
+      });
+    q.addEventListener("input", changed);
+    // Text typed before this ran wins over the address.
+    q.value ||= params.get("q") ?? "";
+    apply();
+  }
 </script>
 <style is:global>
   .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 20px 0 8px; }
@@ -139,7 +181,9 @@ const base = import.meta.env.BASE_URL;
   .stack { display: flex; height: 14px; border-radius: 3px; overflow: hidden; }
   .stack i { display: block; height: 100%; }
   .small { font-size: 12.5px; }
-  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 20px 0 12px; }
+  @media (scripting: none) { .filters { display: none; } }
+  #platforms summary { cursor: pointer; margin: 20px 0 10px; } #platforms summary h2 { display: inline; }
   #q { padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; font: inherit; min-width: 220px; background: var(--card); color: var(--fg); }
   .chip { border-radius: 999px; padding: 7px 13px; font: 500 13px system-ui, sans-serif; cursor: pointer; background: var(--card); color: var(--fg); border: 1px solid var(--line); }
   .chip[aria-pressed="true"] { background: var(--fg); color: var(--bg); border-color: var(--fg); }

@@ -11,11 +11,13 @@ import { poll } from "./poll.ts";
 import type { ObsRecord } from "./observe.ts";
 import type { Assignment } from "./record.ts";
 import {
-  biocVersions, biocViewsVocab, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
-  statusSnapshot,
+  biocVersions, biocViewsVocab, dueRepos, jobDoc, knownExternal, packageDoc, publish, putCasObject, putPackageVersion, setBiocVersions,
+  setKnownExternal, statusSnapshot,
 } from "./store.ts";
-import { materialize, materializeChecks } from "./materialize.ts";
+import { writeDue } from "./due.ts";
 import { drain } from "./capture.ts";
+import { FILES_PER_TICK, copyWaiting } from "./waiting.ts";
+import { FILE_DAYS, dueFiles } from "./retention.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import type { BiocVersion, CurrentPub } from "./store.ts";
 import { testDb } from "./testdb.ts";
@@ -49,7 +51,7 @@ const VERSIONS: BiocVersion[] = [
 ];
 const OK = [{ config: "source", r: "4.6.2", check: "OK" }, { config: "linux-release-x86_64", r: "4.6.2", check: "OK" }];
 const bin = (os: string, version: string, fill: string, arch?: string) =>
-  ({ os, r: "4.6.2", version, status: "success", fileid: `https://r2.ropensci.org/${fill.repeat(64)}`, arch });
+  ({ os, r: "4.6.2", version, status: "success", check: "OK", fileid: `https://r2.ropensci.org/${fill.repeat(64)}`, arch });
 const r = (Package: string, Version: string, o: Partial<ObsRecord> & { imports?: string[]; repository?: string } = {}): ObsRecord => ({
   Package, Version, _sha256: createHash("sha256").update(`${Package}_${Version}`).digest("hex"),
   _status: "success", _jobs: OK, RemoteRef: "RELEASE_3_24", License: "MIT",
@@ -119,8 +121,8 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
       git_commit_at: "2026-11-24T10:20:56.000Z" },
   });
   assert.deepEqual(c.binaries, [{ os: "linux", r_minor: "4.6", arch: "arm64", distro: "", filename: "new_2.0.tar.gz", sha256: "1".repeat(64),
-    check: null, built_at: null, build_url: null }, { os: "win", r_minor: "4.6", arch: "", distro: "", filename: "new_2.0.zip",
-    sha256: "2".repeat(64), check: null, built_at: null, build_url: null }],
+    check: "OK", built_at: null, build_url: null }, { os: "win", r_minor: "4.6", arch: "", distro: "", filename: "new_2.0.zip",
+    sha256: "2".repeat(64), check: "OK", built_at: null, build_url: null }],
     "each binary on its own check: the win build passed though no win job says so");
   assert.deepEqual(c.meta, { vignettes: [{ filename: "v.html", title: "V" }], devurl: "https://github.com/someone/new",
     bioccheck: { error: 0, warning: 1, note: 2 } });
@@ -129,7 +131,7 @@ test("planWave: candidate details, recorded decisions, and top-ups", () => {
   assert.deepEqual(plan.decisions.map((d) => [d.package, d.propagate]), [["new", true], ["failing", false]]);
   assert.deepEqual(plan.topups, [{ bioc_version: "3.24", repo: "bioc", package: "late", publication_id: 7, archs: ["linux", "win"], widened: true, moved: false,
     binaries: [{ os: "win", r_minor: "4.6", arch: "", distro: "", filename: "late_1.0.zip", sha256: "4".repeat(64),
-      check: null, built_at: null, build_url: null }] }]);
+      check: "OK", built_at: null, build_url: null }] }]);
 });
 
 test("planWave: an assignment takes out its package and version, and changes nothing else in the wave", () => {
@@ -156,6 +158,25 @@ test("planWave: an assignment takes out its package and version, and changes not
   assert.deepEqual(v324.approved.map((c) => c.package), ["user"]);
   assert.match(v324.decisions.find((d) => d.package === "strict")!.reasons.at(-1)!.detail!, /lib \(>= 2\.0\), published 1\.0/);
   assert.deepEqual(v325, before[1]);
+});
+
+test("planWave: what the gate holds back waits, with its source and the binaries of the version's R line, checks passed or not", () => {
+  const old = { ...bin("linux", "1.0", "2", "x86_64"), r: "4.5.3" };
+  const blocked = (pkg: string, o: Partial<ObsRecord> = {}) => r(pkg, "1.0", { imports: ["ghost"], ...o });
+  const records = [
+    blocked("waits", { _binaries: [bin("linux", "1.0", "1", "x86_64"), old, bin("wasm", "1.0", "3"), { ...bin("win", "1.0", "4"), check: "ERROR" },
+      bin("linux", "0.9", "5", "x86_64")] }),
+    blocked("bad", { _jobs: [{ config: "source", r: "4.6.2", check: "ERROR" }] }), blocked("steady"), r("good", "1.0"), blocked("mine"),
+  ];
+  const plan = (list: Assignment[]) => planWave(records, VERSIONS, { "3.24": [pub("bioc", "steady", "1.0")] }, { "3.24": new Set(["Matrix"]) }, list)[0];
+  const p = plan([{ package: "mine", bioc_version: "3.24", builder: "bioc-x" }]);
+  assert.deepEqual(p.waiting.map((w) => [w.package, w.version, w.src_sha256, w.files]), [
+    ["waits", "1.0", records[0]._sha256, [records[0]._sha256, "1".repeat(64), "4".repeat(64)]],
+    ["bad", "1.0", records[1]._sha256, [records[1]._sha256]]]);
+  assert.deepEqual([p.waiting[0].detail.description.Imports, p.waiting[0].detail.binaries.map((b) => [b.os, b.r_minor, b.sha256[0]])],
+    ["ghost", [["linux", "4.6", "1"], ["win", "4.6", "4"]]]);
+  assert.deepEqual(p.approved.map((c) => c.package), ["good"]);
+  assert.deepEqual(plan([]).waiting.map((w) => w.package), ["waits", "bad", "mine"]);
 });
 
 test("planWave: a Linux binary's slot includes its distro, and carries r-universe's check, date and run", () => {
@@ -265,7 +286,7 @@ test("observe: five candidates in a dependency chain, two per call, published in
   const winSha = await blob("a win zip");
   const chain = [
     await source("bioc-release", "Ax", "1.0", { _binaries: [
-      { os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winSha}`, arch: "x86_64" },
+      { os: "win", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${winSha}`, arch: "x86_64" },
     ], _jobs: [...OK, { config: "windows-release-x86_64", r: "4.6.2", check: "OK" }] }),
     await source("bioc-release", "Bx", "1.0", { imports: ["Ax"] }),
     await source("bioc-release", "Cx", "1.0", { imports: ["Bx"] }),
@@ -299,7 +320,7 @@ test("observe: five candidates in a dependency chain, two per call, published in
 test("observe: a source with no bytes stops what needs it, and the next call retries it", async () => {
   // P's linux binary is not in r-universe's store: it is left out, not fatal.
   const P = await source("bioc", "Px", "1.0", { RemoteRef: "HEAD", _binaries: [
-    { os: "linux", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${"e".repeat(64)}`, arch: "x86_64" }] });
+    { os: "linux", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${"e".repeat(64)}`, arch: "x86_64" }] });
   const Q = await source("bioc", "Qx", "1.0", { RemoteRef: "HEAD", imports: ["Px"] });
   const R = await source("bioc", "Rx", "1.0", { RemoteRef: "HEAD", imports: ["Qx"] });
   const S = await source("bioc", "Sx", "1.0", { RemoteRef: "HEAD" });
@@ -331,22 +352,26 @@ test("observe: a tarball holding another package is refused", async () => {
   assert.deepEqual(await current("3.25"), ["bioc/Px@1.0", "bioc/Qx@1.0", "bioc/Rx@1.0", "bioc/Sx@1.0"]);
 });
 
-test("observe: the files are written before the observation is processed, and all of them when it is", async () => {
+test("observe: what is published is due with it, whatever becomes of the rest of the observation", async () => {
   const U = await source("bioc", "Uu", "1.0", { RemoteRef: "HEAD" });
   const V = await source("bioc", "Vv", "1.0", { RemoteRef: "HEAD", repository: "workflows" });
   const digest = await observed("bioc", [U, V]);
-  const calls: [string, string][][] = [];
-  const fails = async (t: [string, string][]) => { calls.push(t); throw new Error("R2 is down"); };
-  // Two publications, one per call; the second call's write fails.
-  const one = await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork, write: async (t) => (calls.push(t), ["k"]) });
-  assert.deepEqual([one.status, one.written, calls], ["partial", ["k"], [[["3.25", "bioc"]]]]);
-  await assert.rejects(observe(env, sql, "bioc", { limit: 1, fetch: noNetwork, write: fails }), /R2 is down/);
+  const written = () => db.sql`update repo_writes set written = wanted`;
+  assert.equal((await observe(env, sql, "bioc", { limit: 0, fetch: noNetwork })).status, "partial");
+  assert.ok((await dueRepos(sql)).includes("3.25/bioc"), "for its jobs and the gate's decisions");
+  await written();
+  assert.equal((await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork })).status, "partial");
+  assert.ok((await dueRepos(sql)).includes("3.25/bioc"));
+  await written();
+  // The next one stops after its publication.
+  await db.sql`alter table observations add constraint nope check (processed_at is null) not valid`;
+  await assert.rejects(observe(env, sql, "bioc", { limit: 1, fetch: noNetwork }), /nope/);
+  await db.sql`alter table observations drop constraint nope`;
+  assert.ok((await dueRepos(sql)).includes("3.25/workflows"));
   assert.equal((await db.sql`select processed_at from observations where digest = ${digest}`)[0].processed_at, null);
-  // Nothing left to publish, but the observation is complete: every repository is rewritten.
-  calls.length = 0;
-  const done = await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork, write: async (t) => (calls.push(t), []) });
-  assert.deepEqual([done.status, done.published], ["processed", []]);
-  assert.deepEqual(calls.map((t) => t.map((x) => x.join("/")).sort()), [["3.25/bioc", "3.25/workflows"]]);
+  await written();
+  const done = await observe(env, sql, "bioc", { limit: 1, fetch: noNetwork });
+  assert.deepEqual([done.status, done.published, await dueRepos(sql)], ["processed", [], []], "nothing left to publish, and nothing new to write");
 });
 
 test("observe: a new observation replaces the universe's jobs and tops up a published version", async () => {
@@ -361,9 +386,9 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
   await observed("bioc-release", [
     // A's win slot is filled: the newer build must not replace it.
     { ...r("Ax", "1.0"), _sha256: src.Ax, _jobs: [...OK, winJob],
-      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winA}`, arch: "x86_64" }] },
+      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${winA}`, arch: "x86_64" }] },
     { ...r("Bx", "1.0", { imports: ["Ax"] }), _sha256: src.Bx, _jobs: [...OK, winJob],
-      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", fileid: `x/${winB}`, arch: "amd64" }] },
+      _binaries: [{ os: "win", r: "4.6.2", version: "1.0", status: "success", check: "OK", fileid: `x/${winB}`, arch: "amd64" }] },
   ]);
   const res = await observe(env, sql, "bioc-release", { limit: 10, fetch: noNetwork });
   assert.deepEqual({ status: res.status, topped_up: res.topped_up, published: res.published, touched: res.touched },
@@ -382,7 +407,7 @@ test("observe: a new observation replaces the universe's jobs and tops up a publ
   assert.notEqual(bins[0][3], winA);
 });
 
-test("observe: a new version in another repository supersedes, a reclassified version moves, both repositories rewritten", async () => {
+test("observe: a new version in another repository supersedes, a reclassified version moves, both repositories due", async () => {
   const [{ src_sha256: bx }] = await db.sql`select src_sha256 from publications
     where bioc_version = '3.24' and package = 'Bx' and superseded_at is null`;
   await observed("bioc-release", [
@@ -582,6 +607,39 @@ test("refresh: versions, then known names and the biocViews vocabulary per versi
   assert.deepEqual((await biocVersions(sql)).filter((v) => v.universe).map((v) => v.bioc_version), ["3.24", "3.25"]);
 });
 
+test("refresh: a version r-universe does not build gets its release branch's vocabulary once, if it has publications", async () => {
+  await db.sql`delete from biocviews_vocab`;
+  const src_sha256 = "9".repeat(64), old = VOCAB("RELEASE_3_23"), dot = "BiocViews -> Software;\n";
+  await putCasObject(sql, { sha256: src_sha256, size_bytes: 1 });
+  await putPackageVersion(sql, { src_sha256, package: "Old", version: "1.0", description: { Package: "Old", Version: "1.0" } });
+  await publish(sql, { bioc_version: "3.23", repo: "bioc", src_sha256, origin: "bioconductor", archs: [] });
+  const pages: Record<string, string> = {
+    // 3.22 is known, and has no publications.
+    "https://bioconductor.org/config.yaml": CONFIG.replace('  "3.23"', '  "3.22": "4.5"\n  "3.23"'),
+    [VOCAB("RELEASE_3_24")]: dot, [VOCAB("devel")]: dot,
+  };
+  let asked: string[] = [];
+  const run = async () => {
+    asked = [];
+    const { vocab } = await refresh(sql, { fetch: (async (u: string) => {
+      if (u.includes("/biocViews/")) asked.push(u);
+      return u in pages ? new Response(pages[u]) : new Response("", { status: 404 });
+    }) as typeof fetch });
+    return vocab;
+  };
+  // It fails alone, and is tried again by the next refresh.
+  const failed = await run();
+  assert.deepEqual([failed["3.24"], failed["3.25"]], [1, 1]);
+  assert.match(String(failed["3.23"]), /^failed.*HTTP 404/);
+  assert.equal(await biocViewsVocab(sql, "3.23"), undefined);
+  pages[old] = dot;
+  assert.deepEqual(await run(), { "3.23": 1, "3.24": 1, "3.25": 1 });
+  assert.deepEqual(await biocViewsVocab(sql, "3.23"), { BiocViews: ["Software"] });
+  assert.ok(asked.includes(old) && !asked.includes(VOCAB("RELEASE_3_22")));
+  assert.deepEqual(await run(), { "3.24": 1, "3.25": 1 });
+  assert.ok(!asked.includes(old), "loaded: not fetched again");
+});
+
 // A failed build's job log, as r-universe's workflow writes its inputs (shape of BAGS's and Cepo's).
 const failedLog = (pkg: string, ref: string, branch: string) => [
   "2026-11-27T09:55:13.2877026Z ##[group] Inputs",
@@ -687,8 +745,7 @@ test("#261: a failure-only package files under its newest publication's reposito
     await putPackageVersion(sql, { src_sha256: s, package: pkg, version, description: { Package: pkg, Version: version } });
     await publish(sql, { bioc_version: v, repo, src_sha256: s, origin: "bioconductor", archs: [] });
   }
-  const write = async (t: [string, string][]) =>
-    (await Promise.all(t.map(([v, repo]) => materialize(store.bucket, sql, v, repo)))).flat();
+  await db.sql`insert into repo_writer (leased_until) values ('epoch')`;
   const checks = (v: string, repo: string) => {
     const o = store.objects.get(`packages/${v}/${repo}/checks.json`);
     return o ? Object.keys(JSON.parse(new TextDecoder().decode(o.bytes)).packages) : [];
@@ -696,7 +753,8 @@ test("#261: a failure-only package files under its newest publication's reposito
   await observed("bioc-release", RELEASE_FAILURES);
   await observed("bioc", DEVEL_FAILURES);
   for (const u of ["bioc-release", "bioc"])
-    assert.equal((await observe(env, sql, u, { fetch: noNetwork, write })).status, "processed");
+    assert.equal((await observe(env, sql, u, { fetch: noNetwork })).status, "processed");
+  await writeDue(store.bucket, sql);
   // Not yet attributed: in no checks.json, and counted unresolved.
   assert.ok(!checks("3.24", "data/experiment").includes("HMP2Data"));
   assert.deepEqual((await statusSnapshot(sql)).unresolved_failures,
@@ -722,8 +780,7 @@ test("#261: a failure-only package files under its newest publication's reposito
   const drained = await drain({ BUCKET: store.bucket, GITHUB_TOKEN: "t" }, sql, { fetch: github, logs: 200, checks: 0 });
   assert.ok(drained.status === "drained");
   assert.deepEqual(drained.touched.map((t) => t.join("/")).sort(), ["3.24/bioc", "3.24/data/experiment", "3.25/data/experiment"]);
-  for (const [v, repo] of drained.touched)
-    assert.deepEqual(await materializeChecks(store.bucket, sql, v, repo), [`packages/${v}/${repo}/checks.json`]);
+  await writeDue(store.bucket, sql);
 
   // Listed without waiting for r-universe's feed to change, each under its repository.
   assert.ok(checks("3.24", "data/experiment").includes("HMP2Data"));
@@ -740,4 +797,295 @@ test("#261: a failure-only package files under its newest publication's reposito
   // With no jobs row to say, checkRows falls back on the newest publication itself.
   await db.sql`delete from jobs where package = 'HMP2Data'`;
   assert.equal((await packageDoc(sql, "3.24", "HMP2Data"))!.repo, "data/experiment");
+});
+
+// ---------- builds that wait for a dependency (#387) ----------
+
+// 3.24, whose known external names the refresh test above has set.
+const copies = (o: Parameters<typeof copyWaiting>[2] = {}) => copyWaiting(env, sql, { fetch: ru, ...o });
+const waitingFiles = async (pkg: string) => (await db.sql`select f.wanted, f.sha256, f.attempts, f.last_error, b.waiting, b.replaced_at
+  from waiting_files f join waiting_builds b using (bioc_version, package, src_sha256) where package = ${pkg}
+  order by b.first_seen_at, f.wanted <> f.src_sha256, f.wanted`).map((x) => ({ ...x }));
+const win = (sha256: string, version = "1.0") => ({ _jobs: [...OK, { config: "windows-release-x86_64", r: "4.6.2", check: "OK" }],
+  _binaries: [{ os: "win", r: "4.6.2", version, status: "success", check: "OK", fileid: `x/${sha256}`, arch: "x86_64" }] });
+const observe324 = async (records: ObsRecord[]) => {
+  await observed("bioc-release", records);
+  return observe(env, sql, "bioc-release", { fetch: ru });
+};
+const due = async (days: number) => (await dueFiles(sql, new Date(Date.now() + days * 864e5))).map((d) => d.key.slice(4));
+
+test("a good build blocked by a dependency for more than 90 days keeps its files, and is published from our copy when it arrives", async () => {
+  const winSha = await blob("Waiter's win build");
+  const waiter = await source("bioc-release", "Waiter", "1.0", { imports: ["Lateq"], ...win(winSha) });
+  const published = async () => (await db.sql`select count(*)::int as n from publications`)[0].n;
+  const before = await published();
+  const res = await observe324([waiter]);
+  assert.deepEqual([res.status, res.published, res.remaining], ["processed", [], 0], "the copy still to be made holds up nothing");
+  const decisions = async () => (await db.sql`select id::int, propagate, reasons from gate_decisions where package = 'Waiter' order by id`).map((x) => ({ ...x }));
+  const decided = await decisions();
+  assert.deepEqual([decided.length, decided[0].propagate, decided[0].reasons.at(-1).rule], [1, false, "deps"]);
+  assert.deepEqual((await statusSnapshot(sql)).waiting_copies, [{ bioc_version: "3.24", builds: 1, builds_copied: 0, files: 2, files_copied: 0,
+    files_failing: 0, bytes_copied: 0 }]);
+
+  assert.deepEqual(await copies(), { copied: 2, gone: 0, failed: [] });
+  const size = upstream.get(waiter._sha256!)!.length + upstream.get(winSha)!.length;
+  assert.deepEqual((await statusSnapshot(sql)).waiting_copies, [{ bioc_version: "3.24", builds: 1, builds_copied: 1, files: 2, files_copied: 2,
+    files_failing: 0, bytes_copied: size }]);
+  assert.deepEqual((await waitingFiles("Waiter")).map((x) => x.sha256), [waiter._sha256, winSha]);
+  assert.deepEqual([await published(), await decisions()], [before, decided], "copying publishes and decides nothing");
+  assert.equal((await db.sql`select 1 from package_versions where package = 'Waiter'`).length, 0);
+  assert.deepEqual(await copies(), { copied: 0, gone: 0, failed: [] });
+
+  // r-universe loses the files, and more than 90 days pass.
+  for (const s of [waiter._sha256!, winSha]) upstream.delete(s);
+  await db.sql`update waiting_builds set first_seen_at = now() - interval '200 days' where package = 'Waiter'`;
+  await db.sql`update cas_objects set created_at = now() - interval '200 days'`;
+  const kept = (list: string[]) => ![waiter._sha256!, winSha].some((s) => list.includes(s));
+  assert.ok(kept(await due(0)) && kept(await due(1000)));
+
+  fetched.length = 0;
+  const dep = await source("bioc-release", "Lateq", "1.0");
+  const done = await observe324([waiter, dep]);
+  assert.deepEqual([done.status, done.published!.map((p) => p.package), done.failed], ["processed", ["Lateq", "Waiter"], []]);
+  assert.ok(!fetched.some((u) => u.endsWith(waiter._sha256!) || u.endsWith(winSha)), "r-universe was not asked for them");
+  assert.deepEqual((await db.sql`select a.sha256 from published_artifacts a join publications p on p.id = a.publication_id
+    where p.package = 'Waiter' and p.superseded_at is null`).map((x) => x.sha256), [winSha]);
+  assert.deepEqual((await statusSnapshot(sql)).waiting_copies, []);
+  assert.ok(kept(await due(1000)), "nothing replaced it");
+});
+
+test("copyWaiting: a failed copy is tried again later, one that is gone too, and neither holds up another", async () => {
+  await db.sql`delete from waiting_builds`;
+  const recs = [];
+  for (const p of ["Wa", "Wb", "Wc", "Wd", "We"]) recs.push(await source("bioc-release", p, "1.0", { imports: ["ghost"] }));
+  assert.equal((await observe324(recs)).status, "processed");
+  const [a, b] = recs.map((x) => x._sha256!), gone = upstream.get(b)!;
+  upstream.delete(b);
+  const broken = (async (u: string) => (u.endsWith(a) ? new Response("", { status: 503 }) : ru(u))) as typeof fetch;
+  // The first batch has all three outcomes, and a failure ends the call.
+  const first = await copies({ fetch: broken });
+  assert.deepEqual([first.copied, first.gone, first.failed.map((x) => x.sha256)], [1, 1, [a]]);
+  assert.match(first.failed[0].error, /HTTP 503/);
+  assert.deepEqual(await copies({ fetch: broken }), { copied: 2, gone: 0, failed: [] }, "not those two: they are not due yet");
+  const [s] = (await statusSnapshot(sql)).waiting_copies;
+  assert.deepEqual([s.builds, s.builds_copied, s.files_copied, s.files_failing], [5, 3, 3, 2]);
+  const next = async (p: string) => (await db.sql`select attempts, round(extract(epoch from next_attempt_at - now()) / 60)::int as minutes
+    from waiting_files where package = ${p}`)[0];
+  assert.deepEqual({ ...await next("Wa") }, { attempts: 1, minutes: 15 });
+  upstream.set(b, gone);
+  await db.sql`update waiting_files set next_attempt_at = now()`;
+  assert.deepEqual((await copies({ fetch: broken, files: 1 })).failed.length, 1);
+  assert.deepEqual({ ...await next("Wa") }, { attempts: 2, minutes: 30 });
+  await db.sql`update waiting_files set next_attempt_at = now()`;
+  assert.deepEqual(await copies(), { copied: 2, gone: 0, failed: [] });
+  assert.deepEqual((await waitingFiles("Wa")).map((x) => [x.sha256, x.last_error]), [[a, null]]);
+});
+
+test("copyWaiting: within its budget and time, three at a time, and only while the build waits", async () => {
+  await db.sql`delete from waiting_builds`;
+  const recs: ObsRecord[] = [];
+  for (let i = 0; i < 7; i++) recs.push(await source("bioc-release", `Vw${i}`, "1.0", { imports: ["ghost"] }));
+  await observe324(recs);
+  assert.deepEqual(await copies({ until: Date.now() }), { copied: 0, gone: 0, failed: [] });
+  assert.equal((await db.sql`select 1 from waiting_files where attempts > 0`).length, 0, "no attempt is counted for what was not begun");
+  let open = 0, most = 0;
+  const slow = (async (u: string) => {
+    most = Math.max(most, ++open);
+    await new Promise((res) => setTimeout(res, 5));
+    open--;
+    return ru(u);
+  }) as typeof fetch;
+  assert.equal((await copies({ files: 4, fetch: slow })).copied, 4);
+  assert.equal(most, COPIES);
+  assert.ok(FILES_PER_TICK < 100);
+  // Of the three left, one no longer needs what is missing and is published, one has another file, one is as it was.
+  const waits = (await db.sql`select package from waiting_files where sha256 is null order by package`).map((x) => x.package);
+  const extra = await blob("a win build that came later");
+  await observe324(recs.map((x) => x.Package === waits[0] ? { ...x, _dependencies: [] }
+    : x.Package === waits[1] ? { ...x, ...win(extra) } : x));
+  assert.equal((await copies()).copied, 3);
+  assert.deepEqual((await waitingFiles(waits[0])).map((x) => [x.sha256, x.waiting]), [[null, false]]);
+  assert.equal((await waitingFiles(waits[1])).length, 2);
+  // Gone from r-universe's record before it was copied: forgotten.
+  const lost = "d".repeat(64);
+  await observe324(recs.map((x) => (x.Package === waits[1] ? { ...x, ...win(lost) } : x)));
+  assert.deepEqual((await copies()).gone, 1);
+  await observe324(recs);
+  assert.ok(!(await waitingFiles(waits[1])).some((x) => x.wanted === lost));
+  assert.ok((await waitingFiles(waits[1])).some((x) => x.sha256 === extra), "a copied one is kept with its build");
+});
+
+test("a waiting build is replaced when r-universe shows another, also one that fails, and not when it shows none", async () => {
+  await db.sql`delete from waiting_builds`;
+  const one = await source("bioc-release", "Repl", "1.0", { imports: ["ghost"] });
+  await observe324([one]);
+  await copies();
+  await observe324([await source("bioc-release", "Other", "1.0")]);
+  assert.deepEqual((await waitingFiles("Repl")).map((x) => [x.waiting, x.replaced_at]), [[true, null]], "not shown: as it was");
+  const two = await source("bioc-release", "Repl", "1.1", { imports: ["ghost"], _jobs: [{ config: "source", r: "4.6.2", check: "ERROR" }] });
+  await observe324([two]);
+  const [x] = await waitingFiles("Repl");
+  assert.deepEqual([x.waiting, Date.now() - +x.replaced_at < 60_000], [false, true]);
+  assert.ok(!(await due(FILE_DAYS - 1)).includes(one._sha256!));
+  assert.ok((await due(FILE_DAYS + 1)).includes(one._sha256!));
+  await observe324([{ ...two, _filesize: 1 }]);
+  assert.equal(+(await waitingFiles("Repl"))[0].replaced_at, +x.replaced_at, "since the first time");
+  await observe324([one]);
+  assert.deepEqual((await waitingFiles("Repl")).map((y) => [y.waiting, !y.replaced_at]), [[true, true], [false, false]], "shown again");
+});
+
+test("observe: an observation processed before waiting builds were recorded is planned once more; a failure to record them loses nothing", async () => {
+  await db.sql`delete from waiting_builds`;
+  await db.sql`update observations set waiting_at = null`;
+  assert.equal((await db.sql`select 1 from observations where processed_at is null and universe = 'bioc-release'`).length, 0);
+  assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "processed");
+  assert.equal((await waitingFiles("Repl")).length, 1);
+  assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "unchanged");
+  await db.sql`alter table waiting_files rename to waiting_files_away`;
+  const fine = await source("bioc-release", "Fine", "1.0");
+  try {
+    await assert.rejects(observe324([fine]), /waiting_files/);
+    assert.ok((await current("3.24")).includes("bioc/Fine@1.0"));
+    assert.equal((await db.sql`select 1 from observations where processed_at is null and universe = 'bioc-release'`).length, 0, "published, and processed");
+  } finally {
+    await db.sql`alter table waiting_files_away rename to waiting_files`;
+  }
+  assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "processed");
+});
+
+// A client on which `meanwhile` runs when observe() has published what it planned, right before it marks the observation processed.
+const beforeProcessed = (meanwhile: () => Promise<unknown>) => new Proxy(sql, {
+  apply: (t, self, args) => String(args[0]).includes("update observations set processed_at")
+    ? meanwhile().then(() => Reflect.apply(t, self, args)) : Reflect.apply(t, self, args),
+}) as typeof sql;
+
+// The first call has planned `records` and is held up there while `meanwhile` runs, then finishes.
+const heldUp = async (records: ObsRecord[], meanwhile: () => Promise<unknown>) => {
+  await observed("bioc-release", records);
+  return observe(env, beforeProcessed(meanwhile), "bioc-release", { fetch: ru });
+};
+const states = async (pkg: string) => (await db.sql`select version, waiting, replaced_at is not null as replaced from waiting_builds
+  where package = ${pkg} order by version`).map((x) => [x.version, x.waiting, x.replaced]);
+
+test("an older observation that finishes late leaves the waiting builds as the newer one recorded them", async () => {
+  await db.sql`delete from waiting_builds`;
+  const [one, two, three] = [await source("bioc-release", "Late", "1.0", { imports: ["ghost"] }),
+    await source("bioc-release", "Late", "1.1", { imports: ["ghost"] }), await source("bioc-release", "Late", "1.2", { imports: ["ghost"] })];
+  await observe324([one]);
+  await heldUp([one, await source("bioc-release", "Other", "1.0")], () => observe324([two]));
+  assert.deepEqual(await states("Late"), [["1.0", false, true], ["1.1", true, false]]);
+  assert.equal((await observe(env, sql, "bioc-release", { fetch: ru })).status, "unchanged");
+  // A newer one that is only archived has recorded nothing yet, so this one still counts: its build could be lost before it is listed.
+  await heldUp([three], () => observed("bioc-release", [two]));
+  assert.deepEqual(await states("Late"), [["1.0", false, true], ["1.1", false, true], ["1.2", true, false]]);
+  await observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual(await states("Late"), [["1.0", false, true], ["1.1", true, false], ["1.2", false, true]], "r-universe went back to 1.1");
+});
+
+test("of two calls on one observation, the one that planned last says what waits, whichever finishes last", async () => {
+  await db.sql`delete from waiting_builds`;
+  const twice = await source("bioc-release", "Twice", "1.0", { imports: ["latecomer"] });
+  await heldUp([twice], async () => {
+    await db.sql`insert into known_external_deps values ('3.24', 'latecomer')`;
+    assert.deepEqual((await observe(env, sql, "bioc-release", { fetch: ru })).published!.map((p) => p.package), ["Twice"]);
+  });
+  assert.deepEqual(await states("Twice"), []);
+});
+
+// ---------- a dependency that arrives without a new observation (#230) ----------
+
+test("observe: a two-level chain is published once its bottom is seeded, with no new observation", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  // affycoretools' case: r-universe cannot build what the chain rests on.
+  const digest = await observed("bioc-release", [
+    await source("bioc-release", "Top", "1.0", { imports: ["Middle"] }),
+    await source("bioc-release", "Middle", "1.0", { imports: ["Bottom"] }),
+    await source("bioc-release", "Bottom", "1.0", { _jobs: [{ config: "linux-release-x86_64", r: "4.6.2", check: "ERROR" }] }),
+  ]);
+  const look = (limit?: number) => observe(env, sql, "bioc-release", { fetch: ru, limit });
+  assert.deepEqual([(await look()).published, (await look()).status], [[], "unchanged"]);
+  const [blocked] = await db.sql`select reasons from gate_decisions where package = 'Middle' order by id desc limit 1`;
+  assert.match(blocked.reasons.find((x: { rule: string; ok: boolean }) => x.rule === "deps" && !x.ok).detail, /Bottom/);
+
+  const seed = async (bioc_version: string, version: string, origin: "bioconductor" | "r-universe") => {
+    const src_sha256 = sha(new TextEncoder().encode(`Bottom ${version}`));
+    await putCasObject(sql, { sha256: src_sha256, size_bytes: 1 });
+    await putPackageVersion(sql, { src_sha256, package: "Bottom", version, description: { Package: "Bottom", Version: version } });
+    return publish(sql, { bioc_version, repo: "bioc", src_sha256, origin, archs: [] });
+  };
+  await seed("3.23", "1.0", "bioconductor");
+  await seed("3.25", "1.0", "bioconductor");
+  assert.equal((await look()).status, "unchanged", "another version's publication");
+  const observations = async () => (await statusSnapshot(sql)).observations;
+  const before = await observations();
+  await seed("3.24", "1.0", "bioconductor");
+  assert.deepEqual(await observations(), before, "/status still has it processed, so its age is no lag");
+  const again = async (limit?: number) => { const r = await look(limit); return [r.digest, r.status, r.published!.map((p) => p.package)]; };
+  assert.deepEqual(await again(1), [digest, "partial", ["Middle"]]);
+  assert.deepEqual(await again(), [digest, "processed", ["Top"]], "what the limit left is not forgotten");
+  assert.equal((await look()).status, "unchanged", "its own publications do not have it planned again");
+  assert.equal((await seed("3.24", "1.0", "bioconductor")).changed, false);
+  assert.equal((await look()).status, "unchanged", "nor does publishing what is there");
+  await seed("3.24", "1.1", "r-universe");
+  assert.equal((await look()).status, "unchanged", "nor r-universe's build, which only observe() publishes");
+});
+
+test("observe: a new external name publishes what waits for it, with no new observation, and another version's plans nothing", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix", "oldCran"]);
+  await observed("bioc-release", [await source("bioc-release", "NeedsCran", "1.0", { imports: ["newCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual([(await look()).published, (await look()).status], [[], "unchanged"]);
+  await setKnownExternal(sql, "3.25", ["newCran"]);
+  assert.equal((await look()).status, "unchanged");
+  await setKnownExternal(sql, "3.24", ["Matrix", "newCran"]);
+  assert.deepEqual([...(await knownExternal(sql, "3.24"))!].sort(), ["Matrix", "newCran"]);
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["NeedsCran"]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: the next refresh makes up for a name that the Worker of before 0026 wrote", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Rollout", "1.0", { imports: ["rolloutCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual((await look()).published, []);
+  await db.sql`insert into known_external_deps values ('3.24', 'rolloutCran')`; // as it did: nothing says to plan again
+  assert.equal((await look()).status, "unchanged");
+  await setKnownExternal(sql, "3.24", ["Matrix", "rolloutCran"]); // the same names
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["Rollout"]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: planned again, it is so until what waits is recorded too", async () => {
+  await db.sql`delete from waiting_builds`;
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Unlisted", "1.0", { imports: ["unlistedCran"] })]);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  await look();
+  assert.deepEqual(await states("Unlisted"), [["1.0", true, false]]);
+  await setKnownExternal(sql, "3.24", ["Matrix", "unlistedCran"]);
+  await db.sql`alter table waiting_files rename to waiting_files_away`;
+  try {
+    await assert.rejects(look(), /waiting_files/);
+  } finally {
+    await db.sql`alter table waiting_files_away rename to waiting_files`;
+  }
+  assert.ok((await current("3.24")).includes("bioc/Unlisted@1.0"));
+  assert.deepEqual(await states("Unlisted"), [["1.0", true, false]]);
+  assert.equal((await look()).status, "processed");
+  assert.deepEqual(await states("Unlisted"), [["1.0", false, false]]);
+  assert.equal((await look()).status, "unchanged");
+});
+
+test("observe: a dependency that arrives while it runs is planned by the next call", async () => {
+  await setKnownExternal(sql, "3.24", ["Matrix"]);
+  await observed("bioc-release", [await source("bioc-release", "Overlap", "1.0", { imports: ["lateCran"] })]);
+  // Committed after the call read what the gate goes by, and before it marks the observation processed: once
+  // in the observation's first plan, and once in a plan that an earlier change asked for.
+  const during = (names: string[]) =>
+    observe(env, beforeProcessed(() => setKnownExternal(sql, "3.24", names)), "bioc-release", { fetch: ru });
+  assert.deepEqual((await during(["Matrix", "other"])).published, []);
+  assert.deepEqual((await during(["Matrix", "lateCran"])).published, []);
+  const look = () => observe(env, sql, "bioc-release", { fetch: ru });
+  assert.deepEqual((await look()).published!.map((p) => p.package), ["Overlap"]);
+  assert.equal((await look()).status, "unchanged");
 });

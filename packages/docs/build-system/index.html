@@ -1,0 +1,362 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>How Bioconductor packages are built and delivered</title><style>
+:root{color-scheme:light dark;--ground:#f5f8f8;--raised:#fff;--ink:#14262d;--soft:#4d626a;--line:#d3dee0;--accent:#0b6375;--bld:#dff0e4;--bldl:#24733f;--reg:#ece5f7;--regl:#6a4a9c;--ext:#faecd2;--extl:#8a5200;--bad:#fbe1dd;--badl:#b1271b}
+@media(prefers-color-scheme:dark){:root{--ground:#0f191d;--raised:#16242a;--ink:#e0eaec;--soft:#9db1b7;--line:#293b42;--accent:#6cc5d6;--bld:#173625;--bldl:#74c98d;--reg:#2b2240;--regl:#c0a4ee;--ext:#3a2b12;--extl:#e8b15a;--bad:#431f1b;--badl:#ff8f82}}
+*{box-sizing:border-box}html{scroll-padding-top:3.5rem}
+body{margin:0;background:var(--ground);color:var(--ink);font:1.0625rem/1.55 Seravek,"Gill Sans Nova",Ubuntu,Calibri,"DejaVu Sans",system-ui,sans-serif}
+nav{position:sticky;top:0;z-index:1;background:var(--ground);border-bottom:1px solid var(--line);overflow-x:auto}
+nav div{display:flex;gap:1.25rem;max-width:66rem;margin:auto;padding:.6rem 1.25rem;white-space:nowrap;font-size:.95rem}
+nav a{text-decoration:none}nav a:hover{text-decoration:underline}
+main{max-width:66rem;margin:auto;padding:0 1.25rem 4rem}
+p,ul,.rules{max-width:44rem}h1{font-size:clamp(1.8rem,4.5vw,2.6rem);line-height:1.12;letter-spacing:-.015em;max-width:20ch;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.6rem;line-height:1.2;margin:3.5rem 0 .75rem}h3{font-size:1.15rem;margin:2rem 0 .5rem}h4{margin:0;font-size:1.05rem}
+.lead{font-size:1.2rem}.when,small{color:var(--soft)}.when{font-size:.95rem}
+a{color:var(--accent);text-underline-offset:.18em}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+code{font:0.88em ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;overflow-wrap:anywhere}
+.scroll{overflow-x:auto}figure{margin:1.75rem 0}figure svg{display:block;width:100%;min-width:760px;background:var(--raised);border:1px solid var(--line);border-radius:6px}
+figcaption,caption{color:var(--soft);font-size:.95rem;text-align:left}figcaption{margin-top:.5rem;max-width:50rem}caption{padding-bottom:.4rem}
+table{border-collapse:collapse;width:100%;min-width:34rem;margin:1.25rem 0}th,td{text-align:left;vertical-align:top;padding:.5rem .9rem .5rem 0;border-bottom:1px solid var(--line)}th{color:var(--soft);font-weight:600}td code{overflow-wrap:normal}
+.levels{padding:0;list-style:none;counter-reset:l;max-width:50rem}.levels li{counter-increment:l;position:relative;padding:0 0 1.25rem 3rem}.levels li::before{content:counter(l);position:absolute;left:0;top:0;width:2rem;height:2rem;border-radius:50%;display:grid;place-items:center;background:var(--bld);color:var(--bldl);font-weight:600}
+.levels li:nth-child(n+3)::before{background:var(--reg);color:var(--regl)}.levels li:not(:last-child)::after{content:"";position:absolute;left:1rem;top:2.3rem;bottom:.3rem;border-left:1px solid var(--line)}.levels h3{margin:.15rem 0}.levels p{margin:.25rem 0}.n{color:var(--soft)}
+.rules li{margin:.4rem 0}.limit{background:var(--ext);padding:.8rem 1rem;border-radius:6px}
+.cards{columns:22rem 2;column-gap:1.25rem;margin:1.25rem 0}.card{break-inside:avoid;background:var(--raised);border:1px solid var(--line);border-radius:6px;padding:.9rem 1rem;margin-bottom:1.25rem}.card>p{margin:.2rem 0 .6rem;color:var(--soft)}.card dl{margin:0}.card dl div{border-top:1px solid var(--line);padding:.35rem 0}.card dd{margin:0;font-size:.95rem}
+details{margin:1rem 0}summary{cursor:pointer;color:var(--accent)}pre{overflow:auto;max-height:32rem;background:var(--raised);border:1px solid var(--line);border-radius:6px;padding:1rem;font:.82rem/1.5 ui-monospace,Menlo,Consolas,monospace}
+svg text{fill:var(--ink);font-family:inherit}svg .t{font-size:15px;font-weight:600;text-anchor:middle}svg .s{font-size:13px;text-anchor:middle}svg .l{font-size:12.5px;fill:var(--soft)}svg .gt{font-size:14px;fill:var(--soft);font-weight:600}
+svg .halo{paint-order:stroke;stroke:var(--raised);stroke-width:5px}
+.b{fill:var(--raised);stroke:var(--soft)}.b.bld{fill:var(--bld);stroke:var(--bldl)}.b.reg{fill:var(--reg);stroke:var(--regl)}.b.ext{fill:var(--ext);stroke:var(--extl)}.b.bad{fill:var(--bad);stroke:var(--badl)}
+.g{fill:none;stroke:var(--line);stroke-width:1.5}.a{fill:none;stroke:var(--soft);stroke-width:1.5}.a.thin{stroke-width:1}.a.off{stroke:var(--badl);stroke-dasharray:5 4}.life{stroke:var(--line);stroke-width:1.5}.r{fill:none;stroke:var(--soft);stroke-width:1.5}.r.soft{stroke-dasharray:5 4}
+#tip path{fill:var(--soft)}#off path{fill:var(--badl)}
+@media print{nav{display:none}figure,.card{break-inside:avoid}}
+</style></head><body><svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="tip" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z"/></marker><marker id="off" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L8 4L0 8z"/></marker></defs></svg><nav aria-label="Sections"><div><a href="../index.html">← All docs</a><a href="#architecture">Architecture</a><a href="#triggers">Triggers</a><a href="#entering">Entering</a><a href="#run">Inside a build</a><a href="#auth">Authentication</a><a href="#publishing">Publishing</a><a href="#failures">Failures</a><a href="#schema">Schema</a><a href="#sources">Sources</a></div></nav><main>
+<header><h1>How Bioconductor packages are built and delivered</h1>
+<p class="lead">A scheduler notices a commit and starts a build on GitHub Actions. The finished build is pushed to the registry, which checks who sent it and stores it. Publishing it to users is a separate decision, and for these builds that step is switched off.</p>
+<p><b>Status:</b> on trial. Builds run and are stored, and none is published to users. The current numbers are on the <a href="https://bioc-scheduler.seandavi.workers.dev">live dashboard</a> and in the <a href="https://registry.bioconductor.org/status">registry's status</a>.</p>
+<p class="when">Checked against the code on 2026-12-22.</p></header>
+
+<section id="architecture"><h2>Architecture</h2>
+<p>There are two systems, and one thing crosses between them: a finished build. The build system answers “what should be built?”. The registry answers “what may users install?”. The registry does not know there is a scheduler, and the scheduler never asks the registry what to build. If one is down, the other keeps working.</p>
+<figure><div class="scroll"><svg viewBox="0 0 1000 592" role="img" aria-label="Commit feeds, git and the manifest feed the scheduler, which starts GitHub Actions runs; a run pushes its build to the registry."><rect class="g" x="290" y="16" width="340" height="560" rx="8"/><text class="gt" x="310" y="39">Build system: bioc-package-builder</text><rect class="g" x="690" y="16" width="296" height="560" rx="8"/><text class="gt" x="710" y="39">Registry: registry-next</text><rect class="b ext" x="14" y="60" width="214" height="52" rx="5"/><text class="t" x="121.0" y="83.0">Commit feeds</text><text class="s" x="121.0" y="99.0">bioconductor.org, every 5 min</text><rect class="b ext" x="14" y="122" width="214" height="52" rx="5"/><text class="t" x="121.0" y="145.0">Branch heads</text><text class="s" x="121.0" y="161.0">git.bioconductor.org</text><rect class="b ext" x="14" y="184" width="214" height="52" rx="5"/><text class="t" x="121.0" y="207.0">Software manifest</text><text class="s" x="121.0" y="223.0">bioc/manifest on GitHub</text><rect class="b ext" x="14" y="246" width="214" height="52" rx="5"/><text class="t" x="121.0" y="269.0">A maintainer</text><text class="s" x="121.0" y="285.0">POST /admin/…</text><rect class="b ext" x="14" y="438" width="214" height="52" rx="5"/><text class="t" x="121.0" y="461.0">Build inputs</text><text class="s" x="121.0" y="477.0">git, r-universe, CRAN</text><polyline class="a " points="228,86 308,86" marker-end="url(#tip)"/><polyline class="a " points="228,148 308,148" marker-end="url(#tip)"/><polyline class="a " points="228,210 308,210" marker-end="url(#tip)"/><polyline class="a " points="228,272 308,272" marker-end="url(#tip)"/><rect class="b bld" x="310" y="60" width="300" height="238" rx="5"/><text class="t" x="460.0" y="136.0">Scheduler</text><text class="s" x="460.0" y="152.0">Cloudflare Worker</text><text class="s" x="460.0" y="168.0">with one Durable Object</text><text class="s" x="460.0" y="184.0"></text><text class="s" x="460.0" y="200.0">Decides what to build,</text><text class="s" x="460.0" y="216.0">starts it and follows it.</text><text class="s" x="460.0" y="232.0">State in its own SQLite.</text><rect class="b bld" x="310" y="372" width="300" height="184" rx="5"/><text class="t" x="460.0" y="421.0">GitHub Actions run</text><text class="s" x="460.0" y="437.0">build-package.yml</text><text class="s" x="460.0" y="453.0"></text><text class="s" x="460.0" y="469.0">resolve → build → docker</text><text class="s" x="460.0" y="485.0">→ summary → push</text><text class="s" x="460.0" y="501.0"></text><text class="s" x="460.0" y="517.0">One commit, one R version</text><polyline class="a " points="400,298 400,370" marker-end="url(#tip)"/><text class="l" x="392" y="339" text-anchor="end">starts</text><polyline class="a " points="520,372 520,300" marker-end="url(#tip)"/><text class="l" x="528" y="339" text-anchor="start">webhooks</text><polyline class="a " points="228,464 308,464" marker-end="url(#tip)"/><polyline class="a " points="610,446 708,446" marker-end="url(#tip)"/><text class="l" x="659" y="438" text-anchor="middle">record, files</text><polyline class="a " points="710,490 612,490" marker-end="url(#tip)"/><text class="l" x="661" y="508" text-anchor="middle">receipt</text><polyline class="a thin" points="610,270 636,270 636,412 708,412" marker-end="url(#tip)"/><text class="l" x="641" y="340" text-anchor="start">asks for</text><text class="l" x="641" y="354" text-anchor="start">receipt</text><rect class="b reg" x="710" y="396" width="256" height="132" rx="5"/><text class="t" x="838.0" y="435.0">Push API</text><text class="s" x="838.0" y="451.0">/v1/builds</text><text class="s" x="838.0" y="467.0"></text><text class="s" x="838.0" y="483.0">Checks who is calling,</text><text class="s" x="838.0" y="499.0">the record and every sha256</text><rect class="b reg" x="724" y="276" width="112" height="62" rx="5"/><text class="t" x="780.0" y="304.0">Postgres</text><text class="s" x="780.0" y="320.0">records</text><rect class="b reg" x="852" y="276" width="112" height="62" rx="5"/><text class="t" x="908.0" y="304.0">R2</text><text class="s" x="908.0" y="320.0">cas/{sha256}</text><polyline class="a " points="780,396 780,340" marker-end="url(#tip)"/><polyline class="a " points="908,396 908,340" marker-end="url(#tip)"/><rect class="b reg" x="710" y="158" width="256" height="66" rx="5"/><text class="t" x="838.0" y="188.0">Publishing rules</text><text class="s" x="838.0" y="204.0">looked at every 15 min</text><polyline class="a " points="780,276 780,226" marker-end="url(#tip)"/><rect class="b reg" x="710" y="60" width="256" height="52" rx="5"/><text class="t" x="838.0" y="83.0">Repository files</text><text class="s" x="838.0" y="99.0">registry.bioconductor.org</text><polyline class="a off" points="838,158 838,114" marker-end="url(#off)"/><text class="l" x="848" y="140" text-anchor="start">off for pushed builds</text></svg></div><figcaption><b>Figure 1.</b> The three parts and what passes between them. Amber: outside services and people. Green: the build system. Violet: the registry. The dashed line is a step that exists in code and is switched off.</figcaption></figure>
+<div class="scroll"><table><caption><b>Table 1.</b> The parts and where they live.</caption><thead><tr><th scope="col">Part</th><th scope="col">What it is</th><th scope="col">Where</th></tr></thead><tbody><tr><td>Scheduler</td><td>A Cloudflare Worker with one Durable Object. An alarm wakes it; a 15-minute cron only makes sure the alarm is set.</td><td><a href="https://github.com/seandavi/bioc-package-builder/tree/main/scheduler">bioc-package-builder/scheduler</a>, <a href="https://bioc-scheduler.seandavi.workers.dev">live dashboard</a></td></tr><tr><td>Builder</td><td>A GitHub Actions workflow, using copies of r-universe's build actions.</td><td><a href="https://github.com/seandavi/bioc-package-builder/blob/main/.github/workflows/build-package.yml">build-package.yml</a></td></tr><tr><td>Registry</td><td>A Cloudflare Worker with Postgres for records and R2 for files.</td><td><a href="https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next">bioc-infrastructure/packages/registry-next</a></td></tr></tbody></table></div>
+</section>
+
+<section id="triggers"><h2>What starts a build</h2>
+<div class="scroll"><table><caption><b>Table 2.</b> The four triggers.</caption><thead><tr><th scope="col">Trigger</th><th scope="col">How often</th><th scope="col">What it does</th></tr></thead><tbody><tr><td><b>Feed</b></td><td>Every 5 minutes</td><td>Reads bioconductor.org's two commit feeds, for speed. An entry is only a hint: the scheduler asks git for the branch head before it acts.</td></tr><tr><td><b>Sweep</b></td><td>Every 4 hours</td><td>Reads the branch heads of every watched package from git.bioconductor.org, and finds what the feed missed.</td></tr><tr><td><b>Epoch bump</b></td><td>By hand</td><td><code>POST /admin/epoch</code>. For a new R version or image: every package of that branch is wanted again. In live mode you must confirm the number of builds.</td></tr><tr><td><b>Manual build</b></td><td>By hand</td><td><code>POST /admin/build</code>. Builds a package's current head, whatever was tried before.</td></tr></tbody></table></div>
+<figure><div class="scroll"><svg viewBox="0 0 1000 300" role="img" aria-label="Four triggers pass through a rule and end as a queued build or a would-build record."><rect class="b ext" x="10" y="20" width="170" height="54" rx="5"/><text class="t" x="95.0" y="44.0">Feed</text><text class="s" x="95.0" y="60.0">every 5 min</text><rect class="b ext" x="10" y="90" width="170" height="54" rx="5"/><text class="t" x="95.0" y="114.0">Sweep</text><text class="s" x="95.0" y="130.0">every 4 h</text><rect class="b ext" x="10" y="160" width="170" height="54" rx="5"/><text class="t" x="95.0" y="184.0">Epoch bump</text><text class="s" x="95.0" y="200.0">by hand</text><rect class="b ext" x="10" y="230" width="170" height="54" rx="5"/><text class="t" x="95.0" y="254.0">Manual build</text><text class="s" x="95.0" y="270.0">by hand</text><rect class="b bld" x="222" y="20" width="140" height="124" rx="5"/><text class="t" x="292.0" y="71.0">Ask git</text><text class="s" x="292.0" y="87.0">for the</text><text class="s" x="292.0" y="103.0">branch head</text><polyline class="a " points="180,47 220,47" marker-end="url(#tip)"/><polyline class="a " points="180,117 220,117" marker-end="url(#tip)"/><rect class="b bld" x="404" y="20" width="160" height="194" rx="5"/><text class="t" x="484.0" y="90.0">The rule</text><text class="s" x="484.0" y="106.0">Is the commit or</text><text class="s" x="484.0" y="122.0">the epoch different</text><text class="s" x="484.0" y="138.0">from the last one</text><text class="s" x="484.0" y="154.0">acted on?</text><polyline class="a " points="362,82 402,82" marker-end="url(#tip)"/><polyline class="a " points="180,187 402,187" marker-end="url(#tip)"/><rect class="b bld" x="612" y="20" width="150" height="194" rx="5"/><text class="t" x="687.0" y="106.0">The limits</text><text class="s" x="687.0" y="122.0">Live mode, and</text><text class="s" x="687.0" y="138.0">on the build list?</text><polyline class="a " points="564,117 610,117" marker-end="url(#tip)"/><text class="l" x="587" y="109" text-anchor="middle">yes</text><rect class="b " x="812" y="20" width="176" height="62" rx="5"/><text class="t" x="900.0" y="48.0">“Would build”</text><text class="s" x="900.0" y="64.0">recorded, not built</text><polyline class="a " points="762,51 810,51" marker-end="url(#tip)"/><text class="l" x="786" y="43" text-anchor="middle">no</text><rect class="b bld" x="812" y="150" width="176" height="134" rx="5"/><text class="t" x="900.0" y="198.0">Queued</text><text class="s" x="900.0" y="214.0">a few runs at a time,</text><text class="s" x="900.0" y="230.0">one per package</text><text class="s" x="900.0" y="246.0">and branch</text><polyline class="a " points="762,187 810,187" marker-end="url(#tip)"/><text class="l" x="786" y="179" text-anchor="middle">yes</text><polyline class="a " points="180,257 810,257" marker-end="url(#tip)"/><text class="l" x="495" y="249" text-anchor="middle">build list only; the head is read from git first</text></svg></div><figcaption><b>Figure 2.</b> How a trigger becomes a build. The first three go through the rule, so the same commit is never built twice by itself. A manual build skips the rule but not the build list.</figcaption></figure>
+<p>Just before a build is sent, the scheduler asks git for the head again. If the branch has moved, it builds the newer commit. <b>Nothing is retried automatically</b>: a failed build waits for a new commit, an epoch bump or a person.</p>
+<p>There is also a way around the scheduler. Anyone with write access to the builder repository can run <code>gh workflow run build-package.yml</code> with any https git URL. Such a run on <code>main</code> is pushed to the registry too, but the scheduler does not follow it. If the source is not the package's own repository on git.bioconductor.org, the registry will never publish it.</p>
+<figure><div class="scroll"><svg viewBox="0 0 1000 284" role="img" aria-label="States of a build in the scheduler."><rect class="b bld" x="16" y="90" width="150" height="54" rx="5"/><text class="t" x="91.0" y="122.0">queued</text><rect class="b bld" x="290" y="90" width="150" height="54" rx="5"/><text class="t" x="365.0" y="122.0">dispatching</text><rect class="b bld" x="560" y="90" width="150" height="54" rx="5"/><text class="t" x="635.0" y="122.0">running</text><rect class="b bld" x="834" y="90" width="150" height="54" rx="5"/><text class="t" x="909.0" y="122.0">finished</text><rect class="b " x="16" y="214" width="150" height="54" rx="5"/><text class="t" x="91.0" y="246.0">superseded</text><rect class="b bad" x="290" y="214" width="150" height="54" rx="5"/><text class="t" x="365.0" y="238.0">review</text><text class="s" x="365.0" y="254.0">a person decides</text><polyline class="a " points="166,117 288,117" marker-end="url(#tip)"/><text class="l" x="227" y="92" text-anchor="middle">slot is free,</text><text class="l" x="227" y="107" text-anchor="middle">head rechecked</text><polyline class="a " points="440,117 558,117" marker-end="url(#tip)"/><text class="l" x="499" y="107" text-anchor="middle">run id known</text><polyline class="a " points="710,117 832,117" marker-end="url(#tip)"/><text class="l" x="771" y="107" text-anchor="middle">run ended</text><polyline class="a " points="365,90 365,38 909,38 909,88" marker-end="url(#tip)"/><text class="l" x="637" y="30" text-anchor="middle">GitHub refused the build itself</text><polyline class="a " points="91,144 91,212" marker-end="url(#tip)"/><text class="l" x="101" y="175" text-anchor="start">head, epoch or</text><text class="l" x="101" y="190" text-anchor="start">list changed</text><polyline class="a " points="365,144 365,212" marker-end="url(#tip)"/><text class="l" x="375" y="175" text-anchor="start">no answer, and no run</text><text class="l" x="375" y="190" text-anchor="start">found in 10 min</text><polyline class="a " points="440,230 635,230 635,146" marker-end="url(#tip)"/><text class="l" x="545" y="222" text-anchor="middle">run found</text><polyline class="a " points="440,256 909,256 909,146" marker-end="url(#tip)"/><text class="l" x="680" y="248" text-anchor="middle">closed: no run ever started</text></svg></div><figcaption><b>Figure 3.</b> The states of one row in <code>attempts</code>. Re-running a finished run on GitHub moves the same row back to <i>running</i>. If GitHub refuses the credential or a rate limit is hit, the row goes back to <i>queued</i>.</figcaption></figure>
+</section>
+
+<section id="entering"><h2>How a package enters the system</h2>
+<p>There are four levels. Each has its own list, and each needs its own change.</p>
+<ol class="levels">
+<li><h3>Watched</h3><p>Automatic. The package is in Bioconductor's software manifest (<code>software.txt</code> in bioc/manifest) for devel or the current release. The list is read at the start of each sweep. The first time a package is seen, only its position is recorded; nothing is built.</p></li>
+<li><h3>Built</h3><p>Add its name to <a href="https://github.com/seandavi/bioc-package-builder/blob/main/scheduler/build-list.json"><code>scheduler/build-list.json</code></a> and deploy the scheduler. The list has a limit, and with more names than that nothing at all is dispatched. A package that is added is built from its <em>next</em> commit on. To build it now, use <code>/admin/build</code>.</p><p class="n">The trial takes packages that no other Bioconductor package depends on.</p></li>
+<li><h3>Assigned</h3><p>Add a line to <code>ASSIGNMENTS</code> in the registry's <code>src/record.ts</code>, by pull request. It names the package, the Bioconductor version and the builder. From then on r-universe's builds of that package are recorded but no longer published.</p><p class="n">None yet.</p></li>
+<li><h3>Published</h3><p>The builder must also be trusted: <code>trust: "publish"</code> in <code>BUILDERS</code>, where it is <code>"report"</code> today. Then a build that passes every rule is published, if its version is newer than the one users have now.</p><p class="n">None yet.</p></li>
+</ol>
+<p>Taking a name off the build list drops what is queued for it. Taking an assignment away gives the package back to r-universe.</p>
+</section>
+
+<section id="run"><h2>Inside a build</h2>
+<div class="scroll"><table><caption><b>Table 3.</b> The jobs of one run.</caption><thead><tr><th scope="col">Job</th><th scope="col">What it does</th><th scope="col">Runs package code?</th></tr></thead><tbody><tr><td><code>resolve</code></td><td>Turns the branch or commit into an exact commit. Fixes the package name, version, R version and images.</td><td>No</td></tr><tr><td><code>build / source</code></td><td>Builds the source package, with vignettes.</td><td>Yes</td></tr><tr><td><code>build / linux, windows, macos</code></td><td>Builds and checks a binary on each platform. No macOS for devel.</td><td>Yes</td></tr><tr><td><code>build / bioc-checks</code></td><td>Runs BiocCheck. Advisory: its failure does not fail the build.</td><td>Yes</td></tr><tr><td><code>docker / …</code></td><td>Builds Linux binaries in the bioconductor_docker image, x86_64 and arm64.</td><td>Yes</td></tr><tr><td><code>summary</code></td><td>Collects the files, checks each one and writes the build record.</td><td>No</td></tr><tr><td><code>push</code></td><td>Sends the record and the files to the registry. Failed builds are sent too.</td><td>No</td></tr></tbody></table></div>
+<p>The last column matters for security. A package's code is assumed to control everything in the jobs that run it. So the facts about a build are fixed before that code runs, and the job that can speak to the registry never runs it.</p>
+</section>
+
+<section id="auth"><h2>Authentication with the registry</h2>
+<p>The builder stores no registry password. GitHub vouches for it: the <code>push</code> job asks GitHub for a signed token (OIDC) that says which repository, workflow and run it belongs to. The registry checks the signature and then the contents.</p>
+<figure><div class="scroll"><svg viewBox="0 0 1000 530" role="img" aria-label="Sequence of a push from the builder to the registry."><line class="life" x1="120" y1="52" x2="120" y2="520"/><rect class="b bld" x="30" y="10" width="180" height="40" rx="5"/><text class="t" x="120.0" y="35.0">push job</text><line class="life" x1="380" y1="52" x2="380" y2="520"/><rect class="b ext" x="290" y="10" width="180" height="40" rx="5"/><text class="t" x="380.0" y="35.0">GitHub OIDC</text><line class="life" x1="640" y1="52" x2="640" y2="520"/><rect class="b reg" x="550" y="10" width="180" height="40" rx="5"/><text class="t" x="640.0" y="35.0">Registry</text><line class="life" x1="890" y1="52" x2="890" y2="520"/><rect class="b reg" x="800" y="10" width="180" height="40" rx="5"/><text class="t" x="890.0" y="35.0">Postgres and R2</text><polyline class="a " points="120,92 377,92" marker-end="url(#tip)"/><text class="l halo" x="250.0" y="85" text-anchor="middle">1  ask for a token for this registry</text><polyline class="a " points="380,137 123,137" marker-end="url(#tip)"/><text class="l halo" x="250.0" y="130" text-anchor="middle">2  signed token, valid for minutes</text><polyline class="a " points="120,182 637,182" marker-end="url(#tip)"/><text class="l halo" x="250" y="175" text-anchor="middle">3  POST /v1/builds: the record</text><polyline class="a " points="640,227 383,227" marker-end="url(#tip)"/><text class="l halo" x="510.0" y="220" text-anchor="middle">4  fetch GitHub&#x27;s public keys</text><polyline class="a " points="640,272 887,272" marker-end="url(#tip)"/><text class="l halo" x="765.0" y="265" text-anchor="middle">5  save as “incomplete”</text><polyline class="a " points="640,317 123,317" marker-end="url(#tip)"/><text class="l halo" x="250" y="310" text-anchor="middle">6  missing: [sha256, …]</text><polyline class="a " points="120,362 637,362" marker-end="url(#tip)"/><text class="l halo" x="250" y="355" text-anchor="middle">7  PUT …/files/{sha256}, for each</text><polyline class="a " points="640,407 887,407" marker-end="url(#tip)"/><text class="l halo" x="765.0" y="400" text-anchor="middle">8  store if the hash matches</text><polyline class="a " points="120,452 637,452" marker-end="url(#tip)"/><text class="l halo" x="250" y="445" text-anchor="middle">9  POST the same record again</text><polyline class="a " points="640,497 123,497" marker-end="url(#tip)"/><text class="l halo" x="250" y="490" text-anchor="middle">10  status “stored”: the receipt</text></svg></div><figcaption><b>Figure 4.</b> The push. The registry checks the token on steps 3, 7 and 9, and keys are cached for an hour, so step 4 is usually skipped. Every call can be repeated safely.</figcaption></figure>
+<div class="scroll"><table><caption><b>Table 4.</b> What the registry checks in the token. All must hold.</caption><thead><tr><th scope="col">Checked</th><th scope="col">Must be</th><th scope="col">What it stops</th></tr></thead><tbody><tr><td>Signature</td><td>RS256, by a key GitHub publishes</td><td>Forged tokens</td></tr><tr><td><code>iss</code>, <code>aud</code></td><td>GitHub Actions; <code>https://registry.bioconductor.org</code></td><td>Tokens made for another service</td></tr><tr><td><code>exp</code>, <code>nbf</code>, <code>iat</code></td><td>In date, with a minute's allowance</td><td>Old tokens used again</td></tr><tr><td><code>repository</code>, <code>repository_id</code></td><td>On the allowlist, by name <em>and</em> number</td><td>A deleted repository made again under the same name</td></tr><tr><td><code>workflow_ref</code></td><td><code>build-package.yml</code> on <code>main</code></td><td>Other workflows and branches</td></tr><tr><td><code>event_name</code></td><td><code>workflow_dispatch</code></td><td>Runs started some other way</td></tr><tr><td><code>environment</code></td><td><code>registry-push</code>, which GitHub limits to <code>main</code></td><td>Other jobs of the same run</td></tr><tr><td><code>run_id</code>, <code>run_attempt</code></td><td>The same as in the record</td><td>One run pushing another run's build</td></tr></tbody></table></div>
+<p>A bad token gets 401. A good token from the wrong place gets 403. A different record for a run that is already recorded gets 409. A record may name 64 files at most, each up to 100 MB.</p>
+<h3>The other credentials</h3>
+<div class="scroll"><table><caption><b>Table 5.</b> Every other call between the parts.</caption><thead><tr><th scope="col">From → to</th><th scope="col">How it is authenticated</th><th scope="col">If it is missing</th></tr></thead><tbody><tr><td>Scheduler → GitHub</td><td><code>GITHUB_DISPATCH_TOKEN</code>: a fine-grained token for the builder repository only, with Actions read and write</td><td>Live mode is refused</td></tr><tr><td>GitHub → scheduler</td><td>Webhooks signed with <code>GITHUB_WEBHOOK_SECRET</code> (HMAC SHA-256)</td><td>Webhooks get 503; the scheduler can still ask GitHub about runs</td></tr><tr><td>Maintainer → scheduler</td><td><code>Authorization: Bearer</code> with <code>ADMIN_KEY</code></td><td>Admin routes get 503</td></tr><tr><td>Scheduler → registry</td><td>None: <code>GET /v1/builds/{id}</code> is public, and only reads the receipt</td><td></td></tr><tr><td>Anyone → dashboard</td><td>None: public and read-only, with rate limits</td><td></td></tr></tbody></table></div>
+</section>
+
+<section id="publishing"><h2>From stored to published</h2>
+<p>A receipt means <em>stored</em>. Every 15 minutes the registry looks at stored builds that could be published. Today it looks at none, because nothing is assigned. When it does, a build must pass these checks, in this order:</p>
+<ol class="rules">
+<li><b>Builder and source.</b> The builder is trusted, and the source is the package's repository on git.bioconductor.org.</li>
+<li><b>Branch and assignment.</b> The branch is devel or a current release, and the package is assigned to this builder.</li>
+<li><b>A complete first attempt.</b> No re-run, nothing skipped, and a result from every job that must exist.</li>
+<li><b>Still current.</b> The commit is the branch head right now, and no newer build of it exists.</li>
+<li><b>The gate.</b> The same rules as for r-universe: checks passed, and the version is newer than the published one.</li>
+<li><b>The files.</b> The registry opens the source tarball and each binary to see that they are what the record says. A bad binary is left out; a bad source rejects the build.</li>
+<li><b>Dependencies.</b> They must be available too. If not, the build waits.</li>
+</ol>
+<p>Even then, most users would not see the change yet: bioconductor.org takes only some Linux binaries from this registry (<a href="https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#readme">its README</a> says which).</p>
+<p>Linux binaries have a third switch, <code>LINUX_BINARIES</code>, also off. The reasons for any build are public at <code>/v1/builds/{id}</code>: for example, <a href="https://registry.bioconductor.org/v1/builds/51141652844-1">a build of lefser</a>.</p>
+<p class="limit"><b>What this does not prove.</b> A check result is the package job's own claim, as it is on r-universe. A package can misreport itself. The design aims to make sure it cannot affect another package.</p>
+</section>
+
+<section id="failures"><h2>When something goes wrong</h2>
+<div class="scroll"><table><caption><b>Table 6.</b> Failures, and who has to act.</caption><thead><tr><th scope="col">What happens</th><th scope="col">What the system does</th><th scope="col">Who acts</th></tr></thead><tbody><tr><td>The package fails to build or check</td><td>Marked <code>failed</code>. The record is still sent to the registry.</td><td>The package's maintainer, with a new commit</td></tr><tr><td>A runner is lost or cancelled</td><td>Marked <code>infrastructure</code>. Not repeated.</td><td>A maintainer: <code>/admin/build</code></td></tr><tr><td>GitHub does not answer a dispatch</td><td>After 10 minutes, <code>review</code>. It keeps its slot, so a few of these stop all building.</td><td>A maintainer: <code>/admin/resolve</code>, soon</td></tr><tr><td>The push gets no receipt</td><td>The run fails, and the dashboard shows <code>undelivered</code> after 30 minutes.</td><td>A maintainer: re-run the <code>summary</code> job, not <code>push</code>. The registry will not publish a re-run, so for that start a new build.</td></tr><tr><td>bioconductor.org announces a new release</td><td>The dashboard says so. Nothing changes by itself.</td><td>A maintainer: <code>/admin/versions</code>, and add the branch to <code>scripts/resolve.py</code></td></tr><tr><td>Everything has to stop</td><td><code>mode: dry-run</code> stops all dispatching. <code>paused: true</code> still lets manual builds through. Runs already started go on.</td><td>A maintainer: <code>/admin/settings</code></td></tr></tbody></table></div>
+</section>
+
+<section id="schema"><h2>Database schema</h2>
+<p>There are two databases, and nothing is shared between them. The run id is the only link: <code>attempts.run_id</code> in the scheduler is <code>build_runs.run_id</code> in the registry.</p>
+<h3>Scheduler: SQLite in the Durable Object</h3>
+<figure><div class="scroll"><svg viewBox="0 0 1000 296" role="img" aria-label="Relationships between the scheduler&#x27;s tables."><rect class="b bld" x="10" y="30" width="206" height="80" rx="5"/><text class="t" x="113.0" y="67.0">packages</text><text class="s" x="113.0" y="83.0">package</text><rect class="b bld" x="268" y="30" width="206" height="80" rx="5"/><text class="t" x="371.0" y="67.0">heads</text><text class="s" x="371.0" y="83.0">package, branch</text><rect class="b bld" x="526" y="30" width="206" height="80" rx="5"/><text class="t" x="629.0" y="67.0">attempts</text><text class="s" x="629.0" y="83.0">id</text><rect class="b bld" x="784" y="30" width="206" height="80" rx="5"/><text class="t" x="887.0" y="67.0">jobs</text><text class="s" x="887.0" y="83.0">job_id</text><rect class="b " x="10" y="200" width="206" height="80" rx="5"/><text class="t" x="113.0" y="237.0">kv</text><text class="s" x="113.0" y="253.0">key</text><rect class="b bld" x="268" y="200" width="206" height="80" rx="5"/><text class="t" x="371.0" y="237.0">commits</text><text class="s" x="371.0" y="253.0">id</text><rect class="b bld" x="526" y="200" width="206" height="80" rx="5"/><text class="t" x="629.0" y="229.0">build_keys</text><text class="s" x="629.0" y="245.0">package, branch, sha,</text><text class="s" x="629.0" y="261.0">epoch, claim</text><rect class="b " x="784" y="200" width="206" height="80" rx="5"/><text class="t" x="887.0" y="237.0">decisions</text><text class="s" x="887.0" y="253.0">id</text><path class="r" d="M216 70H268"/><path class="r" d="M474 70H526"/><path class="r" d="M732 70H784"/><path class="r" d="M371 110V200"/><path class="r" d="M629 110V200"/><text class="l" x="242" y="24" text-anchor="middle">package</text><text class="l" x="500" y="24" text-anchor="middle">package, branch</text><text class="l" x="758" y="24" text-anchor="middle">run_id</text><text class="l" x="381" y="160" text-anchor="start">package, branch</text><text class="l" x="639" y="160" text-anchor="start">package, branch, sha, epoch</text></svg></div><figcaption><b>Figure 5.</b> The scheduler's tables. The lines are matching values, not declared foreign keys. <code>decisions</code> and <code>kv</code> stand alone.</figcaption></figure>
+<p>Times are in milliseconds since 1970. History is kept for a year, up to 50,000 decisions, 50,000 commits and 5,000 builds. <code>build_keys</code> is never pruned. A database converted from the first version also has three unused columns in <code>attempts</code>: <code>claim</code>, <code>retry_of</code> and <code>settled</code>.</p>
+<div class="cards"><section class="card"><h4><code>packages</code></h4><p>The watch list, from the software manifests.</p><dl><div><dt><code>package</code> <small>text, key</small></dt><dd>Package name</dd></div><div><dt><code>devel, release</code> <small>integer</small></dt><dd>1 if that branch's manifest lists it</dd></div></dl></section><section class="card"><h4><code>heads</code></h4><p>Where each branch is, and what was last acted on. The rule compares the two.</p><dl><div><dt><code>package, branch</code> <small>text, key</small></dt></div><div><dt><code>sha</code> <small>text</small></dt><dd>Head as git last reported it</dd></div><div><dt><code>seen_at</code> <small>integer</small></dt><dd>When that head was first seen</dd></div><div><dt><code>last_sha, last_epoch</code> <small>text, integer</small></dt><dd>The commit and epoch last acted on, or the baseline from first sight</dd></div></dl></section><section class="card"><h4><code>build_keys</code></h4><p>The guard against building twice. Never pruned.</p><dl><div><dt><code>package, branch, sha, epoch, claim</code> <small>key</small></dt><dd>At most one automatic build of each combination, ever</dd></div><div><dt><code>claim</code> <small>text</small></dt><dd><code>auto</code> (sent) or <code>would</code> (only recorded)</dd></div><div><dt><code>at</code> <small>integer</small></dt></div></dl></section><section class="card"><h4><code>attempts</code></h4><p>One row per build.</p><dl><div><dt><code>id</code> <small>text, key</small></dt><dd><code>package-sha8-random8</code>; also shown in the run's title</dd></div><div><dt><code>package, stream, branch, sha, epoch</code></dt><dd>What is built</dd></div><div><dt><code>reason</code> <small>text</small></dt><dd><code>commit</code>, <code>epoch</code> or <code>manual</code></dd></div><div><dt><code>state</code> <small>text</small></dt><dd>See Figure 3</dd></div><div><dt><code>run_id, run_attempt, run_status, conclusion</code></dt><dd>What GitHub says about the run</dd></div><div><dt><code>queued_at, dispatched_at, started_at, finished_at</code> <small>integer</small></dt></div><div><dt><code>verdict</code> <small>text</small></dt><dd><code>passed</code>, <code>failed</code>, <code>infrastructure</code>, <code>unknown</code>, <code>dispatch-error</code> or <code>closed</code>; null until judged</dd></div><div><dt><code>detail</code> <small>text</small></dt><dd>Why, in words</dd></div><div><dt><code>delivery, delivered_at</code></dt><dd><code>pending</code>, <code>delivered</code> or <code>undelivered</code></dd></div><div><dt><code>next_check</code> <small>integer</small></dt><dd>When to look at the row again</dd></div></dl></section><section class="card"><h4><code>jobs</code></h4><p>The jobs of each run, from webhooks and the GitHub API.</p><dl><div><dt><code>job_id</code> <small>integer, key</small></dt></div><div><dt><code>run_id, run_attempt</code> <small>integer</small></dt><dd>By run, because a job event can arrive before the run is matched</dd></div><div><dt><code>name, status, conclusion</code> <small>text</small></dt></div><div><dt><code>queued_at, started_at, completed_at, seen_at</code> <small>integer</small></dt></div><div><dt><code>lost</code> <small>integer</small></dt><dd>1 if the machine failed, not the package</dd></div><div><dt><code>verdict</code> <small>text</small></dt><dd>OK, NOTE, WARNING, ERROR and so on</dd></div></dl></section><section class="card"><h4><code>commits</code></h4><p>Commits seen since the baseline, and which trigger saw them first.</p><dl><div><dt><code>id</code> <small>integer, key</small></dt><dd>Unique by package, branch and sha</dd></div><div><dt><code>package, stream, branch, sha</code> <small>text</small></dt></div><div><dt><code>subject, committed_at</code></dt><dd>From the feed</dd></div><div><dt><code>first_signal, first_at</code></dt><dd><code>feed</code>, <code>sweep</code>, <code>manual</code> or <code>dispatch</code></dd></div><div><dt><code>feed_at, sweep_at</code> <small>integer</small></dt><dd>When each one showed it</dd></div><div><dt><code>is_head</code> <small>integer</small></dt><dd>1 if git confirmed it as a branch head</dd></div></dl></section><section class="card"><h4><code>decisions</code></h4><p>The log behind <code>/api/decisions</code>.</p><dl><div><dt><code>id, at</code> <small>integer</small></dt></div><div><dt><code>kind</code> <small>text</small></dt><dd><code>queued</code>, <code>dispatched</code>, <code>finished</code>, <code>would-build</code>, <code>superseded</code>, <code>needs-review</code>, <code>resolved</code>, <code>dispatch-error</code> or <code>setting</code></dd></div><div><dt><code>package, stream, branch, sha, epoch, reason, signal, detail</code></dt><dd>What it was about; null where it does not apply</dd></div></dl></section><section class="card"><h4><code>kv</code></h4><p>Everything there is only one of, as JSON.</p><dl><div><dt><code>key, value</code> <small>text</small></dt><dd>Settings (mode, paused, max_active, epochs, versions), feed and sweep progress, next due times, problems, the GitHub hold, the schema version</dd></div></dl></section></div>
+<details><summary>SQL of the scheduler's tables</summary><pre>CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS packages (package TEXT PRIMARY KEY, devel INTEGER NOT NULL, release INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS heads (package TEXT, branch TEXT, sha TEXT NOT NULL, seen_at INTEGER NOT NULL,
+     last_sha TEXT NOT NULL, last_epoch INTEGER NOT NULL, PRIMARY KEY (package, branch)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS commits (id INTEGER PRIMARY KEY, package TEXT NOT NULL, stream TEXT NOT NULL,
+     branch TEXT NOT NULL, sha TEXT NOT NULL, subject TEXT, committed_at INTEGER, first_signal TEXT NOT NULL,
+     first_at INTEGER NOT NULL, feed_at INTEGER, sweep_at INTEGER, is_head INTEGER NOT NULL, UNIQUE (package, branch, sha));
+CREATE INDEX IF NOT EXISTS commits_at ON commits (first_at);
+CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL,
+     package TEXT, stream TEXT, branch TEXT, sha TEXT, epoch INTEGER, reason TEXT, signal TEXT, detail TEXT);
+CREATE INDEX IF NOT EXISTS decisions_kind ON decisions (kind, at);
+CREATE INDEX IF NOT EXISTS decisions_package ON decisions (package, id);
+CREATE TABLE IF NOT EXISTS build_keys (package TEXT, branch TEXT, sha TEXT, epoch INTEGER, claim TEXT, at INTEGER NOT NULL,
+     PRIMARY KEY (package, branch, sha, epoch, claim)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS attempts (id TEXT PRIMARY KEY, package TEXT NOT NULL, stream TEXT NOT NULL,
+     branch TEXT NOT NULL, sha TEXT NOT NULL, epoch INTEGER NOT NULL, reason TEXT NOT NULL,
+     state TEXT NOT NULL, queued_at INTEGER NOT NULL, dispatched_at INTEGER, run_id INTEGER, run_attempt INTEGER,
+     run_status TEXT, started_at INTEGER, finished_at INTEGER, conclusion TEXT,
+     verdict TEXT, detail TEXT, delivery TEXT, delivered_at INTEGER, next_check INTEGER);
+CREATE INDEX IF NOT EXISTS attempts_state ON attempts (state, queued_at);
+CREATE INDEX IF NOT EXISTS attempts_run ON attempts (run_id);
+CREATE INDEX IF NOT EXISTS attempts_check ON attempts (next_check);
+CREATE INDEX IF NOT EXISTS attempts_finished ON attempts (finished_at);
+CREATE INDEX IF NOT EXISTS attempts_package ON attempts (package, stream);
+CREATE TABLE IF NOT EXISTS jobs (job_id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, run_attempt INTEGER NOT NULL,
+     name TEXT NOT NULL, status TEXT NOT NULL, conclusion TEXT, started_at INTEGER, completed_at INTEGER,
+     lost INTEGER NOT NULL, verdict TEXT, seen_at INTEGER NOT NULL, queued_at INTEGER);
+CREATE INDEX IF NOT EXISTS jobs_run ON jobs (run_id);</pre></details>
+<h3>Registry: Postgres</h3>
+<figure><div class="scroll"><svg viewBox="0 0 1000 344" role="img" aria-label="Relationships between the registry&#x27;s build and publication tables."><rect class="b reg" x="10" y="30" width="206" height="80" rx="5"/><text class="t" x="113.0" y="67.0">assignments</text><text class="s" x="113.0" y="83.0">bioc_version, package</text><rect class="b reg" x="268" y="30" width="206" height="80" rx="5"/><text class="t" x="371.0" y="59.0">build_runs</text><text class="s" x="371.0" y="75.0">gh_repo, run_id,</text><text class="s" x="371.0" y="91.0">run_attempt</text><rect class="b reg" x="526" y="30" width="206" height="80" rx="5"/><text class="t" x="629.0" y="67.0">publications</text><text class="s" x="629.0" y="83.0">id</text><rect class="b reg" x="784" y="30" width="206" height="80" rx="5"/><text class="t" x="887.0" y="59.0">published_artifacts</text><text class="s" x="887.0" y="75.0">publication_id, os, r_minor,</text><text class="s" x="887.0" y="91.0">arch, distro</text><rect class="b reg" x="10" y="200" width="206" height="80" rx="5"/><text class="t" x="113.0" y="237.0">gate_decisions</text><text class="s" x="113.0" y="253.0">id</text><rect class="b reg" x="268" y="200" width="206" height="80" rx="5"/><text class="t" x="371.0" y="237.0">build_files</text><text class="s" x="371.0" y="253.0">run key, artifact</text><rect class="b reg" x="526" y="200" width="206" height="80" rx="5"/><text class="t" x="629.0" y="237.0">package_versions</text><text class="s" x="629.0" y="253.0">src_sha256</text><rect class="b reg" x="784" y="200" width="206" height="80" rx="5"/><text class="t" x="887.0" y="237.0">cas_objects</text><text class="s" x="887.0" y="253.0">sha256</text><path class="r soft" d="M216 70H268"/><path class="r soft" d="M474 70H526"/><path class="r " d="M732 70H784"/><path class="r " d="M371 110V200"/><path class="r " d="M629 110V200"/><path class="r " d="M887 110V200"/><path class="r " d="M732 240H784"/><path class="r " d="M371 280V318H887V280"/><text class="l" x="242" y="24" text-anchor="middle">package</text><text class="l" x="500" y="24" text-anchor="middle">build_id</text><text class="l" x="758" y="24" text-anchor="middle">publication_id</text><text class="l" x="381" y="160" text-anchor="start">run key</text><text class="l" x="639" y="160" text-anchor="start">src_sha256</text><text class="l" x="897" y="160" text-anchor="start">sha256</text><text class="l" x="629" y="312" text-anchor="middle">sha256</text></svg></div><figcaption><b>Figure 6.</b> The registry tables a pushed build touches. Solid lines are foreign keys. Dashed lines are matching values that the code checks.</figcaption></figure>
+<p>These are the eight tables a pushed build can touch. A push writes only <code>build_runs</code>, <code>build_files</code> and <code>cas_objects</code>. The other tables of the registry, such as those for r-universe observations, logs and the archive, are in <a href="https://github.com/seandavi/bioc-infrastructure/blob/main/packages/registry-next/src/migrations.ts">migrations.ts</a>.</p>
+<div class="cards"><section class="card"><h4><code>build_runs</code></h4><p>One row per run attempt, with its whole record.</p><dl><div><dt><code>gh_repo, run_id, run_attempt</code> <small>key</small></dt><dd>The build's identity; its public id is <code>run_id-run_attempt</code></dd></div><div><dt><code>builder</code> <small>text</small></dt><dd>The allowlist entry's id</dd></div><div><dt><code>status</code> <small>text</small></dt><dd><code>incomplete</code> or <code>stored</code>; older pulled rows can be <code>ingested</code>, <code>refused</code> or <code>failed</code></dd></div><div><dt><code>trust, reasons</code> <small>text, jsonb</small></dt><dd><code>report</code> or <code>publish</code>, set by the registry, and why it was lowered</dd></div><div><dt><code>package, version, head_branch, src_sha256</code></dt><dd>Taken from the record and the allowlist</dd></div><div><dt><code>bioc_version</code> <small>text</small></dt><dd>The Bioconductor version of the branch; null if none is known for it, or until the cron fills in an older row</dd></div><div><dt><code>record</code> <small>jsonb</small></dt><dd>Build record v2 as sent</dd></div><div><dt><code>received_at, stored_at</code> <small>timestamptz</small></dt><dd>First push, and when the last file was in</dd></div><div><dt><code>outcome, decision, decided_at, attempts</code></dt><dd>What publishing decided: <code>published</code>, <code>waiting</code>, <code>superseded</code>, <code>rejected</code>, <code>failed</code> or null</dd></div><div><dt><code>error, tries, first_seen_at, updated_at</code></dt><dd>Bookkeeping</dd></div></dl></section><section class="card"><h4><code>build_files</code></h4><p>Every package file of a stored build.</p><dl><div><dt><code>gh_repo, run_id, run_attempt, artifact</code> <small>key</small></dt></div><div><dt><code>config</code> <small>text</small></dt><dd><code>source</code>, or the job's name such as <code>linux-devel-x86_64</code></dd></div><div><dt><code>file, sha256</code> <small>text</small></dt><dd>The sha256 points to <code>cas_objects</code></dd></div><div><dt><code>os, distro, arch, r_version, check, image</code> <small>text</small></dt><dd>What it was built for, and its verdict</dd></div><div><dt><code>source_sha256</code> <small>text</small></dt><dd>The source tarball the job says it was given</dd></div><div><dt><code>expired_at, expired_sha256</code></dt><dd>Null unless retention deleted the file: when, and the sha256 it had</dd></div></dl></section><section class="card"><h4><code>cas_objects</code></h4><p>Every file held in R2 at <code>cas/{sha256}</code>.</p><dl><div><dt><code>sha256</code> <small>text, key</small></dt></div><div><dt><code>md5, size_bytes</code></dt></div><div><dt><code>source_url, created_at</code></dt><dd>Where it came from, and when</dd></div></dl></section><section class="card"><h4><code>assignments</code></h4><p>Which builder publishes which package. A copy of the list in code. Empty today.</p><dl><div><dt><code>bioc_version, package</code> <small>text, key</small></dt></div><div><dt><code>builder</code> <small>text</small></dt></div></dl></section><section class="card"><h4><code>package_versions</code></h4><p>Facts read from a source tarball. Written only when something is published.</p><dl><div><dt><code>src_sha256</code> <small>text, key</small></dt></div><div><dt><code>package, version</code> <small>text</small></dt></div><div><dt><code>description, files, meta</code> <small>jsonb</small></dt><dd>DESCRIPTION fields, inventory, builder's extras</dd></div><div><dt><code>git_url, git_branch, git_commit, git_commit_at</code></dt></div><div><dt><code>created_at</code> <small>timestamptz</small></dt></div></dl></section><section class="card"><h4><code>publications</code></h4><p>What is, or was, served.</p><dl><div><dt><code>id</code> <small>bigint, key</small></dt><dd>One current row per bioc_version and package</dd></div><div><dt><code>bioc_version, repo, package, version, src_sha256</code></dt></div><div><dt><code>origin</code> <small>text</small></dt><dd><code>r-universe</code>, <code>bioconductor</code> or a builder's id</dd></div><div><dt><code>build_id</code> <small>text</small></dt><dd>The pushed build it came from, if any</dd></div><div><dt><code>bioccheck, archs</code></dt><dd>Gate results</dd></div><div><dt><code>published_at, superseded_at, revision</code></dt><dd>Current while <code>superseded_at</code> is null</dd></div></dl></section><section class="card"><h4><code>published_artifacts</code></h4><p>The binaries of a publication.</p><dl><div><dt><code>publication_id, os, r_minor, arch, distro</code> <small>key</small></dt><dd>One slot per platform</dd></div><div><dt><code>filename, sha256</code> <small>text</small></dt></div><div><dt><code>check, built_at, build_url, added_at</code></dt></div><div><dt><code>expired_at, expired_sha256</code></dt><dd>Null unless retention deleted the file: when, and the sha256 it had</dd></div></dl></section><section class="card"><h4><code>gate_decisions</code></h4><p>Every change of a gate verdict, with reasons.</p><dl><div><dt><code>id</code> <small>bigint, key</small></dt></div><div><dt><code>bioc_version, repo, package, version, origin</code> <small>text</small></dt></div><div><dt><code>propagate, archs, reasons</code></dt><dd>The verdict, and each rule's result</dd></div><div><dt><code>decided_at</code> <small>timestamptz</small></dt></div></dl></section></div>
+<details><summary>SQL of the migrations that made these tables</summary><pre>-- 0001_init
+-- Bytes we hold. A row exists only for an object that is in R2 at cas/{sha256}.
+create table cas_objects (
+  sha256      text primary key check (sha256 ~ &#x27;^[0-9a-f]{64}$&#x27;),
+  md5         text check (md5 ~ &#x27;^[0-9a-f]{32}$&#x27;),   -- null until a full read computed it
+  size_bytes  bigint not null,
+  source_url  text,                                  -- where the bytes were copied from
+  created_at  timestamptz not null default now()
+);
+
+-- One row per source tarball. Everything here is a fact about those bytes, so it never
+-- changes and never depends on what a builder reports later.
+create table package_versions (
+  src_sha256    text primary key references cas_objects,
+  package       text not null,
+  version       text not null,
+  description   jsonb not null,                -- every DESCRIPTION field, as read.dcf returns it
+  files         jsonb not null default &#x27;{}&#x27;,   -- inventory read from the tarball (hasNEWS, vignettes, ...)
+  meta          jsonb not null default &#x27;{}&#x27;,   -- reported by the builder, not readable from the tarball
+  git_url       text,
+  git_branch    text,
+  git_commit    text,
+  git_commit_at timestamptz,
+  created_at    timestamptz not null default now()
+);
+create index package_versions_name on package_versions (package, version);
+
+-- What is, or was, served where. The current version of a package in a repository is the row
+-- with superseded_at null; older rows are what src/contrib/Archive/ serves.
+create table publications (
+  id            bigint generated always as identity primary key,
+  bioc_version  text not null,                 -- &#x27;3.24&#x27;, never &#x27;release&#x27; or a universe name
+  repo          text not null check (repo in (&#x27;bioc&#x27;, &#x27;data/annotation&#x27;, &#x27;data/experiment&#x27;, &#x27;workflows&#x27;)),
+  package       text not null,
+  version       text not null,
+  src_sha256    text not null references package_versions,
+  origin        text not null check (origin in (&#x27;r-universe&#x27;, &#x27;bioc-build&#x27;, &#x27;bioconductor&#x27;)),
+  bioccheck     text,
+  archs         text[] not null default &#x27;{}&#x27;,  -- gate families that passed; empty for a seed
+  published_at  timestamptz not null default now(),
+  superseded_at timestamptz
+);
+create unique index publications_current on publications (bioc_version, repo, package)
+  where superseded_at is null;
+create index publications_history on publications (bioc_version, repo, package, published_at desc);
+
+-- Binaries of a publication. The source tarball is publications.src_sha256.
+create table published_artifacts (
+  publication_id bigint not null references publications on delete cascade,
+  os        text not null check (os in (&#x27;win&#x27;, &#x27;mac&#x27;, &#x27;linux&#x27;, &#x27;wasm&#x27;)),
+  r_minor   text not null default &#x27;&#x27;,
+  arch      text not null default &#x27;&#x27;,
+  distro    text not null default &#x27;&#x27;,
+  filename  text not null,
+  sha256    text not null references cas_objects,
+  added_at  timestamptz not null default now(),
+  primary key (publication_id, os, r_minor, arch)
+);
+
+-- Every gate verdict that changed, with each rule&#x27;s result (ADR 0011), so &quot;why is X not
+-- available&quot; is a query.
+create table gate_decisions (
+  id            bigint generated always as identity primary key,
+  bioc_version  text not null,
+  repo          text not null,
+  package       text not null,
+  version       text not null,
+  origin        text not null,
+  propagate     boolean not null,
+  archs         text[] not null default &#x27;{}&#x27;,
+  reasons       jsonb not null,
+  decided_at    timestamptz not null default now()
+);
+create index gate_decisions_latest on gate_decisions (bioc_version, repo, package, decided_at desc);
+
+-- 0004_books
+-- Books are a fifth repository on bioconductor.org, and r-universe builds them in the same
+-- universes as software.
+alter table publications drop constraint publications_repo_check;
+alter table publications add constraint publications_repo_check
+  check (repo in (&#x27;bioc&#x27;, &#x27;data/annotation&#x27;, &#x27;data/experiment&#x27;, &#x27;workflows&#x27;, &#x27;books&#x27;));
+
+-- 0008_revisions
+-- Each version&#x27;s publication revision (ADR 0015): publish() and addBinaries() increment it in the
+-- transaction that changes a publication and stamp that row with it, so &quot;changed since N&quot; is the
+-- current rows with revision &gt; N. Everything published before this is revision 1.
+create table version_revisions (
+  bioc_version text primary key,
+  revision     bigint not null
+);
+insert into version_revisions (bioc_version, revision)
+  select distinct bioc_version, 1 from publications;
+alter table publications add column revision bigint not null default 1;
+alter table publications alter column revision drop default;
+create index publications_revision on publications (bioc_version, revision) where superseded_at is null;
+
+-- 0011_linux_binaries
+-- Linux binaries in the ADR 0018 layout (#271). A Linux binary&#x27;s slot names its distribution, so
+-- a second one is a new slot, not a replacement.
+alter table published_artifacts drop constraint published_artifacts_pkey;
+alter table published_artifacts add primary key (publication_id, os, r_minor, arch, distro);
+-- r-universe&#x27;s record of the binary: its check verdict (OK, NOTE, WARNING, ERROR, FAIL), when it
+-- was built and the GitHub Actions run. Null for binaries stored before this migration.
+alter table published_artifacts add column &quot;check&quot; text, add column built_at timestamptz,
+  add column build_url text;
+
+-- Did a binary install and load in an image (ADR 0018: a compiled Linux binary is listed only
+-- after it loads in the bioconductor_docker image of its version and architecture). One row per
+-- (binary, image digest), replaced when checked again.
+create table binary_checks (
+  sha256     text not null references cas_objects,
+  image      text not null,              -- &#x27;bioconductor/bioconductor_docker@sha256:&lt;digest&gt;&#x27;
+  image_tag  text,                       -- &#x27;devel&#x27;, as the checker pulled it
+  arch       text,                       -- CRAN&#x27;s spelling: x86_64, arm64
+  ok         boolean not null,
+  detail     text,                       -- the tail of the error, at most 2000 characters
+  checked_at timestamptz not null default now(),
+  primary key (sha256, image)
+);
+
+-- 0016_build_runs
+-- Builds read from an allowlisted builder&#x27;s GitHub Actions runs (intake.ts, #297): one row per
+-- run attempt, holding its record.json (build record v2, #288) and what the registry decided.
+create table build_runs (
+  gh_repo     text not null,
+  run_id      bigint not null,
+  run_attempt int not null,
+  builder     text not null,                 -- the allowlist entry&#x27;s id
+  status      text not null check (status in (&#x27;ingested&#x27;, &#x27;refused&#x27;, &#x27;failed&#x27;)),
+  trust       text check (trust in (&#x27;report&#x27;, &#x27;publish&#x27;)),  -- the registry&#x27;s, never the record&#x27;s; null when refused
+  reasons     jsonb not null default &#x27;[]&#x27;,   -- why trust is below the builder&#x27;s, or why refused
+  error       text,                          -- a failed ingest&#x27;s, retried by the sweep
+  tries       int not null default 1,
+  head_branch text,
+  package     text,
+  version     text,
+  src_sha256  text references cas_objects,
+  record      jsonb,                         -- record.json as read, null when there was none
+  first_seen_at timestamptz not null default now(),
+  updated_at  timestamptz not null default now(),
+  primary key (gh_repo, run_id, run_attempt)
+);
+create index build_runs_package on build_runs (package, version);
+
+-- Every package file a run&#x27;s record names, once its bytes are in cas/. Keyed by artifact, not
+-- by (os, distro, arch, R): two configs can build the same file name (#297).
+create table build_files (
+  gh_repo     text not null,
+  run_id      bigint not null,
+  run_attempt int not null,
+  artifact    text not null,
+  config      text,                          -- &#x27;source&#x27; for the tarball
+  file        text not null,
+  sha256      text not null references cas_objects,
+  os          text,
+  distro      text,
+  arch        text,
+  r_version   text,
+  &quot;check&quot;     text,
+  image       text,
+  source_sha256 text,
+  primary key (gh_repo, run_id, run_attempt, artifact),
+  foreign key (gh_repo, run_id, run_attempt) references build_runs on delete cascade
+);
+
+-- 0017_pushed_builds
+-- Builds pushed by a builder (push.ts, #166) share build_runs with the pulled ones: &#x27;incomplete&#x27;
+-- until every file the record names is in cas/, then &#x27;stored&#x27;.
+alter table build_runs drop constraint build_runs_status_check,
+  add constraint build_runs_status_check
+    check (status in (&#x27;ingested&#x27;, &#x27;refused&#x27;, &#x27;failed&#x27;, &#x27;incomplete&#x27;, &#x27;stored&#x27;)),
+  add column received_at timestamptz,        -- the record&#x27;s first push; null when only ever pulled
+  add column stored_at timestamptz;          -- when the last file was in, and the receipt first given
+create index build_runs_run on build_runs (run_id, run_attempt);
+
+-- 0018_publish_pushed_builds
+-- Applied before the Worker that needs it takes traffic, so the one before runs on it for a while: only
+-- additions, and nothing that reads a table while it holds the table&#x27;s lock (0019 does that part).
+-- What the registry decided about a stored build of an assigned package (builds.ts), with every rule&#x27;s
+-- result: null until it was looked at, &#x27;waiting&#x27; while it is looked at again, &#x27;failed&#x27; once it no longer is.
+alter table build_runs
+  add column outcome text,
+  add column decision jsonb,                   -- [{rule, ok, detail}], public
+  add column decided_at timestamptz,
+  add column attempts int not null default 0;  -- times taken up in a row without coming to an end
+alter table build_runs add constraint build_runs_outcome_check
+  check (outcome in (&#x27;published&#x27;, &#x27;waiting&#x27;, &#x27;superseded&#x27;, &#x27;rejected&#x27;, &#x27;failed&#x27;)) not valid;
+-- The build a publication came from, &#x27;&lt;run_id&gt;-&lt;run_attempt&gt;&#x27;, whose builder is then its origin.
+alter table publications add column build_id text;
+alter table publications drop constraint publications_origin_check,
+  add constraint publications_origin_check
+    check (origin in (&#x27;r-universe&#x27;, &#x27;bioc-build&#x27;, &#x27;bioconductor&#x27;) or build_id is not null) not valid;
+-- ASSIGNMENTS (record.ts) as the cron last saw it (syncAssignments()), where publish() can check it.
+create table assignments (
+  bioc_version text not null,
+  package      text not null,
+  builder      text not null,
+  primary key (bioc_version, package)
+);
+
+-- 0021_retention
+-- What the retention queries need (retention.ts, #386). Columns and unchecked constraints only: no table is
+-- read or rewritten under its lock (0022 does the reading), and the Worker of before runs on it.
+-- The Bioconductor version of a pushed build&#x27;s branch, null while no version is known for it. The cron fills
+-- it where it is null (fillBuildVersions(), builds.ts): the rows of before, and those the Worker of before
+-- still writes.
+alter table build_runs add column bioc_version text;
+-- A file that retention deleted: the row stays and says when, its sha256 moves to expired_sha256, and with it
+-- goes the reference that keeps the cas_objects row. (An unfinished build has no build_files rows.)
+alter table build_files alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint build_files_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+alter table published_artifacts alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint published_artifacts_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+-- A capture&#x27;s size in the bucket, as stored (gzipped); env_bytes, on a log&#x27;s row, that of the build
+-- environment read from it, null when it named none. Both null for what was stored before this, until
+-- POST /admin/capture-sizes. An expired one stays &#x27;done&#x27;: it was captured, and &#x27;gone&#x27; is lost upstream.
+alter table capture_queue add column bytes bigint, add column env_bytes bigint, add column expired_at timestamptz;</pre></details>
+</section>
+
+<section id="sources"><h2>Sources</h2>
+<ul><li><a href="https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md">ADR 0021</a>, the design (still a draft, in use), and <a href="https://github.com/seandavi/bioc-infrastructure/issues/357">issue 357</a>, its discussion</li>
+<li><a href="https://github.com/seandavi/bioc-package-builder/blob/main/scheduler/README.md">The scheduler's README</a>: all settings and admin routes</li>
+<li><a href="https://github.com/seandavi/bioc-package-builder#readme">The builder's README</a>: jobs, versions and trust</li>
+<li><a href="https://github.com/seandavi/bioc-infrastructure/tree/main/packages/registry-next#pushing-a-build">The registry's README</a>: pushing and publishing</li>
+<li>Live data: <a href="https://bioc-scheduler.seandavi.workers.dev/api/state">scheduler state</a>, <a href="https://bioc-scheduler.seandavi.workers.dev/api/decisions">decisions</a>, <a href="https://registry.bioconductor.org/status">registry status</a></li></ul>
+</section>
+</main></body></html>

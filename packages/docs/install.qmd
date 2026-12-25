@@ -1,44 +1,25 @@
 ---
 title: "Installing packages"
-date: 2026-09-30
 ---
 
-Since 2026-09-28, `bioconductor.org` is served by the new stack: a Cloudflare Worker in front
-of a copy of the full repository in R2 (see the [overview](index.qmd) for the design). **There
-is nothing to change on your side.** `BiocManager::install()` reads the same URLs it always
-has, and gets the same packages, tarballs and checksums, because the new stack still copies
-the legacy build output from master.bioconductor.org hourly, and a weekly job checksums R2
-against that local copy.
+For everyone who installs Bioconductor packages.
 
 ```r
+install.packages("BiocManager")
 BiocManager::install("GEOquery")
 ```
 
-Checked on the day of the switch: `BiocManager::install()` against `bioconductor.org` passes
-for release (3.23) and devel (3.24), from reading `config.yaml` through `PACKAGES` to
-installing and loading a package.
-
-## Is my install coming from the new stack?
-
-Any response from `bioconductor.org` now carries `server: cloudflare` and no
-`via: … cloudfront` header:
-
-```sh
-curl -sI https://bioconductor.org/packages/release/bioc/src/contrib/PACKAGES | grep -i -e '^server' -e '^via'
-```
+`BiocManager` picks the Bioconductor version that goes with your version of R, and gets packages from bioconductor.org. There is nothing to
+configure. See [the installation guide](https://bioconductor.org/install/) for other versions, updates and troubleshooting.
 
 ## What to expect
 
-- **Same URLs, same content.** Landing pages, vignettes, archives and old releases all live at
-  the addresses they always had. Two exceptions: `/talks/` pages return 404
-  ([ADR 0013](adr/0013-redirects-land-on-content-or-they-go.md)), and site search (`/solr`)
-  is not served.
-- **Smaller downloads.** Everything is compressed, including the repository indexes R reads
-  on every install: `PACKAGES` goes over the wire at about a quarter of its size.
-- **Package updates appear within about an hour** of being published, as before.
-  "Published" means built by the Bioconductor Build System (BBS) and propagated to
-  master.bioconductor.org, not pushed to git.bioconductor.org. A URL requested just before a
-  file appears can 404 for up to ten minutes more (see [edge cache](cache.qmd)).
+- **A new version of a package** can be installed a little more than an hour after it is published. That is not when its
+  maintainer pushed it: [building and checking comes first](new-version.qmd).
+- **A binary can be older than the source package.** On Windows and macOS you may be offered the older binary or the newer source.
+- **A file that was missing a moment ago** can stay missing for up to 10 minutes.
+
+If you install many packages often, or can't reach bioconductor.org, [run a mirror](mirror-how-to.qmd).
 
 ## Reporting problems
 

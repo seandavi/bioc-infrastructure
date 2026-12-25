@@ -212,9 +212,9 @@ test("pointers: every served file, Archive under the package's home repository, 
 test("a platform whose build failed lags: its last passing binary is served at its own version until one passes", async () => {
   const { bucket } = testBucket();
   // A version of its own, on R 4.8, so no other test's rows or roles are touched.
-  await sql`insert into bioc_versions (bioc_version, r_minor) values ('3.28', '4.8') on conflict do nothing`;
-  const at = { bioc_version: "3.28", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
-  const d = "packages/3.28/bioc/", has = async (path: string) => (await resolveFile(bucket, `3.28/bioc/${path}`))?.sha256 ?? null;
+  await sql`insert into bioc_versions (bioc_version, r_minor) values ('3.31', '4.8') on conflict do nothing`;
+  const at = { bioc_version: "3.31", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const d = "packages/3.31/bioc/", has = async (path: string) => (await resolveFile(bucket, `3.31/bioc/${path}`))?.sha256 ?? null;
   await publish(sql, { ...at, src_sha256: await source("lag", "1.0.0"), binaries: [
     { os: "win", r_minor: "4.8", filename: "lag_1.0.0.zip", sha256: await blob("lag-win-1") },
     { os: "win", r_minor: "4.7", filename: "lag_1.0.0.zip", sha256: await blob("lag-win-1-r47") },
@@ -222,7 +222,7 @@ test("a platform whose build failed lags: its last passing binary is served at i
   // 1.0.1: the source and macOS passed, Windows did not.
   const { publication_id } = await publish(sql, { ...at, src_sha256: await source("lag", "1.0.1"), binaries: [
     { os: "mac", r_minor: "4.8", filename: "lag_1.0.1.tgz", sha256: await blob("lag-mac-2") }] });
-  await materialize(bucket, sql, "3.28", "bioc");
+  await materialize(bucket, sql, "3.31", "bioc");
   assert.match(await text(bucket, `${d}src/contrib/PACKAGES`), /Package: lag\nVersion: 1\.0\.1\n/, "the source is the newest");
   assert.match(await text(bucket, `${d}bin/macosx/big-sur-x86_64/contrib/4.8/PACKAGES`), /Version: 1\.0\.1\n[^]*File: lag_1\.0\.1\.tgz/);
   assert.match(await text(bucket, `${d}bin/windows/contrib/4.8/PACKAGES`), /Package: lag\nVersion: 1\.0\.0\n[^]*File: lag_1\.0\.0\.zip/,
@@ -232,8 +232,64 @@ test("a platform whose build failed lags: its last passing binary is served at i
 
   // Windows passes at 1.0.1: the lag ends, and the old binary is no longer served.
   await addBinaries(sql, publication_id, [{ os: "win", r_minor: "4.8", filename: "lag_1.0.1.zip", sha256: await blob("lag-win-2") }], ["win"]);
-  await materialize(bucket, sql, "3.28", "bioc");
+  await materialize(bucket, sql, "3.31", "bioc");
   assert.match(await text(bucket, `${d}bin/windows/contrib/4.8/PACKAGES`), /Package: lag\nVersion: 1\.0\.1\n[^]*File: lag_1\.0\.1\.zip/);
   assert.equal(await has("bin/windows/contrib/4.8/lag_1.0.1.zip"), hex("lag-win-2"));
   assert.equal(await has("bin/windows/contrib/4.8/lag_1.0.0.zip"), null);
+});
+
+test("a rewrite that stops between its steps leaves no index naming a file without a pointer, and says what is pending", async () => {
+  const { bucket, objects } = testBucket();
+  const at = { bioc_version: "3.28", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  const win = async (v: string) => [{ os: "win", r_minor: "4.8", filename: `stop_${v}.zip`, sha256: await blob(`stop-win-${v}`) }];
+  await publish(sql, { ...at, src_sha256: await source("stop", "1.0"), binaries: await win("1.0") });
+  await materialize(bucket, sql, "3.28", "bioc");
+  await publish(sql, { ...at, src_sha256: await source("stop", "1.1"), binaries: await win("1.1") });
+
+  const dirs = [["src/contrib", "tar.gz"], ["bin/windows/contrib/4.8", "zip"]];
+  const pointers = (v: string) => dirs.map(([dir, ext]) => objects.has(`pkg/3.28/bioc/${dir}/stop_${v}.${ext}`));
+  const listed = () => dirs.map(([dir]) =>
+    /^Version: (.+)$/m.exec(new TextDecoder().decode(objects.get(`packages/3.28/bioc/${dir}/PACKAGES`)!.bytes))![1]);
+  const pending = async () => (await sql`select pending from pointer_sync where bioc_version = '3.28' and repo = 'bioc'`)[0].pending;
+  // Fails the change to the key that ends in `stop`, and looks at the bucket after every other one.
+  const watched = (stop: string | null) => {
+    const change = (f: Function) => async (keys: string | string[], ...a: unknown[]) => {
+      if (stop && [keys].flat().some((k) => k.endsWith(stop))) throw new Error(`stopped at ${stop}`);
+      const r = await f(keys, ...a);
+      listed().forEach((v, d) => assert.ok(pointers(v)[d], `${dirs[d][0]}/PACKAGES names ${v}, which has no pointer, after ${keys}`));
+      return r;
+    };
+    return { ...bucket, put: change(bucket.put), delete: change(bucket.delete) } as unknown as R2Bucket;
+  };
+
+  // Before the indexes, after PACKAGES, and at the removal: both versions' files are there.
+  for (const [stop, version] of [["index.json", "1.0"], ["VIEWS", "1.1"], ["src/contrib/stop_1.0.tar.gz", "1.1"]]) {
+    await assert.rejects(materialize(watched(stop), sql, "3.28", "bioc"), /stopped at/);
+    assert.deepEqual(listed(), [version, version], stop);
+    assert.deepEqual([...pointers("1.0"), ...pointers("1.1")], [true, true, true, true], stop);
+    assert.equal(await pending(), 2, `${stop}: the two stale pointers are still to go`);
+  }
+  await materialize(watched(null), sql, "3.28", "bioc");
+  assert.deepEqual([...pointers("1.0"), ...pointers("1.1")], [false, false, true, true]);
+  assert.equal(await pending(), 0);
+});
+
+test("a budget too small for the new pointers removes none; the next rewrites finish", async () => {
+  const { bucket } = testBucket();
+  const at = { bioc_version: "3.29", repo: "bioc", origin: "r-universe" as const, archs: ["linux"] };
+  await publish(sql, { ...at, src_sha256: await source("few", "1.0") });
+  await materialize(bucket, sql, "3.29", "bioc");
+  await publish(sql, { ...at, src_sha256: await source("few", "1.1") });
+  const has = async (path: string) => !!await resolveFile(bucket, `3.29/bioc/src/contrib/${path}`);
+  const rewrite = async (pointers: number) => {
+    await materialize(bucket, sql, "3.29", "bioc", { pointers });
+    return (await sql`select pending from pointer_sync where bioc_version = '3.29' and repo = 'bioc'`)[0].pending;
+  };
+  // Two to write (few_1.1 and few_1.0 in Archive/), one to remove.
+  assert.equal(await rewrite(1), 2);
+  assert.ok(await has("few_1.0.tar.gz"));
+  assert.equal(await rewrite(1), 1);
+  assert.ok(await has("few_1.0.tar.gz") && await has("few_1.1.tar.gz") && await has("Archive/few/few_1.0.tar.gz"));
+  assert.equal(await rewrite(1), 0);
+  assert.ok(!await has("few_1.0.tar.gz"));
 });

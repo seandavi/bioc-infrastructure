@@ -15,7 +15,6 @@ import { readSource } from "./ingest.ts";
 import type { SourceExtra } from "./ingest.ts";
 import { slotDirs } from "./materialize.ts";
 import { branchVersion, classify, slot } from "./observe.ts";
-import type { WriteRepos } from "./observe.ts";
 import { ASSIGNMENTS, BUILDERS, assignedTo, recordText } from "./record.ts";
 import type { RecordV2, Trust } from "./record.ts";
 import {
@@ -68,9 +67,11 @@ const passed = (rec: RecordV2, config: string, r_minor: string) =>
 
 // The jobs every build has: the source package's, and per platform the one the gate reads its family's
 // verdict from. The builder names its R versions `devel` and `release`, and builds for macOS on a released
-// R only. An arm64 job, there when the package has compiled code, decides about its own binary alone.
-function needed(rec: RecordV2): string[] {
-  const r = rec.jobs.map((j) => CONFIG.exec(str(j.config) ?? "")?.[2]).find(Boolean) ?? "devel";
+// R only: the release's R line, which every second devel version is on too. Never by what the record's jobs
+// are called: a build does not choose what it must show. An arm64 job, there when the package has compiled
+// code, decides about its own binary alone.
+function needed(version: BiocVersion, versions: BiocVersion[]): string[] {
+  const r = version.r_minor === versions.find((v) => v.universe === "bioc-release")?.r_minor ? "release" : "devel";
   return ["source", `linux-${r}-x86_64`, `windows-${r}-x86_64`, ...(r === "release" ? ["macos-release-arm64"] : [])];
 }
 
@@ -115,13 +116,24 @@ export function claims(b: BuildRow, versions: BiocVersion[], producerOf: Produce
     : `dependencies are not from ${version.universe}, this branch's own`);
   // A build that failed is not short of evidence; the gate's build-status turns it down.
   if (version && rec.status === "ok") {
-    const missing = needed(rec).flatMap((config) => {
+    const missing = needed(version, versions).flatMap((config) => {
       const why = doubt(rec, config, version.r_minor) ?? (config === "source" && !passed(rec, config, version.r_minor) ? "its job failed" : null);
       return why ? [`${config}: ${why}`] : [];
     });
     rule("evidence", !missing.length, missing.join("; ") || "every job a build must have says how it ended");
   }
   return { reasons, version };
+}
+
+// The Bioconductor version of each build recorded without one: before the column, by the Worker of before
+// while it still ran on the new schema, or before bioc_versions knew the version. Null stays for a branch
+// that is no Bioconductor version's. `devel` is the version it is now, so this must run within a release.
+export async function fillBuildVersions(sql: Sql, versions: BiocVersion[]): Promise<void> {
+  const branch = sql`coalesce(record->'source'->>'branch', record->>'bioc_branch')`;
+  for (const { ref } of await sql`select distinct ${branch} as ref from build_runs where bioc_version is null and ${branch} is not null`) {
+    const v = branchVersion(ref, versions);
+    if (v) await sql`update build_runs set bioc_version = ${v} where bioc_version is null and ${branch} = ${ref}`;
+  }
 }
 
 // ---------- git.bioconductor.org ----------
@@ -358,17 +370,17 @@ async function decide(ctx: Ctx, b: BuildRow): Promise<Decision> {
 // Builds looked at per tick, and what looking may cost in subrequests: each its own budget, so that one
 // takes nothing from the next, and none is started that the step could not pay for. An ordinary build
 // takes a few dozen; one at every limit, 500 documents (PUSHED) and 64 files, less than its budget.
-// BUILDS_RESERVE is the step's part of the invocation's limit, the repository files' included.
+// BUILDS_RESERVE is the step's part of the invocation's limit.
 export const BUILDS_PER_TICK = 10;
 export const BUILD_SUBREQUESTS = 800, LOOKS_SUBREQUESTS = 3_000;
-export const BUILDS_RESERVE = LOOKS_SUBREQUESTS + 1_500;
+export const BUILDS_RESERVE = LOOKS_SUBREQUESTS;
 // A build taken up this many times in a row without coming to an end (an error here, or it took the Worker
 // down with it) is given up, and says so: it would otherwise do that to every tick.
 const ATTEMPTS = 5;
 
 export type BuildsResult = {
   considered: number; published: { id: string; bioc_version: string; repo: string; package: string; version: string }[];
-  waiting: number; superseded: number; rejected: number; failed: { id: string; error: string }[]; written: string[];
+  waiting: number; superseded: number; rejected: number; failed: { id: string; error: string }[];
 };
 
 // Decides the stored builds of assigned packages, the one longest without a look first, and publishes
@@ -378,9 +390,9 @@ export type BuildsResult = {
 // ponytail: one at a time, not gated as a wave, so a package that needs another's new version is
 // published a call later than it.
 export async function publishBuilds(
-  env: Bucket, sql: Sql, opts: { limit?: number; fetch?: typeof fetch; write?: WriteRepos } = {},
+  env: Bucket, sql: Sql, opts: { limit?: number; fetch?: typeof fetch } = {},
 ): Promise<BuildsResult> {
-  const out: BuildsResult = { considered: 0, published: [], waiting: 0, superseded: 0, rejected: 0, failed: [], written: [] };
+  const out: BuildsResult = { considered: 0, published: [], waiting: 0, superseded: 0, rejected: 0, failed: [] };
   const fail = (id: string, e: unknown) => {
     console.error("builds", id, message(e));
     out.failed.push({ id, error: message(e) });
@@ -393,6 +405,7 @@ export async function publishBuilds(
       from jsonb_array_elements(coalesce(b.decision, '[]')) r where r->>'rule' <> 'registry') || ${sql.json([given_up] as never)}
     where ${open} and b.attempts >= ${ATTEMPTS}`;
   const versions = await biocVersions(sql);
+  await fillBuildVersions(sql, versions);
   // Lists change with a deploy, so a build that only they rule out is not looked at, not rejected.
   const wanted = ASSIGNMENTS.flatMap((a) => {
     const b = BUILDERS.find((x) => x.id === a.builder && x.trust === "publish");
@@ -458,20 +471,10 @@ export async function publishBuilds(
     }
   }
 
-  // The files of what was published now, or by a call that stopped before this, on no build's budget.
-  // Written means every one of them: a rewrite can leave package files for the next (pointer_sync).
-  const unwritten = await sql`select p.bioc_version, p.repo, jsonb_agg(p.id) as ids from publications p
-    join build_runs b on p.build_id = ${BUILD_ID(sql)} where b.outcome is distinct from 'published' group by 1, 2`;
-  for (const u of unwritten) {
-    try {
-      out.written.push(...await (opts.write ?? (async () => []))([[u.bioc_version, u.repo]]));
-      await sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
-        where p.build_id = ${BUILD_ID(sql)} and p.id in (select jsonb_array_elements(${sql.json(u.ids)})::bigint)
-          and not exists (select 1 from pointer_sync s where (s.bioc_version, s.repo) = (${u.bioc_version}, ${u.repo}) and s.pending > 0)`;
-    } catch (e) {
-      fail(`${u.bioc_version}/${u.repo}`, e);
-    }
-  }
+  // Published is said once the files of the publication's repository are written (due.ts), so in a later tick than its own.
+  await sql`update build_runs b set outcome = 'published', decided_at = p.published_at from publications p
+    where p.build_id = ${BUILD_ID(sql)} and b.outcome is distinct from 'published' and not exists (select 1 from repo_writes w
+      where (w.bioc_version, w.repo) = (p.bioc_version, p.repo) and w.wanted > w.written)`;
   return out;
 }
 

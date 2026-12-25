@@ -1,10 +1,15 @@
 // node --test worker/test.ts
 import test from "node:test";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { registerHooks } from "node:module";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import {
   candidates,
   cacheControl,
+  cacheUrl,
   contentType,
   decodePath,
   notModified,
@@ -33,6 +38,8 @@ import {
   notFoundCacheKey,
   stagingPath,
   renderIndex,
+  servedType,
+  withServedType,
   accessRecord,
   withLiveVersions,
   linuxBinaryPath,
@@ -45,7 +52,9 @@ import {
   checksKeys,
   withNoindex,
   ROBOTS_DISALLOW_ALL,
+  type Redirects,
 } from "./src/keys.ts";
+import { docType, docsKeys, docsTarget, unwantedScript } from "./src/docs.ts";
 import { byteRange, registryTarget, serveRegistry, type RegistryTarget } from "./src/registry.ts";
 import redirects from "./src/redirects.json" with { type: "json" };
 import linuxBinaries from "./src/linux-binaries.json" with { type: "json" };
@@ -161,6 +170,29 @@ test("content type falls back rather than serving none", () => {
   assert.match(contentType("site/abc/BiocInstaller.dcf"), /^text\/plain/);
   assert.match(contentType("books/OSCA"), /^text\/html/); // extensionless
   assert.match(contentType("packages/3.24/bioc"), /^text\/html/); // dot is a dir
+});
+
+test("a known text extension beats a stored octet-stream; nothing else does (issue #142)", () => {
+  const raw = "application/octet-stream";
+  const dir = "checkResults/3.22/bioc-LATEST/limma/raw-results";
+  assert.equal(servedType(`${dir}/info.dcf`, raw), "text/plain; charset=utf-8");
+  assert.equal(servedType(`${dir}/nebbiolo2/checksrc-out.txt`, "text/plain"), "text/plain");
+  // Packages, and names whose type is only contentType()'s HTML guess, stay as stored.
+  for (const k of ["a_1.0.tar.gz", "a_1.0.tgz", "a_1.0.zip", "PACKAGES", "PACKAGES.rds", "x.bam"]) assert.equal(servedType(k, raw), raw, k);
+  // Stored without a type: contentType(), as before.
+  assert.equal(servedType("BiocInstaller.dcf", null), "text/plain; charset=utf-8");
+  assert.equal(servedType("books/OSCA", null), "text/html; charset=utf-8");
+});
+
+test("a copy cached with the old type is corrected on a hit (issue #142)", async () => {
+  const cached = (type: string) => new Response("body", { headers: { "content-type": type, etag: '"x"' } });
+  const out = withServedType("checkResults/3.22/bioc-LATEST/limma/raw-results/info.dcf", cached("application/octet-stream"));
+  assert.equal(out.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(out.headers.get("etag"), '"x"');
+  assert.equal(await out.text(), "body");
+  // Nothing to correct: the cached response itself.
+  const pkg = cached("application/octet-stream");
+  assert.equal(withServedType("packages/3.22/bioc/src/contrib/a_1.0.tar.gz", pkg), pkg);
 });
 
 test("the live build's release/devel override the mirror's package aliases only", () => {
@@ -303,6 +335,105 @@ test("listablePrefix matches only the directories the origin autoindexes", () =>
     listablePrefix("packages/3.23/bioc/src/contrib/Archive/DelayedArray/DelayedArray_0.38.0.tar.gz"),
     null,
   );
+});
+
+test("raw-results/ and its builder directories list, in production and dev (issue #138)", () => {
+  const links = { ...LINKS, "checkResults/release": "3.23" };
+  const listed = (path: string, cfg = siteConfig()) => {
+    const { keys, lookup } = requestKeys(path, links, PROD_ROUTES, "abc123", cfg);
+    const key = keys.find((k) => listablePrefix(k));
+    // A listing outside the edge-cache lookup would cost an R2 LIST per request.
+    if (key) assert.ok(lookup.includes(key), key);
+    return key ? { prefix: listablePrefix(key), slash: needsSlash(path, key) } : null;
+  };
+  const dir = "checkResults/3.23/bioc-LATEST/limma/raw-results/";
+  assert.deepEqual(listed(`/${dir}`), { prefix: dir, slash: false });
+  assert.deepEqual(listed(`/${dir}nebbiolo1/`), { prefix: `${dir}nebbiolo1/`, slash: false });
+  assert.deepEqual(listed(`/${dir.slice(0, -1)}`), { prefix: dir, slash: true });
+  assert.deepEqual(listed("/checkResults/release/bioc-LATEST/limma/raw-results"), { prefix: dir, slash: true });
+  for (const p of ["/checkResults/", "/checkResults/3.23/", "/checkResults/3.23/bioc-LATEST/", "/checkResults/3.23/bioc-LATEST/limma/",
+    `/${dir}nebbiolo1/deeper/`, `/${dir}info.dcf`, "/checkResults/nope/bioc-LATEST/limma/raw-results/"]) assert.equal(listed(p), null, p);
+  // Dev has the archived releases' reports only.
+  const old = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
+  assert.deepEqual(listed(`/${old}`, siteConfig("dev")), { prefix: old, slash: false });
+  assert.equal(listed(`/${dir}`, siteConfig("dev")), null);
+  // The other listings stay out of it with "/" routed: a cached one could shadow a build's page.
+  for (const p of ["/rss/", "/packages/3.24/bioc/src/contrib/Archive/"]) {
+    const { keys, lookup } = requestKeys(p, links, PROD_ROUTES, "abc123", siteConfig());
+    const key = keys.find((k) => listablePrefix(k));
+    assert.ok(key && !lookup.includes(key), p);
+  }
+});
+
+/** The Worker itself, over a fake R2 bucket and edge cache. Node lacks `cloudflare:workers` and wants an attribute on JSON imports. */
+async function workerOver(objects: Record<string, string>) {
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export class WorkflowEntrypoint {}", shortCircuit: true };
+      const found = next(specifier, context);
+      return specifier.endsWith(".json") ? { ...found, importAttributes: { type: "json" } } : found;
+    },
+  });
+  const { default: worker } = await import("./src/index.ts");
+  hooks.deregister();
+
+  const lists: string[] = [];
+  const BUCKET = {
+    get: async (key: string) => (key in objects ? { text: async () => objects[key], json: async () => JSON.parse(objects[key]) } : null),
+    head: async () => null,
+    list: async ({ prefix }: { prefix: string }) => {
+      lists.push(prefix);
+      const under = Object.keys(objects).filter((k) => k.startsWith(prefix));
+      return { delimitedPrefixes: [], objects: under.map((key) => ({ key, size: objects[key].length })), truncated: false };
+    },
+  };
+  const entries = new Map<string, Response>();
+  const cache = {
+    match: async (url: string) => entries.get(url)?.clone(),
+    put: async (url: string, res: Response) => void entries.set(url, res),
+  };
+  Object.assign(globalThis, { caches: { default: cache } });
+  const send = async (path: string, init?: RequestInit) => {
+    const pending: Promise<unknown>[] = [];
+    const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) } as unknown as ExecutionContext;
+    const res = await worker.fetch(new Request(`https://bioconductor.org${path}`, init), { BUCKET } as never, ctx);
+    await Promise.all(pending);
+    return res;
+  };
+  return { send, cache, lists };
+}
+
+test("the Worker corrects a cached .dcf's type, and a slashless listing fills the cache (issues #138, #142)", async (t) => {
+  t.mock.method(console, "log", () => {}); // the access log
+  const dir = "checkResults/3.22/bioc-LATEST/limma/raw-results/";
+  const { send, cache, lists } = await workerOver({
+    "_routes.json": JSON.stringify(PROD_ROUTES),
+    "site/latest": "abc123",
+    [`${dir}nebbiolo2/checksrc-out.txt`]: "log",
+  });
+
+  // Only in the cache, so anything but a hit is a 404.
+  await cache.put(cacheUrl("https://bioconductor.org", `${dir}info.dcf`),
+    new Response("Package: limma", { headers: { "content-type": "application/octet-stream", etag: '"x"' } }));
+  for (const [init, status, body] of [
+    [{}, 200, "Package: limma"],
+    [{ method: "HEAD" }, 200, ""],
+    [{ headers: { "if-none-match": '"x"' } }, 304, ""],
+  ] as const) {
+    const res = await send(`/${dir}info.dcf`, init);
+    assert.equal(res.status, status);
+    assert.equal(res.headers.get("content-type"), "text/plain; charset=utf-8", JSON.stringify(init));
+    assert.equal(await res.text(), body);
+  }
+
+  const builder = `/${dir}nebbiolo2`;
+  const redirect = await send(builder);
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get("location"), `${builder}/`);
+  const page = await send(`${builder}/`);
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /checksrc-out\.txt/);
+  assert.deepEqual(lists, [`${dir}nebbiolo2/`], "one LIST, for the first request");
 });
 
 test("renderIndex links absolutely and sorts", () => {
@@ -564,17 +695,17 @@ test("redirectFor: exact wins over prefix, longest prefix wins over shorter", ()
   };
   // Exact beats prefix even though "/overview" is also a textual prefix of
   // "/overview/acks.html".
-  assert.equal(redirectFor("/overview/acks.html", rs), "/about/");
+  assert.equal(redirectFor("/overview/acks.html", rs)?.to, "/about/");
   // Both prefixes match "/overview/coredevs/x"; the shorter one would win
   // if length weren't respected, giving the wrong (catch-all) target.
-  assert.equal(redirectFor("/overview/coredevs/x", rs), "/about/core-team/");
+  assert.equal(redirectFor("/overview/coredevs/x", rs)?.to, "/about/core-team/");
   // Suffix-preserving: "/overview$1" behaviour from .htaccess:193.
-  assert.equal(redirectFor("/overview/related", rs), "/about/related");
+  assert.equal(redirectFor("/overview/related", rs)?.to, "/about/related");
   assert.equal(redirectFor("/unrelated", rs), null);
 });
 
 test("/talks is not redirected: dropped by policy, now a 404 (issue #32)", () => {
-  const rs = redirects as { exact: Record<string, string>; prefix: { from: string; to: string; keepSuffix: boolean }[] };
+  const rs = redirects as Redirects;
   assert.equal(redirectFor("/talks", rs), null);
   assert.equal(redirectFor("/talks/", rs), null);
   // The shape the crawler loop requested.
@@ -582,27 +713,71 @@ test("/talks is not redirected: dropped by policy, now a 404 (issue #32)", () =>
 });
 
 test("redirectFor against the generated redirects.json: real .htaccess rules", () => {
-  const rs = redirects as { exact: Record<string, string>; prefix: { from: string; to: string; keepSuffix: boolean }[] };
+  const rs = redirects as Redirects;
   // .htaccess:117 docs/papers.*$ -> fixed target, suffix dropped.
-  assert.equal(redirectFor("/docs/papers/some/old/thing", rs), "/help/publications/");
+  assert.equal(redirectFor("/docs/papers/some/old/thing", rs)?.to, "/help/publications/");
   // .htaccess:170 pub(.*)$ -> /help/publications$1, suffix kept.
-  assert.equal(redirectFor("/pub/RBioinf/foo.pdf", rs), "/help/publications/books/r-programming-for-bioinformatics/foo.pdf");
+  assert.equal(redirectFor("/pub/RBioinf/foo.pdf", rs)?.to, "/help/publications/books/r-programming-for-bioinformatics/foo.pdf");
   // .htaccess:55+253 -- PT rewrite collapsed with the prefix rule it fed
   // into, into one direct redirect.
-  assert.equal(redirectFor("/developers/how-to/git-mirror/", rs), "/about/mirrors/mirror-how-to.html");
+  assert.equal(redirectFor("/developers/how-to/git-mirror/", rs)?.to, "/about/mirrors/mirror-how-to.html");
   // .htaccess:287, bare `Redirect` -- prefix match, suffix appended, by the
   // directive's own semantics rather than a wildcard in the pattern.
-  assert.equal(redirectFor("/bioc2013/schedule", rs), "https://secure.bioconductor.org/BioC2013/schedule");
+  assert.equal(redirectFor("/bioc2013/schedule", rs)?.to, "https://secure.bioconductor.org/BioC2013/schedule");
   // .htaccess:112-113 container-binaries -- version reused verbatim in the
   // target, expanded per-version by the generator rather than parsed as a
   // backreference.
   assert.equal(
-    redirectFor("/packages/3.20/container-binaries/src/foo.tar.gz", rs),
+    redirectFor("/packages/3.20/container-binaries/src/foo.tar.gz", rs)?.to,
     "https://storage.googleapis.com/bioconductor-packages/3.20/container-binaries/bioconductor_docker/src/foo.tar.gz",
   );
   // OSN rules never appear as redirects at all -- they became
   // archiveFallback() key mapping instead.
   assert.equal(redirectFor("/packages/2.10/bioc/src/contrib/foo.tar.gz", rs), null);
+});
+
+test("a redirect upstream marks temporary is a 302, every other one a 301 (issue #139)", () => {
+  const rs = redirects as Redirects;
+  const status = (p: string) => redirectFor(p, rs)?.status;
+  // Measured on master, 2026-12-23. .htaccess:112-113, 56-57, and 287, whose
+  // `Redirect` names no status: Apache's default is 302.
+  for (const p of [
+    "/packages/3.23/container-binaries/bioconductor_docker/src/contrib/PACKAGES.gz",
+    "/packages/3.10/container-binaries/src/contrib/PACKAGES",
+    "/BioC2016/", "/BioC2017/", "/bioc2013", "/bioc2013/schedule",
+  ]) assert.equal(status(p), 302, p);
+  for (const p of ["/BioC2015/", "/pub/MiMB", "/docs/", "/pub/RBioinf/foo.pdf", "/developers/how-to/git-mirror/"])
+    assert.equal(status(p), 301, p);
+  // All of them, by path, so that neither status can spread unnoticed.
+  const temporary = Object.fromEntries([
+    ...Object.entries(rs.exact).flatMap(([from, r]) => typeof r === "string" ? [] : [[from, r.status]]),
+    ...rs.prefix.filter((r) => r.status).map((r) => [r.from, r.status]),
+  ]);
+  const versions = Array.from({ length: 16 }, (_, i) => `3.${i + 10}`); // 3.10 to 3.25, as gen-redirects.ts
+  assert.deepEqual(temporary, Object.fromEntries([
+    "/BioC2016/", "/BioC2017/", "/bioc2013", "/packages", "/packages/",
+    ...versions.flatMap((v) => [`/packages/${v}/container-binaries/`, `/packages/${v}/container-binaries/src/`]),
+  ].map((from) => [from, 302])));
+});
+
+test("/packages/ redirects to the BiocViews page, like master (issue #140)", () => {
+  const to = { to: "/packages/release/BiocViews.html#___Software", status: 302 };
+  assert.deepEqual(redirectFor("/packages/", redirects as Redirects), to);
+  assert.deepEqual(redirectFor("/packages", redirects as Redirects), to);
+  // Exact: nothing below /packages/ goes with it.
+  for (const p of ["/packages/limma", "/packages/release/", "/packages/release/bioc/html/limma.html", "/packages/stats"])
+    assert.equal(redirectFor(p, redirects as Redirects), null, p);
+});
+
+test("redirects.json is what gen-redirects.ts makes of the .htaccess snapshot", () => {
+  const dir = mkdtempSync(join(tmpdir(), "redirects-"));
+  try {
+    const at = (p: string) => new URL(p, import.meta.url).pathname;
+    execFileSync(process.execPath, [at("./gen-redirects.ts"), at("../inventory/htaccess-20260730.conf"), join(dir, "r.json")], { stdio: "pipe" });
+    assert.equal(readFileSync(join(dir, "r.json"), "utf8"), readFileSync(at("./src/redirects.json"), "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("query strings are logged bounded, so one crawler cannot blind the log", () => {
@@ -966,7 +1141,7 @@ test("container-binaries names are aliases to a Linux directory (ADR 0018)", () 
     assert.equal(linuxBinaryPath(p, linuxBinaries), null, p);
   }
   assert.equal(
-    redirectFor("/packages/3.24/container-binaries/bioconductor_docker/src/contrib/PACKAGES.gz", redirects),
+    redirectFor("/packages/3.24/container-binaries/bioconductor_docker/src/contrib/PACKAGES.gz", redirects as Redirects)?.to,
     "https://storage.googleapis.com/bioconductor-packages/3.24/container-binaries/bioconductor_docker/src/contrib/PACKAGES.gz",
   );
 });
@@ -1059,6 +1234,25 @@ test("dev config: follows site/dev, routes every path to the build, no mirror fa
   assert.deepEqual(requestKeys("/packages/3.23/bioc/src/contrib/PACKAGES", LINKS, dev.routes, "abc123", dev).mirror, []);
   // No pointer yet: nothing at all.
   assert.deepEqual(requestKeys("/help/faq", LINKS, dev.routes, null, dev).keys, []);
+});
+
+test("version files: the build's without a mirror fallback, the mirror's copy with one (issue #198)", () => {
+  const [prod, dev] = [siteConfig(), siteConfig("dev")];
+  for (const f of ["bioc-version", "bioc-devel-version"]) {
+    const d = requestKeys(`/${f}`, LINKS, dev.routes, "abc123", dev);
+    assert.deepEqual(d.keys, [`site/abc123/${f}`]);
+    assert.deepEqual(d.lookup, d.keys); // edge-cached per build
+    assert.deepEqual(requestKeys(`/${f}`, LINKS, dev.routes, null, dev).keys, []);
+    // The build uploads them without a type, and an extensionless key is otherwise HTML.
+    assert.equal(contentType(`site/abc123/${f}`), "text/plain; charset=utf-8");
+    // Production: the lookup it had, which never reaches the build's copy.
+    const p = requestKeys(`/${f}`, LINKS, PROD_ROUTES, "abc123", prod);
+    assert.deepEqual(p.keys, [`site/abc123/${f}.html`, `site/abc123/${f}/index.html`, `${f}.html`, `${f}/index.html`, f]);
+    assert.deepEqual(p.lookup, [`site/abc123/${f}.html`, `site/abc123/${f}/index.html`, f]);
+  }
+  assert.deepEqual(requestKeys("/help/bioc-version", LINKS, dev.routes, "abc123", dev).keys, [
+    "site/abc123/help/bioc-version.html", "site/abc123/help/bioc-version/index.html",
+  ]);
 });
 
 test("dev config: releases up to 3.22 resolve from the archive (ADR 0017)", () => {
@@ -1262,4 +1456,57 @@ test("registry files: Range, 304 and HEAD without reading the bytes, index files
   assert.equal(idx304.res.status, 304);
   assert.equal((await fetchReg(bucket, "/packages/3.24/bioc/VIEWS"))!.res.status, 200);
   assert.equal(await fetchReg(bucket, "/packages/3.24/bioc/bin/windows/contrib/4.6/PACKAGES"), null);
+});
+
+// ---------- package documents (src/docs.ts) ----------
+
+test("docsTarget: the paths bioconductor.org has, for the versions the registry publishes", () => {
+  assert.deepEqual(docsTarget("/packages/3.24/bioc/vignettes/limma/inst/doc/intro.html", VS),
+    { repo: "3.24/bioc", pkg: "limma", files: ["inst/doc/intro.html"], text: false });
+  assert.equal(docsTarget("/packages/release/data/experiment/vignettes/x.y/inst/doc/fig/a.png", VS)?.repo, "3.24/data/experiment");
+  assert.deepEqual(docsTarget("/packages/devel/bioc/news/limma/NEWS", VS),
+    { repo: "3.25/bioc", pkg: "limma", files: ["NEWS.md", "inst/NEWS.md", "NEWS", "inst/NEWS"], text: true });
+  assert.deepEqual(docsTarget("/packages/3.24/bioc/licenses/limma/LICENCE", VS)?.files[0], "LICENCE");
+  for (const p of [
+    "/packages/3.22/bioc/vignettes/limma/inst/doc/intro.html",   // the frozen archive
+    "/packages/9.99/bioc/vignettes/limma/inst/doc/intro.html",
+    "/packages/3.24/bioc/vignettes/limma/inst/doc/../../DESCRIPTION",
+    "/packages/3.24/bioc/vignettes/limma/inst/doc/",
+    "/packages/3.24/bioc/vignettes/limma/build/vignette.rds",
+    "/packages/3.24/bioc/news/limma/NEWS.Rd",
+    "/packages/3.24/bioc/news/limma/constructor",
+    "/packages/3.24/bioc/manuals/limma/man/limma.pdf",           // rendered, not stored (#353)
+    "/packages/3.24/bioc/html/limma.html",
+  ]) assert.equal(docsTarget(p, VS), null, p);
+});
+
+test("docsKeys: by the package's current source, the newest when two are there; none without one", async () => {
+  const at = (key: string, sha: string, day: number) => ({ key, uploaded: new Date(2026, 11, day), customMetadata: { sha256: sha } });
+  const [A, B] = ["a".repeat(64), "b".repeat(64)];
+  const objects = [at("pkg/3.24/bioc/src/contrib/limma_3.61.0.tar.gz", A, 1), at("pkg/3.24/bioc/src/contrib/limma_3.61.1.tar.gz", B, 2),
+    at("pkg/3.24/bioc/src/contrib/limmaGUI_1.0.tar.gz", A, 3), at("pkg/3.24/bioc/src/contrib/bad_1.0.tar.gz", "nope", 3)];
+  const bucket = { list: async ({ prefix, include }: { prefix: string; include: string[] }) => {
+    assert.deepEqual(include, ["customMetadata"], "without it R2 returns no metadata");
+    return { objects: objects.filter((o) => o.key.startsWith(prefix)) };
+  } } as unknown as R2Bucket;
+  const keys = (pkg: string) => docsKeys(bucket, docsTarget(`/packages/3.24/bioc/licenses/${pkg}/LICENSE`, VS)!);
+  assert.deepEqual(await keys("limma"), [`docs/${B}/LICENSE`, `docs/${B}/LICENSE.md`, `docs/${B}/LICENCE`]);
+  assert.deepEqual(await keys("limmaG"), []);
+  assert.deepEqual(await keys("bad"), []);
+});
+
+test("unwantedScript: r-universe's own script, its analytics and polyfill.io, by host", () => {
+  for (const s of ["https://r-universe.dev/static/article.js", "https://plausible.io/js/x.js", "https://polyfill.io/v3/polyfill.min.js?features=es6",
+    "//cdn.polyfill.io/v2/polyfill.min.js"]) assert.equal(unwantedScript(s), true, s);
+  for (const s of ["https://cdnjs.cloudflare.com/ajax/libs/jquery/3.6.0/jquery.slim.js", "libs/r-universe.dev/a.js", "https://notpolyfill.io/a.js", "http://["])
+    assert.equal(unwantedScript(s), false, s);
+});
+
+test("docType: web files the registry stored without a type get theirs; the rest keep what they have", () => {
+  const raw = "application/octet-stream";
+  assert.equal(docType("/a/inst/doc/x.css", raw), "text/css; charset=utf-8");
+  assert.equal(docType("/a/inst/doc/fig.SVG", raw), "image/svg+xml");
+  assert.equal(docType("/a/inst/doc/x.jpg", raw), "image/jpeg");
+  assert.equal(docType("/a/inst/doc/x.bam", raw), raw);
+  assert.equal(docType("/a/inst/doc/x.html", "text/html; charset=utf-8"), "text/html; charset=utf-8");
 });

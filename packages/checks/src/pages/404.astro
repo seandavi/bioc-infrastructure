@@ -1,8 +1,9 @@
 ---
 import Base from "../layouts/Base.astro";
+import { SITE } from "../lib.ts";
 const base = import.meta.env.BASE_URL;
 ---
 <Base title="Not found">
   <h1>Not found</h1>
-  <p>No page here. A package that is new since the last build won't have a page yet. <a href={base}>Start from the branches</a>.</p>
+  <p>No page here. A package that is new since the last build won't have a page yet. <a href={base}>Search every branch and repository</a>, or see the <a href={`${SITE}/checkResults/`}>legacy build reports</a>.</p>
 </Base>

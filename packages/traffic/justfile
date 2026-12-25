@@ -67,15 +67,21 @@ stats-upload *args:
       --header-upload 'Content-Type: text/javascript' --stats-one-line -v {{args}}
 
 rollups := env("BIOC_ROLLUPS", "/data/davsean/bioc-traffic-rollups")
-# A shared, busy host: cap DuckDB, spill to /data rather than /tmp.
-rollup_limits := "SET memory_limit = '32GB'; SET threads = 16; SET temp_directory = '/data/davsean/tmp/duckdb-rollups';"
+# A shared, busy host: cap DuckDB, spill to /data rather than /tmp. build_side_probe_side: DuckDB
+# misjudges classified_access_v1's joins and hashes every request instead of the per-address
+# features: 1.4-1.9 GB per day of logs, spilled to disk once the window is long. Off, the
+# right-hand side is hashed, which is the small one in every rollup join.
+rollup_limits := "SET memory_limit = '32GB'; SET threads = 16; SET temp_directory = '/data/davsean/tmp/duckdb-rollups'; SET disabled_optimizers = 'build_side_probe_side';"
 
 # <tier>.parquet is the whole tier, <tier>.json its overall series and window totals, both
 # written aside and renamed so a reader never sees a partial file. minute recomputes its 6 h;
 # hour and day recompute only what upstream can have changed (rollup_late in
 # sql/rollup_tier.sql, or from yesterday with --since-yesterday, which the daily run uses after
-# the re-seal) and keep the rest. --full rebuilds the tier: after a classifier version bump or
-# a fix. `day` also runs rollup-overall and rollup-clients.
+# the re-seal) and keep the rest, in the stored tier's rule_version. --full rebuilds the tier
+# in the version rollup_rule_version names (day v1, the others v0): after a classifier version
+# bump or a fix. A v1 tier ends at the last UTC midnight, a v0 one now. day --full stops before it
+# writes anything if no complete UTC day has a request: the empty tier would count as v0.
+# `day` also runs rollup-overall and rollup-clients.
 # Dashboard rollups (#10, #19): just rollup minute|hour|day [--full|--since-yesterday]
 rollup tier mode="":
     #!/usr/bin/env bash
@@ -85,14 +91,21 @@ rollup tier mode="":
     case "{{tier}} {{mode}}" in
       "minute ")
         rows="FROM rollup_tier('minute', getvariable('t0'), getvariable('t1'))"
-        ti="NULL" ;;
+        ti="NULL"; version="rollup_rule_version('minute')" ;;
       "hour --full" | "day --full")
         rows="FROM rollup_tier('{{tier}}', getvariable('t0'), getvariable('t1'), per_bucket := true)"
-        ti="NULL" ;;
+        ti="NULL"; version="rollup_rule_version('{{tier}}')"
+        # A full run has no ti; setting it is the last thing before the first file is written.
+        [ {{tier}} = hour ] || ti="CASE WHEN NOT EXISTS (FROM access WHERE production
+            AND access_in_days_(year, month, date, CAST(getvariable('t0') AS DATE),
+                                CAST(getvariable('t1') AS DATE) - 1))
+          THEN error('no requests in any complete UTC day from ' || getvariable('t0') || ' to '
+                     || getvariable('t1') || ': day tier not rebuilt') END" ;;
       "hour " | "day " | "hour --since-yesterday" | "day --since-yesterday")
         [ -f "$out.parquet" ] || { echo "no $out.parquet: run with --full first" >&2; exit 1; }
         rows="FROM rollup_merge('{{tier}}', '$out.parquet', getvariable('t0'), getvariable('ti'),
-                                getvariable('t1'))"
+                                getvariable('t1'), getvariable('version'))"
+        version="rollup_stored_version('$out.parquet')"
         since="NULL"
         [ -z "{{mode}}" ] || since="date_trunc('day', getvariable('t1')) - INTERVAL 1 DAY"
         ti="rollup_start('{{tier}}', getvariable('t0'), getvariable('t1'),
@@ -111,15 +124,20 @@ rollup tier mode="":
       note="'Window rows (t null) sum the per-t rows. Top-N is per t, so page, referrer, '
             || 'ua_family and package window values are approximate: a value never in the top N '
             || 'of any single t is in (other). clients is null there on purpose: distinct '
-            || 'clients do not add. Exact window clients: window_clients.json.'"
+            || 'clients do not add. Exact window clients: window_clients.json.'
+            || CASE getvariable('version') WHEN 'v0' THEN ''
+                    ELSE ' Whole UTC days only: today has no row until it is over.' END"
     fi
     just duckdb -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c "
-      SET VARIABLE t1 = now() AT TIME ZONE 'UTC';
+      SET VARIABLE now = now() AT TIME ZONE 'UTC';
+      SET VARIABLE version = $version;
+      SET VARIABLE t1 = rollup_end(getvariable('now'), getvariable('version'));
       SET VARIABLE t0 = date_trunc('{{tier}}', getvariable('t1') - rollup_window('{{tier}}'));
       SET VARIABLE ti = $ti;
       COPY ($rows) TO '$out.parquet.tmp' (FORMAT parquet, COMPRESSION zstd);
       COPY (SELECT '{{tier}}' AS grain, getvariable('t0') AS window_start,
-                   getvariable('t1') AS generated_at, client_class_rule_version() AS rule_version,
+                   getvariable('now') AS generated_at,
+                   rollup_stored_version('$out.parquet.tmp') AS rule_version,
                    $note AS note,
                    (SELECT list(r) FROM (SELECT * EXCLUDE (rule_version)
                                          FROM (FROM read_parquet('$out.parquet.tmp')
@@ -131,18 +149,27 @@ rollup tier mode="":
     if [ {{tier}} = day ]; then just rollup-overall; just rollup-clients; fi
 
 # window_clients.parquet + .json, since the hour and day tiers' window rows have no clients.
-# One 90 d scan (per_client as in rollup_tier); `just rollup day` runs it.
-# Exact distinct clients over the 30 d and 90 d tier windows, overall and per client_class
-rollup-clients:
+# One 30 d and one 90 d scan; `just rollup day` runs it. The day rows are in the stored day
+# tier's rule_version, so the two change version together; v0 if there is no stored day tier.
+# Naming a version is for measuring v1 before the switch (README).
+# Exact distinct clients over the 30 d and 90 d tier windows, overall and per client_class: just rollup-clients [v1]
+rollup-clients version="":
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p {{rollups}}
     out={{rollups}}/window_clients
+    version="'v0'"
+    [ ! -f {{rollups}}/day.parquet ] || version="rollup_stored_version('{{rollups}}/day.parquet')"
+    [ -z "{{version}}" ] || version="'{{version}}'"
     just duckdb -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c "
-      SET VARIABLE t1 = now() AT TIME ZONE 'UTC';
-      COPY (FROM rollup_window_clients(getvariable('t1')))
+      SET VARIABLE now = now() AT TIME ZONE 'UTC';
+      SET VARIABLE version = $version;
+      COPY (FROM rollup_window_clients('day', rollup_end(getvariable('now'), getvariable('version')),
+                                       version := getvariable('version'))
+            UNION ALL
+            FROM rollup_window_clients('hour', getvariable('now')))
         TO '$out.parquet.tmp' (FORMAT parquet, COMPRESSION zstd);
-      COPY (SELECT getvariable('t1') AS generated_at,
+      COPY (SELECT getvariable('now') AS generated_at,
                    (SELECT list(r) FROM read_parquet('$out.parquet.tmp') r) AS rows)
         TO '$out.json.tmp' (FORMAT json);"
     mv "$out.parquet.tmp" "$out.parquet"
@@ -170,6 +197,16 @@ rollup-overall:
         TO '$out.json.tmp' (FORMAT json);"
     mv "$out.parquet.tmp" "$out.parquet"
     mv "$out.json.tmp" "$out.json"
+
+# What made a spike: requests by ASN, UA family and path in a window of at most a day (UTC),
+# against the same clock time on the 7 days before. baseline is the mean of those days, fold is
+# requests / baseline, and each dimension lists the 15 values that grew most, by requests.
+# Aggregates only; paths and user agents show # for every number (sql/spike.sql). AS names are DB-IP's: credit them if you publish the output.
+# Top ASNs, UA families and paths in a window vs its baseline: just spike '2026-12-22 14:00' '2026-12-22 15:00'
+spike from to:
+    @just duckdb -markdown -c "{{rollup_limits}}" -c ".read sql/rollup_tier.sql" -c ".read sql/spike.sql" \
+      -c "CREATE TEMP TABLE spike_hits AS FROM spike_window(TIMESTAMP '{{from}}', TIMESTAMP '{{to}}')" \
+      -c "FROM spike('spike_hits')"
 
 # Copy the rollups to R2 (the private bucket; nothing here is public)
 rollup-upload:

@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
+import { gzip } from "./compress.ts";
 
 // Build-relevant fields only: full body is ~70MB and includes volatile fields
 // (_score, _stars) that would make the digest churn on every poll.
@@ -58,11 +59,13 @@ export async function poll(env: Pick<Env, "BUCKET">, sql: Sql, universe: string,
     order by obs_ts desc, seen_at desc limit 1`;
   if (newest?.digest === digest) return { status: "unchanged", digest };
   const ts = new Date().toISOString();
-  // The current registry's key shape, so its archive copies into the same prefix.
-  const key = `obs/${universe}/dt=${ts.slice(0, 10)}/${ts}-${digest.slice(0, 12)}.json`;
-  await env.BUCKET.put(key, body, { httpMetadata: { contentType: "application/json" } });
+  // The current registry's key shape, so its archive copied into the same prefix, and gzipped
+  // since #182: a .gz key, which S3-API readers decompress by name. The digest stays the raw
+  // body's, so a snapshot archived plain before is not archived again.
+  const key = `obs/${universe}/dt=${ts.slice(0, 10)}/${ts}-${digest.slice(0, 12)}.json.gz`;
+  await env.BUCKET.put(key, await gzip(body), { httpMetadata: { contentType: "application/json" } });
   await sql`insert into observations (universe, digest, obs_ts, r2_key) values (${universe}, ${digest}, ${ts}, ${key})
     on conflict (universe, digest) do update set obs_ts = excluded.obs_ts, r2_key = excluded.r2_key,
-      seen_at = now(), processed_at = null, recorded_at = null`;
+      seen_at = now(), processed_at = null, recorded_at = null, waiting_at = null`;
   return { status: "archived", digest, key };
 }

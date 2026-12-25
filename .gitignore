@@ -6,7 +6,8 @@ _site/
 ._*
 .DS_Store
 ci-inventory.md
-packages/docs/dns/verify.log
+notes/ops/dns/verify.log
+notes/ops/ci-inventory.md
 # Local working sources for proposals (grant PDFs, vendor material); not published.
 search-proposal/
 __pycache__/

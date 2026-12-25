@@ -1,6 +1,9 @@
 // Pure helpers for the check pages: no fetch, no DOM. Used at build time and by the job page.
 
 export const REGISTRY = "https://bioc-registry-next.seandavi.workers.dev";
+// Where BiocManager::install() gets packages today. The registry's own repositories are separate,
+// so what the registry has not published may still be there.
+export const SITE = "https://bioconductor.org";
 
 // Repositories as checks.json names them, and as a URL segment.
 export const REPOS = ["bioc", "data/annotation", "data/experiment", "workflows", "books"] as const;
@@ -44,11 +47,67 @@ export const worst = (jobs: Pick<Job, "check">[]) =>
 
 // ---------- configs ----------
 
+// A source PACKAGES index as package -> version. Throws when it holds none: an error page served
+// as a 200 must not read as an empty repository.
+export function sourceVersions(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const stanza of text.split(/\r?\n\s*\r?\n/)) {
+    const name = /^Package: *(\S+)/m.exec(stanza)?.[1], version = /^Version: *(\S+)/m.exec(stanza)?.[1];
+    if (name && version) out.set(name, version);
+  }
+  if (!out.size) throw new Error("PACKAGES lists no packages");
+  return out;
+}
+
+// Where bioconductor.org lists a package among one version's repositories: null when it lists it
+// nowhere, undefined when that is not known because an index is missing. The registry can file a
+// package under another repository than bioconductor.org does, so its own is only looked at first.
+export function onSite(indexes: { repo: string; live: Map<string, string> | null }[], pkg: string, repo: string) {
+  const at = [...indexes].sort((a, b) => Number(b.repo === repo) - Number(a.repo === repo)).find((t) => t.live?.has(pkg));
+  if (at) return { repo: at.repo, version: at.live!.get(pkg)! };
+  return indexes.some((t) => !t.live) ? undefined : null;
+}
+
+// The legacy report of a repository's newest build, or of one package in it.
+export const legacyReport = (version: string, repo: string, pkg?: string) =>
+  `${SITE}/checkResults/${version}/${slug(repo)}-LATEST/${pkg ? `${pkg}/` : ""}`;
+
+// A package's own page on bioconductor.org, given the repository bioconductor.org files it under.
+// Books have theirs elsewhere.
+export const landingPage = (version: string, repo: string, pkg: string) =>
+  repo === "books" ? `${SITE}/books/${version}/${pkg}/` : `${SITE}/packages/${version}/${repo}/html/${pkg}.html`;
+
+// ---------- finding a package ----------
+
+// packages.json, as this site's build writes it.
+export type PackageIndex = { branch: string; repo: string; packages: string[] }[];
+export type Hit = { pkg: string; branch: string; repo: string };
+
+// Packages whose name contains the text, whatever its case: the exact name first, then names that
+// start with it, then the rest, each by name with its branches together. An empty text finds nothing.
+export function searchPackages(index: PackageIndex, text: string): Hit[] {
+  const q = text.trim().toLowerCase();
+  if (!q) return [];
+  const rank = (pkg: string) => { const n = pkg.toLowerCase(); return n === q ? 0 : n.startsWith(q) ? 1 : 2; };
+  return index.flatMap(({ branch, repo, packages }) =>
+    packages.filter((pkg) => pkg.toLowerCase().includes(q)).map((pkg) => ({ pkg, branch, repo })))
+    .sort((a, b) => rank(a.pkg) - rank(b.pkg) || a.pkg.localeCompare(b.pkg));
+}
+
+// An address's query string with these parameters set, or removed when empty. Others stay.
+export function withParams(search: string, params: Record<string, string>): string {
+  const p = new URLSearchParams(search);
+  for (const [k, v] of Object.entries(params)) if (v) p.set(k, v); else p.delete(k);
+  return p.size ? `?${p}` : "";
+}
+
 export type Config =
   | { kind: "platform"; os: "linux" | "macos" | "windows"; line: "oldrel" | "release" | "devel"; arch: "x86_64" | "arm64" }
   | { kind: "source" | "bioccheck" | "wasm" | "other" };
 
-export function parseConfig(config: string): Config {
+// A pushed build's setup job has no config.
+export function parseConfig(config: string | null): Config {
+  if (!config) return { kind: "other" };
   const m = /^(linux|macos|windows)-(oldrel|release|devel)-(x86_64|arm64)$/.exec(config);
   if (m) return { kind: "platform", os: m[1] as never, line: m[2] as never, arch: m[3] as never };
   if (config === "source") return { kind: "source" };
@@ -75,11 +134,30 @@ export function shortConfig(config: string): string {
   return { source: "src", bioccheck: "Bioc\nCheck", wasm: "wasm", other: config }[c.kind];
 }
 
+// A config by the name a reader knows, without its R line: the pages show one line only.
+export function configName(config: string | null): string {
+  const c = parseConfig(config);
+  if (c.kind === "platform") return `${{ linux: "Linux", macos: "macOS", windows: "Windows" }[c.os]} ${c.arch}`;
+  return { source: "source", bioccheck: "BiocCheck", wasm: "wasm", other: config ?? "setup" }[c.kind];
+}
+
+// The accessible name of a cell's link, whose own text is only a mark: "AMARETTO, Linux x86_64,
+// ERROR, gating".
+export const jobName = (pkg: string, j: Pick<Job, "config" | "check" | "gating">) =>
+  [pkg, configName(j.config), j.check ?? "no verdict", ...(j.gating ? ["gating"] : [])].join(", ");
+
 // The pages show a version's own R line only: a platform job counts when its R minor version is
 // the gating R (3.25: 4.7). Source, BiocCheck and wasm stay whatever R they ran on, since
 // r-universe runs them on one R line for every branch.
-export const onGatingR = (j: Pick<Job, "config" | "r">, gatingR: string | null) =>
+export const onGatingR = (j: { config: string | null; r: string | null }, gatingR: string | null) =>
   parseConfig(j.config).kind !== "platform" || !gatingR || j.r?.split(".").slice(0, 2).join(".") === gatingR;
+
+// A job page's other configs: those that count for this Bioconductor version, and platform jobs
+// that ran on another R line.
+export function siblingGroups<T extends Pick<Job, "config" | "r">>(siblings: T[], gatingR: string | null) {
+  const sorted = [...siblings].sort((a, b) => configKey(a.config).localeCompare(configKey(b.config)));
+  return { main: sorted.filter((s) => onGatingR(s, gatingR)), other: sorted.filter((s) => !onGatingR(s, gatingR)) };
+}
 
 // ---------- a package's standing ----------
 
@@ -87,9 +165,52 @@ export const onGatingR = (j: Pick<Job, "config" | "r">, gatingR: string | null) 
 export const upstream = (p: Pkg) => p.jobs.find((j) => j.version)?.version ?? p.gate?.version ?? null;
 export const sourceJob = (p: Pkg) => p.jobs.find((j) => j.config === "source");
 
+// The failed job to open first. The source job comes before any platform, gating or not: when it
+// fails, even if only on the vignettes, r-universe reports the whole build as failed, which the gate
+// turns down. Then the worst gating job. Never an advisory job.
+export function firstFailure(p: Pkg): Job | null {
+  const source = sourceJob(p);
+  if (source && sev(source.check) >= 3) return source;
+  return p.jobs.filter((j) => j.gating && sev(j.check) >= 3).sort((a, b) => sev(b.check) - sev(a.check))[0] ?? null;
+}
+
+// A failed rule in words, only from what the gate recorded then: its detail names the R line it
+// judged, and a family can fail while one of its platforms passed.
+const refusal = ({ rule, detail = "failed" }: Reason) =>
+  rule === "build-status" ? `the build's status was "${detail}", not "success"`
+  : rule === "families" ? detail.replace("no family", "no platform family")
+  : rule === "source-check" ? `its check on Linux did not pass (${detail})`
+  : rule === "deps" ? `it ${detail.replace(/^needs/, "needed").replace("which is not in this repository", "which was not in the new registry")}`
+  : `${rule}: ${detail}`;
+
+// What is wrong with a package, in the order a maintainer should read it: why the gate turned its
+// version down, then the failed builds to look at. The gate's record names no job, and a job of the
+// same version may be a rebuild from after the decision, so no job is ever given as its reason.
+export type Problem = { text: string; job?: number; link?: string };
+export function problems(p: Pkg): Problem[] {
+  const out: Problem[] = [], g = p.gate?.propagate === false ? p.gate : null;
+  if (g) out.push({ text: `The gate turned down ${g.version} on ${g.decided_at.slice(0, 10)}: ${g.reasons.filter((r) => !r.ok).map(refusal).join("; ")}.` });
+  const f = p.failure, shown = p.jobs.find((j) => j.commit);
+  if (f) {
+    // r-universe also rebuilds a commit it built before, so this need not be a newer commit.
+    const rebuilt = p.jobs.some((j) => j.commit === f.commit);
+    const at = `${f.version} (${f.commit?.slice(0, 7)})`;
+    const what = !shown ? `build of ${at}` : `${rebuilt ? "later build of the same commit" : "newer commit"}, ${at},`;
+    const below = !shown ? "" : `, so the results below are for ${rebuilt ? "the build before it" : `${shown.version} (${shown.commit!.slice(0, 7)})`}`;
+    out.push({ text: `${g ? "Separately, a" : "A"} ${what} failed on ${f.config} and left no package to check${below}.`,
+      job: f.job, link: "Open the failed job" });
+  }
+  const j = firstFailure(p);
+  if (j?.job) out.push({
+    text: `${g ? "Separately, in" : "In"} the results below, ${j.config === "source" ? "the source job" : "a gating job"} failed.${g ? " The gate may have judged another run." : ""}`,
+    job: j.job, link: `Open the ${configName(j.config)} job (${j.check})` });
+  return out;
+}
+
 export type Standing = "current" | "blocked" | "never" | "behind";
-// current: users get what upstream built; blocked: a newer version failed the gate, users keep an
-// older one; never: nothing published in this version; behind: newer upstream, no gate decision yet.
+// All about the registry, not bioconductor.org. current: it has what upstream built; blocked: a
+// newer version failed the gate, so it keeps an older one; never: it has published nothing in this
+// version; behind: newer upstream, no gate decision yet.
 export function standing(p: Pkg): Standing {
   if (!p.published) return "never";
   const up = upstream(p);
@@ -111,8 +232,8 @@ export function tags(p: Pkg): string[] {
 export function note(p: Pkg): string {
   const up = upstream(p);
   switch (standing(p)) {
-    case "never": return p.gate?.propagate === false ? "never propagated here" : "not published here";
-    case "blocked": return `stuck on ${p.published!.version}; ${up} failed the gate`;
+    case "never": return p.gate?.propagate === false ? `${p.gate.version} failed the gate` : "not in the new registry";
+    case "blocked": return `new registry keeps ${p.published!.version}; ${up} failed the gate`;
     case "behind": return `${up} not gated yet`;
     default: return p.failure ? `newer ${p.failure.version} failed on ${p.failure.config}` : "up to date";
   }
@@ -176,8 +297,9 @@ export const VERDICT_HELP: Record<string, string> = {
 
 // The propagation gate's rules, as packages/registry-next's gate names them.
 export const RULE_HELP: Record<string, string> = {
-  "build-status": "r-universe built the package: the source tarball exists.",
-  families: "At least one platform family passed every gating job: Linux (source and Linux x86_64), Windows x86_64 or macOS arm64, on the gating R line. Only passing families get binaries.",
+  "build-status": "The builder reported the whole build as a success. r-universe reports a failure when the source job fails, even if only on the vignettes.",
+  "source-check": "R CMD check of the source package on Linux x86_64 passed, on the gating R line. Every binary goes by its own check; a platform that fails keeps its last binary that passed.",
+  families: "The rule before source-check: at least one platform family passed every gating job on the gating R line.",
   bioccheck: "BiocCheck's verdict. Advisory: shown, never blocking.",
   "version-parse": "The version is a valid R package version.",
   "version-gate": "The version is newer than the one users get now. A package never goes backwards.",
@@ -192,12 +314,14 @@ export const RULE_HELP: Record<string, string> = {
 export const HELP = {
   gate: "Gating jobs decide whether a new version reaches users. A config gates when it decides a platform family (source and Linux x86_64, Windows x86_64, macOS arm64) and runs on this version's gating R line. Other configs are advisory.",
   gatingR: "The R version this Bioconductor version's gate judges. Linux, macOS and Windows results are shown for this R only; source, BiocCheck and wasm are shown whatever R they ran on.",
-  published: "Packages users can install from this repository now.",
-  blocked: "Upstream has a newer version, the gate turned it down, so users keep an older one.",
-  never: "Built by r-universe, but no version has ever passed the gate in this Bioconductor version.",
+  live: "Packages in bioconductor.org's own source index when this page was built. This is what BiocManager::install() uses today.",
+  published: "Packages the new registry has published. It is a pilot and separate from bioconductor.org, where users still get their packages.",
+  blocked: "Upstream has a newer version, the gate turned it down, so the new registry keeps an older one. These packages are also counted as in the new registry.",
+  never: "The new registry has published no version of these for this Bioconductor version. bioconductor.org may still have them.",
   srcfail: "The source build failed, so there is no tarball to check or install.",
   newer: "The maintainer's latest commit failed before producing a build; the results shown are for the last build that worked.",
-  usersGet: "The version installed by BiocManager::install() from this repository.",
+  usersGet: "The source version bioconductor.org listed when this page was built. This is what BiocManager::install() uses today.",
+  registry: "The newest version the new registry has published. The registry is a pilot: BiocManager::install() does not use it yet.",
   upstream: "The version r-universe last built from the package's git branch.",
   share: "Each bar is one config: how the packages it built ended, as a share of all it built.",
   cells: "One cell per package and config, linked to that job. Outlined cells gate. OK passed; N note; W warning; E error; F failed; · not built.",
@@ -205,5 +329,5 @@ export const HELP = {
   wasm: "WebAssembly build for webR. Advisory.",
   checkOutput: "The ERROR, WARNING and NOTE sections of 00check.log, worst first, from the check artifact copied before GitHub expires it.",
   buildEnv: "The container image and every dependency version installed for this job, read from its log. Changed versions since the last passing job of the same config are highlighted: a likely cause when a package starts failing without a commit.",
-  siblings: "The same package version on every other config. The outlined one is this job.",
+  siblings: "The newest results for the same package version: platforms on the R version this Bioconductor version is checked on, plus source, BiocCheck and wasm on whatever R they ran on. The outlined one is this job.",
 } as const;

@@ -1,5 +1,6 @@
 // Build record v2 (#288), what a builder pushes (push.ts), and the allowlist of builders: which
-// workflow may push, and how far its records are trusted. Pure.
+// workflow may push, and how far its records are trusted. Pure. The docs site's build-record page
+// describes every field and limit here: change it in the same pull request.
 // This z, so that /openapi.json can name RecordV2 whichever module loads first.
 import { z } from "@hono/zod-openapi";
 import { R_PKG } from "./gate.ts";
@@ -64,6 +65,10 @@ export const RecordV2 = z.looseObject({
   .refine((r) => new Set(recordFiles(r).map((f) => `${f.sha256} ${f.size_bytes}`)).size === new Set(recordFiles(r).map((f) => f.sha256)).size,
     "a record gives one sha256 two sizes");
 export type RecordV2 = z.infer<typeof RecordV2>;
+// The Bioconductor branch a record's build is of, whose version is build_runs.bioc_version: null when it
+// names none. fillBuildVersions() (builds.ts) reads the same two fields.
+export const recordBranch = (rec: RecordV2): string | null =>
+  rec.source.branch ?? (typeof rec.bioc_branch === "string" ? rec.bioc_branch : null);
 
 export type Run = { id: number; run_attempt: number };
 

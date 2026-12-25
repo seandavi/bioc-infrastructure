@@ -501,11 +501,189 @@ join cas_objects c on c.sha256 = p.src_sha256
 where p.superseded_at is null;
 `,
   },
+  {
+    id: "0021_retention",
+    sql: `
+-- What the retention queries need (retention.ts, #386). Columns and unchecked constraints only: no table is
+-- read or rewritten under its lock (0022 does the reading), and the Worker of before runs on it.
+-- The Bioconductor version of a pushed build's branch, null while no version is known for it. The cron fills
+-- it where it is null (fillBuildVersions(), builds.ts): the rows of before, and those the Worker of before
+-- still writes.
+alter table build_runs add column bioc_version text;
+-- A file that retention deleted: the row stays and says when, its sha256 moves to expired_sha256, and with it
+-- goes the reference that keeps the cas_objects row. (An unfinished build has no build_files rows.)
+alter table build_files alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint build_files_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+alter table published_artifacts alter column sha256 drop not null,
+  add column expired_at timestamptz, add column expired_sha256 text,
+  add constraint published_artifacts_expired_check check (num_nonnulls(sha256, expired_sha256) = 1
+    and (expired_at is null) = (expired_sha256 is null)) not valid;
+-- A capture's size in the bucket, as stored (gzipped); env_bytes, on a log's row, that of the build
+-- environment read from it, null when it named none. Both null for what was stored before this, until
+-- POST /admin/capture-sizes. An expired one stays 'done': it was captured, and 'gone' is lost upstream.
+alter table capture_queue add column bytes bigint, add column env_bytes bigint, add column expired_at timestamptz;
+`,
+  },
+  {
+    id: "0022_retention_online",
+    sql: "",
+    // Who refers to a file, asked for one file at a time. Dropped first, as in 0019.
+    online: [
+      "drop index concurrently if exists build_files_sha256",
+      "create index concurrently build_files_sha256 on build_files (sha256)",
+      "drop index concurrently if exists build_runs_src_sha256",
+      "create index concurrently build_runs_src_sha256 on build_runs (src_sha256)",
+      "alter table build_files validate constraint build_files_expired_check",
+      "alter table published_artifacts validate constraint published_artifacts_expired_check",
+    ],
+  },
+  {
+    id: "0023_job_build",
+    sql: `
+-- A pushed build's jobs are in job_runs too (push.ts, #384), under its builder's id in both builder and
+-- universe, with their outputs in capture_queue as 'done'. This is the build, '<run_id>-<run_attempt>'; null
+-- for r-universe's jobs.
+alter table job_runs add column build_id text;
+`,
+  },
+  {
+    id: "0024_waiting_builds",
+    sql: `
+-- r-universe's builds that pass every rule but deps, and their files, copied while they wait (waiting.ts,
+-- #387). A build is its source package. waiting: that is still so, as of the newest observation. replaced_at:
+-- since when r-universe has shown another build of the package in its place; null while it shows this one.
+create table waiting_builds (
+  bioc_version  text not null,
+  package       text not null,
+  src_sha256    text not null,
+  version       text not null,
+  waiting       boolean not null default true,
+  first_seen_at timestamptz not null default now(),
+  replaced_at   timestamptz,
+  primary key (bioc_version, package, src_sha256)
+);
+-- One row per file: wanted is what r-universe calls it, sha256 the same once it was copied. wanted is the
+-- build's reference to the file, which retention.ts reads: the file can be in cas/ before it is copied.
+create table waiting_files (
+  bioc_version    text not null,
+  package         text not null,
+  src_sha256      text not null,
+  wanted          text not null,
+  sha256          text references cas_objects check (sha256 = wanted),
+  attempts        int not null default 0,
+  next_attempt_at timestamptz not null default now(),
+  last_error      text,
+  primary key (bioc_version, package, src_sha256, wanted),
+  foreign key (bioc_version, package, src_sha256) references waiting_builds on delete cascade
+);
+create index waiting_files_sha256 on waiting_files (sha256);
+-- When the plan that an observation's waiting builds were last recorded from was begun; null while they are
+-- not recorded. Null for the newest one of before this too, which
+-- observe() therefore plans once more: its builds could otherwise be replaced before they were ever listed.
+alter table observations add column waiting_at timestamptz;
+`,
+  },
+  {
+    id: "0025_retention_reports",
+    sql: `
+-- What the cleanup's dry run found (cleanup.ts, #388), a row per run. 'due': what retention.ts says is due, by
+-- class and builder. 'store': cas/ listed and compared with cas_objects over several calls, 'after' being the
+-- last name compared, and 'report' all it found so far. finished_at is null while a run is under way, one at a
+-- time of each kind, and stays null when a 'due' run failed.
+create table retention_reports (
+  id          bigint generated always as identity primary key,
+  kind        text not null check (kind in ('due', 'store')),
+  started_at  timestamptz not null default now(),
+  finished_at timestamptz,
+  after       text,
+  report      jsonb not null
+);
+create unique index retention_reports_open on retention_reports (kind) where finished_at is null;
+`,
+  },
+  {
+    id: "0026_replan",
+    sql: `
+-- Set, to a new value each time, when what the gate goes by changed in the registry itself (planAgain(),
+-- store.ts, #230): the newest observation of the version's universe is then planned again. observe() ends by
+-- setting it back to null, if it is still the value it read before it planned.
+alter table bioc_versions add column replan uuid;
+`,
+  },
+  {
+    id: "0027_unresolvable",
+    sql: `
+-- When setKnownExternal() last replaced a version's external names; null until it next does.
+alter table bioc_versions add column names_at timestamptz;
+-- The current publications whose hard dependencies cannot be resolved (unresolvable.ts, #168), per version
+-- r-universe builds: [{package, version, origin, needs}], null when the version had no external names to check
+-- against. revision and names_at are what was checked, so that nothing is checked twice.
+create table unresolvable (
+  bioc_version text primary key references bioc_versions,
+  revision     bigint not null,
+  names_at     timestamptz,
+  packages     jsonb,
+  checked_at   timestamptz not null default now()
+);
+`,
+  },
+  {
+    id: "0028_repo_writes",
+    sql: `
+-- The repositories whose files are to be written, and are not yet (due.ts, #369). wanted goes up by one in every
+-- transaction that changes what a repository's files show (markDue(), store.ts); written is what it was when the
+-- last whole rewrite began, so the repository is due while wanted is higher. tried_at: when one last began.
+create table repo_writes (
+  bioc_version text not null,
+  repo         text not null,
+  wanted       integer not null default 0,
+  written      integer not null default 0,
+  tried_at     timestamptz,
+  primary key (bioc_version, repo)
+);
+-- One row: until when one cron tick alone may write repository files. No row: no tick has asked yet, so the Worker
+-- of before, which does not ask, may still be writing.
+create table repo_writer (
+  one          boolean primary key default true check (one),
+  leased_until timestamptz not null
+);
+`,
+  },
+  {
+    id: "0029_candidates",
+    sql: `
+-- What a repository index needs to list a waiting build (waiting.ts, #440): {description, binaries}. Null for one
+-- recorded before this, until its universe is next observed.
+alter table waiting_builds add column detail jsonb;
+-- The fields a repository index needs of a pushed build's source package, read from it once it is wanted
+-- (candidates.ts): null until then, {} when it cannot be used.
+alter table build_runs add column description jsonb;
+-- The build of each package that build jobs take dependencies from (candidates.ts): the newest version from any
+-- trusted builder, whatever the gate says. build_id is a pushed build's. since: from when the repository's files had this version, null
+-- until they do; another build of the same version does not change it.
+create table candidates (
+  bioc_version text not null references bioc_versions,
+  package      text not null,
+  version      text not null,
+  builder      text not null,
+  build_id     text,
+  src_sha256   text not null references cas_objects,
+  description  jsonb not null,
+  binaries     jsonb not null,
+  since        timestamptz,
+  primary key (bioc_version, package)
+);
+`,
+  },
 ];
 
-// Applies pending migrations in order, those with `sql` that follow each other in one transaction, under an
-// advisory lock so two callers cannot interleave. An `online` one is run statement by statement, each on
-// its own, and noted once all are done. Returns the ids it applied.
+// Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so
+// two callers cannot interleave. Never several in one: locks kept from one migration to the next deadlocked
+// with the Worker's own queries, which take the same tables in another order (rehearsed 2026-12-23, #392). An
+// `online` one is run statement by statement, each on its own, and noted once all are done. Returns the ids
+// it applied.
 export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
   const applied: string[] = [];
   const pending = async (db: Sql | TransactionSql) => {
@@ -520,16 +698,16 @@ export async function migrate(sql: Sql, list = MIGRATIONS): Promise<string[]> {
       await tx`set local lock_timeout = '5s'`;
       await tx`create table if not exists schema_migrations (
         id text primary key, applied_at timestamptz not null default now())`;
-      const ids: string[] = [];
-      for (const m of await pending(tx)) {
-        if (m.online) break;
-        await tx.unsafe(m.sql);
-        await tx`insert into schema_migrations (id) values (${m.id})`;
-        ids.push(m.id);
-      }
-      return ids;
-    }) as string[];
-    applied.push(...ran);
+      const [m] = await pending(tx);
+      if (!m || m.online) return null;
+      await tx.unsafe(m.sql);
+      await tx`insert into schema_migrations (id) values (${m.id})`;
+      return m.id;
+    }) as string | null;
+    if (ran) {
+      applied.push(ran);
+      continue;
+    }
     const [next] = await pending(sql);
     if (!next) return applied;
     if (!next.online) continue;

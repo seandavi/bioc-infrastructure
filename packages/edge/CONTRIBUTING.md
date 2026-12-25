@@ -14,13 +14,17 @@ Contributions are accepted under the [Apache License 2.0](LICENSE).
 git clone https://github.com/seandavi/bioc-infrastructure
 cd bioc-infrastructure/packages/edge
 ./test-itemize.sh          # sync itemize logic
-./test-sync.sh             # sync.sh end to end, rclone and curl stubbed
+./test-sync.sh             # Linux only: sync.sh end to end, rclone and curl stubbed
 ./test-cutover-diff.sh     # diff tooling
 node --test worker/test.ts # the Worker (Node 22+, native TS)
 cd worker && npm install && npm run typecheck
 ```
 
-CI runs all five. No Cloudflare credentials are needed to contribute — deploys
+CI runs all five, on Linux. `test-sync.sh` runs `sync.sh` itself, which needs GNU `find` and
+bash 4 or later; macOS ships neither, so skip it there and leave it to CI. `test-cf-purge.sh`,
+which CI also runs, needs bash 4 or later but not GNU `find`.
+
+No Cloudflare credentials are needed to contribute — deploys
 are manual and maintainer-only, and `./make-env.sh` exists so that credentials
 never live in the repo.
 
@@ -48,5 +52,5 @@ maintainer (<seandavi@gmail.com>) rather than opening an issue. See the
 Open an [issue](https://github.com/seandavi/bioc-infrastructure/issues). Useful things to
 include: the URL you hit, what you expected, what you got, and the response
 headers (`curl -sI`) if it looks like a caching or routing problem — see the
-[edge cache page](https://seandavi.github.io/bioc-infrastructure/cache.html)
+[edge cache page](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/cache.md)
 for how to read them.

@@ -11,16 +11,18 @@ each package's own `AGENTS.md` or `README.md` covers that package. These rules a
   producer, the consumer and the contract's documentation in the same pull request.
 - **Everything here is public**, and merging to `main` publishes `packages/docs` immediately.
   No credentials or secret values, internal hostnames, or people's informal remarks (ADR
-  0001, `packages/docs/adr/0001-public-docs-site-with-a-publication-boundary.md`).
+  0001, `notes/adr/0001-public-docs-site-with-a-publication-boundary.md`).
 - **One issue tracker: this repository's**, with `area:<package>` labels.
 - **Workflows** are `.github/workflows/<package>-<name>.yml`, path-filtered to their package.
   A workflow that checks out the repository sets `defaults.run.working-directory:
   packages/<package>`; one that doesn't, mustn't.
-- **Deploys follow [ADR 0019](https://seandavi.github.io/bioc-infrastructure/adr/0019-workers-builders-and-content-deploy-on-their-own.html)**
-  (draft, in use). `bioc-site-dev` deploys through Cloudflare Workers Builds on every merge to `main`.
+- **Deploys follow [ADR 0019](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0019-workers-builders-and-content-deploy-on-their-own.md)**
+  (draft, in use). `bioc-site-dev` deploys through Cloudflare Workers Builds on a merge to `main` that
+  changes `packages/edge/worker/`; the `edge / dev check` workflow checks dev once that deploy succeeds.
   Agents may deploy any dev environment without asking. Production Workers are still deployed by
   hand, from a clean checkout of `origin/main`, with `--tag <sha>`, until production follows dev
   (#309). Approval is still needed for migrations, Workflow class changes, DNS, buckets, credentials
   and R2 deletions.
-- **Link ADRs by their published URL**
-  (`https://seandavi.github.io/bioc-infrastructure/adr/…html`), which survives file moves.
+- **The site (`packages/docs`) is for package developers, users and mirror operators; everything else we write down goes in
+  `notes/`**: decisions, incidents, runbooks, plans, records. The rules are in `CONTRIBUTING.md`, "Documentation". Link to a note by its
+  path in the repository, or by its GitHub URL from elsewhere; `python3 notes/check-links.py` must pass.

@@ -1,8 +1,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral } from "./capture.ts";
+import { OutOfSubrequests, buildManifest, captureLog, drain, fetchCheckLogs, isLogEntry, logBuild, metered, parseZipCentral, withoutLongLines } from "./capture.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
+import { randomBytes } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import { PART_BYTES, putGzipStream } from "./compress.ts";
 
 const db = await testDb();
 after(() => db.close());
@@ -60,6 +63,15 @@ const JOB_LOG = [
   "2026-07-31T12:44:01.9Z * DONE (abind)",
 ].join("\n");
 
+test("withoutLongLines drops the long lines and keeps the rest as it was", () => {
+  const cases: [string, string][] = [["", ""], ["ab\n\ncd", "ab\n\ncd"], ["long\nab\n", "ab\n"], ["ab\nlong\ncd", "ab\ncd"],
+    ["ab\nlong", "ab\n"], ["long\nlong\nabc\nlong\n", "abc\n"], ["long", ""]];
+  for (const [text, want] of cases) assert.equal(withoutLongLines(text, 3), want, JSON.stringify(text));
+  const empty = "\n".repeat(16_000_000), before = process.memoryUsage().heapUsed;
+  assert.equal(withoutLongLines(empty).length, empty.length);
+  assert.ok(process.memoryUsage().heapUsed - before < 32_000_000, "millions of lines are not listed");
+});
+
 test("buildManifest recovers the image and resolved dependency versions", () => {
   const m = buildManifest(JOB_LOG);
   assert.equal(m.image, `ghcr.io/r-universe-org/build-source@sha256:${"b9".repeat(32)}`,
@@ -79,6 +91,11 @@ test("buildManifest recovers the image and resolved dependency versions", () => 
   assert.equal(none.image, undefined);
   assert.deepEqual(none.deps, {});
   assert.deepEqual(none.repos, []);
+
+  // A line made to be slow to search is not searched: this one took a second, and grows with its square.
+  const from = Date.now();
+  assert.deepEqual(buildManifest(`https://a${"/src/a".repeat(1_000_000)}\n${JOB_LOG}`), m);
+  assert.ok(Date.now() - from < 2_000);
 
   // An image with no digest line is not a pin, so it is not recorded as one.
   assert.equal(buildManifest("pulled ghcr.io/r-universe-org/build-source:latest").image, undefined);
@@ -202,12 +219,77 @@ test("metered: every fetch, redirect hop and R2 call is counted, and the cap is 
   assert.deepEqual(calls, [], "not made");
 });
 
-test("captureLog: a log over the text ceiling is streamed to R2, and its manifest read from the head", async () => {
+// `bucket`, with the names of the calls that reach it, those on its multipart uploads included.
+function recorded(bucket: R2Bucket) {
+  const made: string[] = [];
+  const on = <T extends object>(o: T): T => new Proxy(o, {
+    get(t, p) {
+      const v = Reflect.get(t, p);
+      return typeof v !== "function" ? v : async (...a: unknown[]) => {
+        made.push(String(p));
+        const r = await v.apply(t, a);
+        return p === "createMultipartUpload" ? on(r) : r;
+      };
+    },
+  });
+  return { made, bucket: on(bucket) };
+}
+
+test("metered: a log streamed in several parts is charged for every call its upload makes", async () => {
   const { bucket, objects } = testBucket();
-  const big = (async () => new Response(JOB_LOG, { headers: { "content-length": "17000000" } })) as unknown as typeof fetch;
-  assert.equal(await captureLog(bucket, "bioc", "5", "t", big), JOB_LOG, "the head it read");
-  assert.equal(new TextDecoder().decode(objects.get("logs/bioc/5.txt")!.bytes), JOB_LOG);
+  const r = recorded(bucket);
+  const whole = JOB_LOG + "\n" + randomBytes(18_000_000).toString("base64"); // 24 MB, 18 MB gzipped
+  const m = metered(r.bucket, (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch);
+  await captureLog(m.bucket, "bioc", "9", "t", m.fetch, m.left);
+  assert.deepEqual(r.made, ["createMultipartUpload", "uploadPart", "uploadPart", "uploadPart", "complete", "put"]);
+  assert.equal(m.used(), 2 + r.made.length, "the API, its redirect, and each R2 call");
+  assert.equal(stored(objects.get("logs/bioc/9.txt")!), whole);
+});
+
+test("metered: the budget running out part way through an upload still aborts it", async () => {
+  const { bucket, objects } = testBucket();
+  const r = recorded(bucket), m = metered(r.bucket, github, 3);
+  const body = new Blob([randomBytes(5_000)]).stream();
+  await assert.rejects(putGzipStream(m.bucket, "k", body, {}, 1024), OutOfSubrequests);
+  assert.deepEqual(r.made, ["createMultipartUpload", "uploadPart", "uploadPart", "abort"]);
+  assert.equal(m.used(), 4, "the abort is counted, past the cap");
+  assert.equal(objects.size, 0);
+});
+
+// A stored capture's text: gzip since #182.
+const stored = (o: { bytes: Uint8Array; httpMetadata: Record<string, string> }) => {
+  assert.equal(o.httpMetadata.contentEncoding, "gzip");
+  return gunzipSync(o.bytes).toString();
+};
+
+test("captureLog: a log is stored gzipped, marked so, under the same key", async () => {
+  const { bucket, objects } = testBucket();
+  const f = (async () => new Response(JOB_LOG, { headers: { "content-length": String(JOB_LOG.length) } })) as unknown as typeof fetch;
+  const saved = await captureLog(bucket, "bioc", "4", "t", f), o = objects.get("logs/bioc/4.txt")!;
+  assert.deepEqual(saved, { text: JOB_LOG, bytes: o.bytes.length, env_bytes: objects.get("builds/bioc/4.json")!.bytes.length });
+  assert.equal(o.httpMetadata.contentType, "text/plain; charset=utf-8");
+  assert.equal(stored(o), JOB_LOG);
+  assert.ok(o.bytes.length < JOB_LOG.length);
+});
+
+test("captureLog: a log over the text ceiling is streamed to R2 gzipped, and its manifest read from the head", async () => {
+  const { bucket, objects } = testBucket();
+  const whole = JOB_LOG + "\n" + "warning: ignoring attributes\n".repeat(600_000); // ~17 MB
+  const big = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
+  const head = await captureLog(bucket, "bioc", "5", "t", big);
+  assert.equal(head!.bytes, objects.get("logs/bioc/5.txt")!.bytes.length);
+  assert.equal(head!.text, whole.slice(0, 8_000_000), "the head it kept as it streamed");
+  assert.equal(stored(objects.get("logs/bioc/5.txt")!), whole);
   assert.deepEqual(JSON.parse(new TextDecoder().decode(objects.get("builds/bioc/5.json")!.bytes)), buildManifest(JOB_LOG));
+
+  // A body shorter than its content-length stores nothing, as FixedLengthStream did.
+  const short = (async () => new Response(whole, { headers: { "content-length": String(whole.length + 1) } })) as unknown as typeof fetch;
+  await assert.rejects(captureLog(bucket, "bioc", "7", "t", short), /bytes, content-length/);
+  assert.ok(!objects.has("logs/bioc/7.txt"));
+
+  // Its parts are counted before it streams: not enough left is OutOfSubrequests, and nothing stored.
+  await assert.rejects(captureLog(bucket, "bioc", "8", "t", big, () => 4), OutOfSubrequests);
+  assert.ok(!objects.has("logs/bioc/8.txt"));
 });
 
 // ---------- drain, against the database ----------
@@ -237,6 +319,7 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
   await enqueue(11, "check", { artifact: "78" });
   gh[`${API}/bioc/actions/jobs/10/logs`] = JOB_LOG;
   await bucket.put("logs/bioc-release/12.txt", "copied from the current registry");
+  await bucket.put("builds/bioc-release/12.json", "{}");
   calls.length = 0;
   const r = await drain({ BUCKET: bucket, GITHUB_TOKEN: "t\n" }, db.sql, { fetch: github });
   assert.deepEqual(r, { status: "drained", done: 2, gone: 2, present: 1, touched: [] });
@@ -245,12 +328,31 @@ test("drain: saved is done, gone upstream is gone, already in the bucket is done
     [10, "check", "done", true], [10, "log", "done", true], [11, "check", "gone", true], [11, "log", "gone", true],
     [12, "log", "done", true],
   ]);
-  assert.equal(new TextDecoder().decode(objects.get("logs/bioc/10.txt")!.bytes), JOB_LOG);
+  const size = (key: string) => objects.get(key)!.bytes.length;
+  assert.deepEqual((await db.sql`select job::int, kind, bytes::int, env_bytes::int from capture_queue order by job, kind`).map((q) => Object.values(q)), [
+    [10, "check", size("checks/bioc/10.json"), null], [10, "log", size("logs/bioc/10.txt"), size("builds/bioc/10.json")],
+    [11, "check", null, null], [11, "log", null, null], [12, "log", 32, 2]], "sizes as stored; a copy's too");
+  assert.equal(stored(objects.get("logs/bioc/10.txt")!), JOB_LOG);
   assert.ok(objects.has("builds/bioc/10.json"));
-  assert.deepEqual(Object.keys(JSON.parse(new TextDecoder().decode(objects.get("checks/bioc/10.json")!.bytes))),
+  assert.equal(objects.get("checks/bioc/10.json")!.httpMetadata.contentType, "application/json");
+  assert.deepEqual(Object.keys(JSON.parse(stored(objects.get("checks/bioc/10.json")!))),
     ["00check.log", "pkgdata.txt"]);
   assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
     { status: "drained", done: 0, gone: 0, present: 0, touched: [] }, "nothing pending");
+  await db.sql`delete from capture_queue`;
+});
+
+test("drain: another builder's rows are never taken, whatever their state", async () => {
+  const { bucket, objects } = testBucket();
+  await db.sql`insert into capture_queue (builder, universe, job, kind, artifact, status, next_attempt_at) values
+    ('bioc-package-builder', 'bioc-package-builder', 13, 'log', null, 'pending', now() - interval '1 day'),
+    ('bioc-package-builder', 'bioc-package-builder', 13, 'check', '77', 'pending', now() - interval '1 day'),
+    ('bioc-package-builder', 'bioc', 14, 'log', null, 'pending', now() - interval '1 day')`;
+  calls.length = 0;
+  assert.deepEqual(await drain({ BUCKET: bucket, GITHUB_TOKEN: "t" }, db.sql, { fetch: github }),
+    { status: "drained", done: 0, gone: 0, present: 0, touched: [] });
+  assert.deepEqual([calls, objects.size], [[], 0]);
+  assert.equal((await db.sql`select 1 from capture_queue where lease is null and status = 'pending'`).length, 3);
   await db.sql`delete from capture_queue`;
 });
 
@@ -411,5 +513,23 @@ test("drain: the subrequest budget running out releases what is left, without an
   assert.deepEqual((await queue()).filter((q) => q.kind === "check").map((q) => [q.status, q.attempts, q.wait_min]),
     [["pending", 0, 0]]);
   assert.equal((await db.sql`select count(*)::int as n from capture_queue where lease is not null`)[0].n, 0);
+  await db.sql`delete from capture_queue`;
+});
+
+test("drain: a log that grows gzipped is not saved without its manifest when the budget is one short", async () => {
+  const { bucket, objects } = testBucket();
+  // Three parts' worth exactly, of bytes gzip can only add to: stored, it takes four.
+  const install = Buffer.from(JOB_LOG + "\n"), whole = Buffer.concat([install, randomBytes(3 * PART_BYTES - install.length)]);
+  const f = (async () => new Response(whole, { headers: { "content-length": String(whole.length) } })) as unknown as typeof fetch;
+  const env = { BUCKET: bucket, GITHUB_TOKEN: "t" };
+  await enqueue(70, "log");
+  // R2 head, the API and its redirect, the upload's start, four parts and its end, and the manifest: 10.
+  assert.deepEqual(await drain(env, db.sql, { fetch: f, budget: 9 }),
+    { status: "out_of_subrequests", done: 0, gone: 0, present: 0, touched: [], released: 1 });
+  assert.deepEqual([...objects.keys()], [], "neither: the next drain would take the log for a finished capture");
+  assert.deepEqual(await drain(env, db.sql, { fetch: f, budget: 10 }), { status: "drained", done: 1, gone: 0, present: 0, touched: [] });
+  assert.ok(objects.get("logs/bioc/70.txt")!.bytes.length > 3 * PART_BYTES, "it did grow");
+  const [row] = await db.sql`select status, env_bytes::int from capture_queue where job = 70`;
+  assert.deepEqual({ ...row }, { status: "done", env_bytes: objects.get("builds/bioc/70.json")!.bytes.length });
   await db.sql`delete from capture_queue`;
 });

@@ -1,7 +1,7 @@
 # A data plane for bioconductor.org
 
 Status: design note, 2026-08-08. One pilot exists in code and is undeployed
-(`worker/src/workflows/release-roll.ts`, [ADR 0007](https://seandavi.github.io/bioc-infrastructure/adr/0007-cloudflare-workflows-for-the-release-roll-guard.html));
+(`worker/src/workflows/release-roll.ts`, [ADR 0007](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0007-cloudflare-workflows-for-the-release-roll-guard.md));
 everything else here is a sketch, not a commitment.
 
 Root-level and deliberately not part of the public site: it names internal hosts, unit names and
@@ -231,8 +231,8 @@ worse than obviously-absent if it is mistaken for wired.
 ### 1. A delete count guard in `sync.sh` [not started]
 
 Independent of the pilot and cheaper: refuse to run `rclone delete` past a threshold without an
-explicit override, exactly as `finish-load.sh:36,83` already guards the initial load
-(`MAX_DELETES=2000`, refuses and exits) [V]. The pattern exists in this repo, it is nine lines of
+explicit override, as the script for the initial load did (`MAX_DELETES=2000`, refuse and exit; it
+was `finish-load.sh`, removed in #412 and still in the git history) [V]. It was nine lines of
 bash, and the only reason the hourly path lacks it is that nobody wrote it there. This is the
 smallest change on the page for the largest blast radius avoided, and it should probably land
 before anything Workflows-shaped is deployed.
@@ -273,7 +273,7 @@ because manual deploys are what make every other item on this list harder to ver
 
 ### 5. Download-stats scheduling and staleness alert [not started]
 
-[ADR 0004](https://seandavi.github.io/bioc-infrastructure/adr/0004-download-statistics-are-generated-static-files.html):
+[ADR 0004](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0004-download-statistics-are-generated-static-files.md):
 *"An alert on stamp age is the one guard this design requires."* No such alert exists — a search
 for stamp-age, `generated_at` or staleness logic across the shell, Python, TypeScript, CI and unit
 files returns nothing [V, 2026-08-08] — and no scheduled trigger for the generation itself was
