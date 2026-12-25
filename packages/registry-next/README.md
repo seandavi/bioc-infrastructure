@@ -620,7 +620,7 @@ that. Two packages that need each other's new version would hold each other back
 - **One Bioconductor version per repository**, and only that version's builds in it.
 - **Where:** `/candidates/{bioc_version}/`, a numbered version, with `src/contrib/` and the binary directories of the version's own
   R line. Every binary is listed whatever its checks said. A package with no Linux binary for an architecture has its source package in that
-  directory, so that R compiles it and does not take an older version's binary. Windows on ARM has no directory: R there asks for the x86_64 one.
+  directory, so that R compiles it and does not take an older version's binary. There are no binaries for Windows on ARM: R-devel looks for them in `bin/windows/clang-aarch64/`, which is not served yet.
 - **When:** the cron's step `candidates` brings the table up to date after `observe`, and [`rewrites`](#who-writes-them-and-when)
   writes the files as those of a repository named `candidates`. A pushed build is there about 15 minutes after it is stored. The index files are written only when every file they name
   can be served. The file of a version that was replaced stays, for jobs that have read the index before.
