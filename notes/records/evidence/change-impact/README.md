@@ -46,7 +46,7 @@ anything, `rvest` 1.1.0 (`ELMER` and `TCGAbiolinks`). Dependents are as they are
 
 ## Our builds and r-universe's
 
-34 commits that both built, from 2026-12-22 to 2026-12-25 (`results/latency.csv`), median minutes:
+34 commits that both built, from 2026-12-22 to 2026-12-25 (`results/latency.csv`), median minutes. `igvShiny` is in the file and left out here: its commit was two days old when either saw it.
 
 | | Ours | r-universe |
 |---|---|---|
@@ -76,4 +76,4 @@ scip-r and duckdb. `internals.py` and `cran.py` need this directory on `PYTHONPA
 | `internals.py` | internal functions that are gone and were used elsewhere |
 | `cran.py` | the same for CRAN: `results/cran.txt` |
 
-`results/dependents.csv` has the 34 updates that changed something in the 11 packages with a removal, and in it the dependents that were flagged or newly failed.
+`results/dependents.csv` has the 34 updates that changed something in the 10 packages with a removal, and in it the dependents that were flagged or newly failed.
