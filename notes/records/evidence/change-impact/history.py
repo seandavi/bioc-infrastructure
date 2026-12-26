@@ -1,0 +1,10 @@
+import sys; sys.path.insert(0,__import__("os").environ["BUILDER"]+"/scripts")
+import duckdb,json,collections as C,api_impact as a,pickle
+c=duckdb.connect()
+print(c.sql("select universe,min(obs_ts)::varchar,max(obs_ts)::varchar,count(*),count(distinct package||version) from 'changes.parquet' group by 1").fetchall())
+rec=json.loads(c.sql("select record from 'changes.parquet' where package='DelayedArray' and record is not null order by obs_ts desc limit 1").fetchone()[0]); print({k:(v if len(str(v))<200 else '...') for k,v in rec.items()})
+recs=a.packages(a.CANDIDATES.format("3.25")); pickle.dump(recs,open("recs.pkl","wb"))
+n=C.Counter(d for r in recs.values() for d in a.dependencies(r,(*a.HARD,"Suggests")))
+v=c.sql("select package,count(distinct version),min(version),max(version) from 'changes.parquet' where universe='bioc' and not coalesce(removed,false) group by 1").fetchall()
+x=sorted(((n[p],k,p) for p,k,_,_ in v if n[p]>=15 and k>=4),reverse=True)
+print(len(x)); print(x[:70])

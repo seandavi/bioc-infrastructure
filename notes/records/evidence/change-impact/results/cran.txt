@@ -1,0 +1,4 @@
+packages 287 no timeline 0 updates 154 files 252
+fetched 252 unreadable []
+2026-12-15 rvest 1.0.5 -> 1.1.0 deps 20 flagged 2 {'ELMER': {'import': ['%>%']}, 'TCGAbiolinks': {'import': ['%>%']}}
+{'removed an export': 9, 'headers': 15, 'args': 50, 'flags a package': 1}
