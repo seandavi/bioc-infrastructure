@@ -86,7 +86,7 @@ const assigned: ProducerOf = (pkg, bioc_version) => assignedTo(pkg, bioc_version
 export function claims(b: BuildRow, versions: BiocVersion[], producerOf: ProducerOf = assigned): { reasons: Reason[]; version?: BiocVersion } {
   const rec = b.record, reasons: Reason[] = [];
   const rule = (name: string, ok: boolean, detail: string) => reasons.push({ rule: name, ok, detail });
-  const known = BUILDERS.find((x) => x.id === b.builder && x.gh_repo === b.gh_repo);
+  const known = BUILDERS.find((x) => x.id === b.builder); // whoever owned its repository then
   // Trust counts as it was when the build came in, so a builder that becomes trusted starts afresh.
   const then = b.trust === "publish" || b.reasons.length > 0;
   rule("builder", known?.trust === "publish" && then, `build ${idOf(b)} of ${b.builder}`
@@ -292,7 +292,7 @@ async function decide(ctx: Ctx, b: BuildRow): Promise<Decision> {
   const pkg = rec.package, commit = rec.source.commit, branch = rec.source.branch!;
 
   // Of several builds of one commit the newest eligible one counts, failed or not.
-  const newer = (await sql`select ${COLS(sql)} from build_runs b where b.gh_repo = ${b.gh_repo} and b.package = ${pkg}
+  const newer = (await sql`select ${COLS(sql)} from build_runs b where b.builder = ${b.builder} and b.package = ${pkg}
       and b.status = 'stored' and b.received_at is not null and b.run_id > ${b.run_id}
       and b.record->'source'->>'commit' = ${commit} and b.record->'source'->>'branch' = ${branch}
     order by b.run_id desc limit 20` as unknown as BuildRow[]).find((x) => claims(x, ctx.versions, ctx.producerOf).reasons.every((r) => r.ok));
@@ -410,11 +410,11 @@ export async function publishBuilds(
   const wanted = ASSIGNMENTS.flatMap((a) => {
     const b = BUILDERS.find((x) => x.id === a.builder && x.trust === "publish");
     const v = versions.find((x) => x.bioc_version === a.bioc_version);
-    return b && v?.universe ? [{ package: a.package, gh_repo: b.gh_repo, branch: branchOf(v.universe, v.bioc_version) }] : [];
+    return b && v?.universe ? [{ package: a.package, builder: b.id, branch: branchOf(v.universe, v.bioc_version) }] : [];
   });
   const rows = !wanted.length ? [] : await sql`select ${COLS(sql)} from build_runs b
-    join jsonb_to_recordset(${sql.json(wanted)}) as w(package text, gh_repo text, branch text)
-      on w.package = b.package and w.gh_repo = b.gh_repo and w.branch = ${BRANCH_OF(sql)}
+    join jsonb_to_recordset(${sql.json(wanted)}) as w(package text, builder text, branch text)
+      on w.package = b.package and w.builder = b.builder and w.branch = ${BRANCH_OF(sql)}
     where ${open} order by b.decided_at nulls first, b.run_id limit ${opts.limit ?? BUILDS_PER_TICK}` as unknown as BuildRow[];
   const { ctx, forget } = context(env, sql, versions, opts.fetch ?? fetch, assigned, false);
 

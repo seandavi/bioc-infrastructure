@@ -971,9 +971,11 @@ today.
 3. The same `POST` again. With nothing missing it answers `status: "stored"`: the receipt. A failed
    build that names no files gets it on the first call.
 
-- **The allowlist** is `BUILDERS` in `src/record.ts`: per GitHub repository (name and id), its
+- **The allowlist** is `BUILDERS` in `src/record.ts`: per GitHub repository, its
   workflow, the branch that counts, the event and environment a pushing job must have, and the trust
-  level (`report` or `publish`). A change to who may build is a pull request.
+  level (`report` or `publish`). A change to who may build is a pull request. The repository is known by its id,
+  so it may move to another owner without a change here, and what it built before stays its own. Its name
+  without the owner must stay the same: under another one it is another builder.
 - **Identity.** The builder's job asks GitHub for an OIDC token (`permissions: id-token: write`) with
   audience `https://registry.bioconductor.org`, so it holds no secret. The registry checks the
   signature against GitHub's keys, the issuer, the audience and the dates (a minute of clock
