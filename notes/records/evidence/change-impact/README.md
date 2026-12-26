@@ -27,6 +27,17 @@ Fixed now, before there are any:
    and verdicts that differ for the same commit and platform, with whose fault each was.
 5. **Report what does not favor us** next to what does.
 
+Made precise later the same day, before anything was scored, for the script that applies them
+([`scorecard.py`](https://github.com/seandavi/bioc-package-builder/blob/main/scripts/scorecard.py), monthly from 2027-01-15, results in `scores/` on the branch `evidence`):
+
+- Both builders' builds of a package are one row in time: "the last build before" and "the first build after" may be of different builders. Only source and Linux jobs count,
+  because r-universe has no other platform in common with us for every version.
+- A name in a log without its package (`object 'x' not found`) counts only if it has 8 characters or more, or one that is not a letter or digit. The same for flagged packages and others.
+- A failure has one cause: the update whose package the log names, or else the latest that removed the name.
+- A dependent that failed, but not because of the update, was tested and is a false alarm.
+
+Since then our scheduler also builds the flagged packages, 20 a day at most. So it will show more of those breaks than r-universe, by design: compare the time only for breaks that both showed.
+
 ## The replay
 
 **338 updates in devel** of the 52 packages that at least 15 others depend on directly and that had 4 or more versions. Old sources are from git, by the commit
