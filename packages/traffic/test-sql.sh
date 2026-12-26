@@ -15,7 +15,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 q() { duckdb -noheader -list -c "$1"; }
 is() { local got; got=$(q "$2"); [ "$got" = "$3" ] || fail "$1: got '$got', want '$3'"; echo "ok: $1"; }
 
-for f in client_class client_class_v1; do just duckdb -c ".read sql/${f}_check.sql"; done
+for f in client_class client_class_v1 download_client; do just duckdb -c ".read sql/${f}_check.sql"; done
 just duckdb -c ".read sql/rollup_tier.sql" -c ".read sql/rollup_merge_check.sql"
 
 versions="SELECT string_agg(DISTINCT rule_version, ',') FROM 'out/%s.parquet'"

@@ -12,11 +12,11 @@
 Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
 
 1. clients/year=Y/month=M/clients.parquet — one row per (date, category, package,
-   bioc_version, client_id, client_class, era) with its download count, from the
+   version, bioc_version, client_id, client_class, client, era) with its download count, from the
    `downloads` view (sql/downloads.sql), production hosts only. This is the only stage that
    reads the logs (a month of CloudFront is ~10 s); a month is rebuilt only when it is
-   missing or a source Parquet file of that month is newer, so the CloudFront era is
-   computed once and only months still receiving logs are recomputed. Internal: it
+   missing, a source Parquet file of that month is newer or it has another version of
+   sql/download_client.sql's rules, so the CloudFront era is computed once per version and only months still receiving logs are recomputed. Internal: it
    carries client_id (never c_ip), so it is not published.
 
 2. Aggregates, recomputed from the partitions every run:
@@ -31,6 +31,10 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    'cloudfront', 'cloudflare' or 'cloudflare+cloudfront'). The Cloudflare era feeds the
    classifier cf_asn and verifiedBotCategory and the CloudFront era cannot, so the class
    columns step at the 2026-09-28 cutover for classifier reasons; the fixed ones do not.
+   Then by tool (sql/download_client.sql, #450), for r and curl: `distinct_clients_<t>`, and
+   `daily_downloads_<t>`, which counts a client, package, package version and day once however
+   often it asked: one address made a third of all downloads by R clients in November 2026.
+   Not in the stats/ tree.
    `source` is 'logs' for these. package_month, category_month and overall_month also
    carry the months before JOIN (2020-01, where the logs start) from the published
    /packages/stats/ snapshot (published-stats-mirror.py, #24) as source = 'published':
@@ -73,7 +77,7 @@ PUBLISHED = pathlib.Path("/data/davsean/bioc-published-stats/published_month.par
 JOIN = "2020-01-01"   # the first month of the logs; published numbers before it
 CLOUDFRONT = pathlib.Path("/data/davsean/bioc-cf-parquet")
 CLOUDFLARE = pathlib.Path("/data/davsean/bioc-cloudflare-parquet")
-SQL = [HERE / "sql" / f for f in ("access.sql", "client_class.sql", "downloads.sql")]
+SQL = [HERE / "sql" / f for f in ("access.sql", "client_class.sql", "download_client.sql", "downloads.sql")]
 SITE = "https://bioconductor.org"
 
 # /packages/stats/ directory -> file prefix, and the repository path under /packages/<v>/.
@@ -94,7 +98,12 @@ MEASURES = ",\n       ".join(
     + [m for g, cond in GROUPS.items() for m in (
         f"coalesce(sum(downloads) FILTER ({cond}), 0)::BIGINT AS downloads_{g}",
         f"count(DISTINCT client_id) FILTER ({cond}) AS distinct_clients_{g}")]
-    + ["any_value(rule_version) AS rule_version",
+    + [m for t in ("r", "curl") for m in (
+        f"count(DISTINCT client_id) FILTER (client = '{t}') AS distinct_clients_{t}",
+        # A 64-bit hash of the key: DuckDB counts it in much less memory, and a collision among
+        # even 100 million is unlikely (1 in 3,700).
+        f"count(DISTINCT hash(client_id, date, category, package, version)) FILTER (client = '{t}') AS daily_downloads_{t}")]
+    + ["any_value(client_rule_version) AS client_rule_version", "any_value(rule_version) AS rule_version",
        "string_agg(DISTINCT era, '+' ORDER BY era) AS era"])
 
 # name -> (GROUP BY keys, WHERE). `month` is the first day of the month.
@@ -166,15 +175,23 @@ def source_months():
     return newest
 
 
+def current_rules(con, target):
+    """Whether a partition has this version of the download_client rules; older ones lack the column."""
+    columns = [r[0] for r in con.execute(f"DESCRIBE FROM '{target}'").fetchall()]
+    return "client_rule_version" in columns and con.execute(
+        f"SELECT count(*) FROM '{target}' WHERE client_rule_version <> download_client_rule_version()").fetchone()[0] == 0
+
+
 def build_partitions(con, out, rebuild_all):
     for (y, m), mtime in sorted(source_months().items()):
         target = partition(out, y, m)
-        if not rebuild_all and target.exists() and target.stat().st_mtime > mtime:
+        if not rebuild_all and target.exists() and target.stat().st_mtime > mtime \
+                and current_rules(con, target):
             continue
         t0 = time.time()
         replace_file(con, f"""
-            SELECT date, category, package, bioc_version, client_id, client_class, era,
-                   rule_version, count(*) AS downloads
+            SELECT date, category, package, version, bioc_version, client_id, client_class, client, era,
+                   rule_version, client_rule_version, count(*) AS downloads
             FROM downloads WHERE production AND year = {y} AND month = {m}
             GROUP BY ALL""", target)
         n, d = con.execute(f"SELECT count(*), sum(downloads) FROM '{target}'").fetchone()
@@ -652,14 +669,19 @@ def self_check():
 
     import duckdb
     con = duckdb.connect()
-    con.execute((HERE / "sql" / "client_class.sql").read_text())
+    for f in ("client_class.sql", "download_client.sql"):
+        con.execute((HERE / "sql" / f).read_text())
     ua_r, ua_web = "R (4.6.1 x86_64-pc-linux-gnu x86_64 linux-gnu)", "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0 Safari/537.36"
     # (uri, status, method, ua, era, client, day): a stand-in `access` with the columns the view reads.
     cases = [
         ("/packages/3.22/bioc/src/contrib/limma_3.66.0.tar.gz", "302", "GET", ua_r, "cloudfront", "a", 5),
         ("/packages/3.22/bioc/src/contrib/limma_3.66.0.tar.gz", "200", "GET", ua_r, "cloudfront", "a", 6),
+        # The same client, version and day, by another alias: one daily download. Then a new version: another.
+        ("/packages/release/bioc/src/contrib/limma_3.66.0.tar.gz", "302", "GET", "libcurl/8.18.0", "cloudfront", "a", 6),
+        ("/packages/3.22/bioc/src/contrib/limma_3.66.1.tar.gz", "200", "GET", ua_r, "cloudfront", "a", 6),
         ("//packages/release/bioc/bin/windows/contrib/4.6/limma_3.66.0.zip", "200", "GET", ua_web, "cloudflare", "b", 20),
         ("/packages/3.22/data/annotation/src/contrib/org.Hs.eg.db_3.22.0.tar.gz", "200", "GET", "Wget/1.25", "cloudflare", "c", 20),
+        ("/packages/3.22/data/annotation/src/contrib/org.Hs.eg.db_3.22.0.tar.gz", "200", "GET", "curl/8.21.0", "cloudflare", "d", 20),
         ("/packages/3.22/workflows/src/contrib/limma_3.66.0.tar.gz", "302", "GET", ua_r, "cloudfront", "a", 7),
         ("/packages/3.22/bioc/src/contrib/..%2F_1.tar.gz", "302", "GET", ua_r, "cloudfront", "a", 7),
         ("/packages/3.22/bioc/src/contrib/limma_3.66.0.tar.gz", "206", "GET", ua_r, "cloudflare", "a", 8),
@@ -674,20 +696,22 @@ def self_check():
     con.execute((HERE / "sql" / "downloads.sql").read_text())
     got = con.execute("SELECT category, package, bioc_version, client_class FROM downloads ORDER BY ALL").fetchall()
     assert got == [("bioc", "..%2F", "3.22", "package_client"), ("bioc", "limma", "3.22", "package_client"),
-                   ("bioc", "limma", "3.22", "package_client"), ("bioc", "limma", "release", "human_browser"),
-                   ("data-annotation", "org.Hs.eg.db", "3.22", "mirror"),
+                   ("bioc", "limma", "3.22", "package_client"), ("bioc", "limma", "3.22", "package_client"),
+                   ("bioc", "limma", "release", "human_browser"), ("bioc", "limma", "release", "package_client"),
+                   ("data-annotation", "org.Hs.eg.db", "3.22", "likely_automated"), ("data-annotation", "org.Hs.eg.db", "3.22", "mirror"),
                    ("workflows", "limma", "3.22", "package_client")], got
 
     with tempfile.TemporaryDirectory(dir=SCRATCH if SCRATCH.exists() else None) as d:
         out = pathlib.Path(d)
         target = partition(out, 2026, 2)
-        replace_file(con, """SELECT date, category, package, bioc_version, client_id, client_class,
-                                    era, rule_version, count(*) AS downloads FROM downloads GROUP BY ALL""", target)
+        replace_file(con, """SELECT date, category, package, version, bioc_version, client_id, client_class,
+                                    client, era, rule_version, client_rule_version, count(*) AS downloads FROM downloads GROUP BY ALL""", target)
         # A January-2025 row for limma from another client, to check year blocks and the score window.
         extra = partition(out, 2025, 1)
         replace_file(con, """SELECT DATE '2025-01-03' AS date, 'bioc' AS category, 'limma' AS package,
-                                    '3.20' AS bioc_version, 'z' AS client_id, 'human_browser' AS client_class,
-                                    'cloudfront' AS era, 'v0' AS rule_version, 3 AS downloads""", extra)
+                                    '3.62.0' AS version, '3.20' AS bioc_version, 'z' AS client_id,
+                                    'human_browser' AS client_class, 'other' AS client, 'cloudfront' AS era,
+                                    'v0' AS rule_version, 'v1' AS client_rule_version, 3 AS downloads""", extra)
         universe = [("bioc", "limma"), ("bioc", "..%2F"), ("data-annotation", "org.Hs.eg.db")]
         load_repo_downloads(con, out, universe)
         write_aggregates(con, out)
@@ -696,22 +720,30 @@ def self_check():
                              FROM '{out}/package_month.parquet' WHERE month = DATE '2026-02-01'
                              ORDER BY ALL""").fetchall()
         assert pm == [("bioc", "..%2F", 1, 1, 0, 1, 0, "cloudfront"),
-                      ("bioc", "limma", 3, 2, 1, 2, 0, "cloudflare+cloudfront"),
-                      ("data-annotation", "org.Hs.eg.db", 1, 1, 0, 0, 1, "cloudflare")], pm
+                      ("bioc", "limma", 5, 2, 1, 4, 0, "cloudflare+cloudfront"),
+                      ("data-annotation", "org.Hs.eg.db", 2, 2, 0, 0, 2, "cloudflare")], pm
+        tools = con.execute(f"""SELECT package, distinct_clients_r, daily_downloads_r, distinct_clients_curl,
+                                       daily_downloads_curl, client_rule_version
+                                FROM '{out}/package_month.parquet' WHERE month = DATE '2026-02-01' ORDER BY ALL""").fetchall()
+        assert tools == [("..%2F", 1, 1, 0, 0, "v1"), ("limma", 1, 3, 0, 0, "v1"), ("org.Hs.eg.db", 0, 0, 1, 1, "v1")], tools
+        assert current_rules(con, target)
+        for change in ("* EXCLUDE (client_rule_version)", "* REPLACE ('v0' AS client_rule_version)"):
+            replace_file(con, f"SELECT {change} FROM '{target}'", out / "old.parquet")
+            assert not current_rules(con, out / "old.parquet"), "a partition of older rules is rebuilt"
         write_stats(con, out)
         s = out / "stats" / "bioc"
         limma = (s / "limma" / "limma_stats.tab").read_text()
         assert not limma.endswith("\n")
         lines = limma.split("\n")
         assert lines[0] == "Year\tMonth\tNb_of_distinct_IPs\tNb_of_downloads"
-        assert lines[1:3] == ["2026\tJan\t0\t0", "2026\tFeb\t2\t3"], lines
-        assert lines[13] == "2026\tall\t2\t3" and lines[14] == "2025\tJan\t1\t3" and lines[26] == "2025\tall\t1\t3"
+        assert lines[1:3] == ["2026\tJan\t0\t0", "2026\tFeb\t2\t5"], lines
+        assert lines[13] == "2026\tall\t2\t5" and lines[14] == "2025\tJan\t1\t3" and lines[26] == "2025\tall\t1\t3"
         assert len(lines) == 27, "2026 and 2025 only; years without downloads omitted"
         assert (s / "limma" / "limma_2025_stats.tab").exists() and not (s / "limma" / "limma_2024_stats.tab").exists()
         assert not any(s.glob("..*")), "invalid package names never become paths"
         # as_of is 2026-02-20: the window is 2025-02 .. 2026-01, which misses both limma months.
         assert (s / "bioc_pkg_scores.tab").read_text() == "Package\tDownload_score"
-        assert (s / "bioc_stats.tab").read_text().split("\n")[2] == "2026\tFeb\t2\t3"
+        assert (s / "bioc_stats.tab").read_text().split("\n")[2] == "2026\tFeb\t2\t5"
         assert (s / "bioc_pkg_stats.tab").read_text().split("\n")[1] == "limma\t2026\tJan\t0\t0"
         da = out / "stats" / "data-annotation"   # category totals take the directory name, as live
         assert (da / "data-annotation_stats.tab").exists() and (da / "data-annotation_2026_stats.tab").exists() and (da / "annotation_pkg_stats.tab").exists() and not (da / "annotation_stats.tab").exists()
@@ -727,7 +759,7 @@ def self_check():
         write_aggregates(con, out, pub)
         got = {n: con.execute(f"SELECT * EXCLUDE (source) FROM '{out}/{n}.parquet' WHERE source = 'published'").fetchall()
                for n in HISTORY}
-        none = (None,) * 8
+        none = (None,) * 13
         assert got == {"package_month": [(dt.date(2019, 12, 1), "bioc", "limma", 7, 5, *none)],
                        "category_month": [(dt.date(2019, 12, 1), "bioc", 20, 9, *none),
                                           (dt.date(2019, 12, 1), "data-annotation", 6, 4, *none)],
@@ -769,7 +801,7 @@ def self_check():
         assert re.findall(r'<canvas id="(barchart_\d+)" class="barchart" width="720" height="400">', page) == \
             ["barchart_2026", "barchart_2025", "barchart_2019"], "one canvas per year with data"
         assert page.count("<td style=\"text-align: right\">") == 3 * 13 and "<td style=\"text-align: right\">Feb/2026</td>" in page
-        assert re.search(r"<td [^>]*#aaaaff[^>]*>\s*2\s*</td>\s*<td [^>]*#ddddff[^>]*>\s*3\s*</td>", page), "Feb 2026: 2 IPs, 3 downloads"
+        assert re.search(r"<td [^>]*#aaaaff[^>]*>\s*2\s*</td>\s*<td [^>]*#ddddff[^>]*>\s*5\s*</td>", page), "Feb 2026: 2 IPs, 5 downloads"
         assert f"<i>Data as of {dt.date(2026, 2, 20):%a}. 20 Feb 2026</i>" in page, "the DATA_AS_OF line"
         assert re.findall(r'href="([^"/]+\.tab)"', page) == ["limma_2026_stats.tab", "limma_2025_stats.tab",
                                                               "limma_2019_stats.tab", "limma_stats.tab"]
