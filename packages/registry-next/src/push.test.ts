@@ -184,6 +184,23 @@ test("the builder may push under its new name, and is recorded under it", async 
   assert.deepEqual([body.builder, body.gh_repo, body.trust], [builder.id, repo, "report"]);
 });
 
+test("the builder's repository may move to another owner: its number counts, not a name anyone can take", async () => {
+  await fresh();
+  const repo = "an-organization/bioc-package-builder", workflow_ref = `${repo}/${toy.workflow}@refs/heads/main`;
+  const moved = { repository: repo, workflow_ref, job_workflow_ref: workflow_ref };
+  const builder = { id: "bioc-package-builder", gh_repo: repo, run_id: 78, run_attempt: 1 };
+  const send = (o: Record<string, unknown>) => post(record(78, { ...failed, builder }), sign(claims(78, { ...moved, ...o })));
+  for (const o of [{ repository_id: "1" }, { repository: "an-organization/other", workflow_ref: workflow_ref.replace("bioc-package-builder", "other") },
+    { workflow_ref: `${REPO}/${toy.workflow}@refs/heads/main` }, { workflow_ref: workflow_ref.replace("main", "x") }]) {
+    const r = await send(o);
+    assert.equal(r.status, 403, JSON.stringify(o));
+  }
+  assert.equal((await post(record(78, failed), sign(claims(78, moved)))).status, 403, "a record under the name of before");
+  assert.equal((await send({})).status, 200);
+  const { body } = await call("GET", "/v1/builds/78-1");
+  assert.deepEqual([body.builder, body.gh_repo, body.trust], [builder.id, repo, "report"]);
+});
+
 test("a source elsewhere than git.bioconductor.org is a report, and says so", async () => {
   await fresh();
   const pub = { ...toy, trust: "publish" as const };

@@ -17,7 +17,7 @@ import { NotGzip, TooLong, gunzip, putGzipStream, readHead } from "./compress.ts
 import { isoOrNull } from "./gate.ts";
 import { storeObject } from "./ingest.ts";
 import { branchVersion } from "./observe.ts";
-import { BUILDERS, RECORD_MAX, judge, notJsonb, parseRecord, recordBranch, recordFiles, recordText } from "./record.ts";
+import { RECORD_MAX, builderOf, judge, notJsonb, parseRecord, recordBranch, recordFiles, recordText } from "./record.ts";
 import type { Builder, RecordV2, Run, Trust } from "./record.ts";
 import { verifyToken } from "./oidc.ts";
 import { biocVersions } from "./store.ts";
@@ -45,10 +45,9 @@ const idOf = (run: Run) => `${run.id}-${run.run_attempt}`;
 // Who is calling: the allowlisted builder, and the one run its token speaks for.
 export async function caller(authorization: string | undefined): Promise<Caller> {
   const c = await verifyToken(authorization);
-  // The repository's id too: a repository deleted and made again keeps the name, not the id.
-  const b = BUILDERS.find((x) => x.gh_repo === c.repository && String(x.gh_repo_id) === c.repository_id
-    && `${x.gh_repo}/${x.workflow}@refs/heads/${x.branch}` === c.workflow_ref);
-  if (!b) throw err(403, `not an allowlisted builder: ${c.workflow_ref} of repository ${c.repository} (${c.repository_id})`);
+  // By the repository's id: one deleted and made again, or another of that name, has another. The owner may change.
+  const b = builderOf(c.repository, c.repository_id);
+  if (!b || c.workflow_ref !== `${b.gh_repo}/${b.workflow}@refs/heads/${b.branch}`) throw err(403, `not an allowlisted builder: ${c.workflow_ref} of repository ${c.repository} (${c.repository_id})`);
   if (c.event_name !== b.event) throw err(403, `a ${c.event_name} run may not push, only ${b.event}`);
   // The repository, workflow and run are the same for every job of the run that can ask for a
   // token; the environment names the one that delivers.
