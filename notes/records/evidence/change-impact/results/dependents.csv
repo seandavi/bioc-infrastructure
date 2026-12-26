@@ -1,0 +1,625 @@
+changed,version,dependent,role,found,names,before,after_14_days,failed_jobs
+DESeq2,1.55.11,BatchQC,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,BindingSiteFinder,Suggests,arguments,DESeq,fail,fail,159328668223 159328668364
+DESeq2,1.55.11,CeTF,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,DAssemble,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,DOTSeq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,DaMiRseq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,DspikeIn,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.11,ERSSA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,EWCE,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,EnrichmentBrowser,Suggests,arguments,DESeq,fail,,
+DESeq2,1.55.11,ExpHunterSuite,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,GDCRNATools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,GExPipe,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,GeoTcgaData,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,HybridExpress,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,IHWpaper,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,INSPEcT,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,IntEREst,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,MIRit,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.11,MultiRNAflow,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,ORFik,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.11,PCAtools,Suggests,,,ok,fail,159341709196 159983144290 160512995977
+DESeq2,1.55.11,POMA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,RegEnrich,Imports,arguments,DESeq,ok,fail,159344056106 159344056133
+DESeq2,1.55.11,RiboDiPA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,SpliceWiz,Suggests,arguments,DESeq,fail,fail,159343566590 159983143341 160513003966
+DESeq2,1.55.11,SurfR,Imports,arguments,DESeq,ok,fail,159340599195 159983133283 160512990730
+DESeq2,1.55.11,TEKRABber,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.11,TSSr,Suggests,arguments,DESeq,fail,fail,159374138320 159374138322
+DESeq2,1.55.11,UMI4Cats,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,VISTA,Imports,arguments,DESeq,fail,fail,159384602847 159384603040
+DESeq2,1.55.11,animalcules,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,benchdamic,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,broadSeq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,carnation,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,circRNAprofiler,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,cypress,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,daVis,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,debrowser,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,exploreSE,Imports,arguments,DESeq,fail,fail,160514654235
+DESeq2,1.55.11,exposomeSC,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,fishpond,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,hermes,Imports,arguments,DESeq,fail,fail,159334476763 159334476825
+DESeq2,1.55.11,homosapienDEE2CellScore,Imports,,,ok,fail,159301922855 159301922975
+DESeq2,1.55.11,ideal,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,isomiRs,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,kissDE,Imports,,,ok,fail,159331827555 159983106014 160512976085
+DESeq2,1.55.11,levi,Suggests,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,looOmics,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,magpie,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,metaseqR2,Depends,,,ok,fail,159451729108 159983211214 160513059880
+DESeq2,1.55.11,methodical,Suggests,,,ok,fail,159335929457 159335929520
+DESeq2,1.55.11,microbiomeExplorer,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,mobileRNA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,muscat,Suggests,arguments,DESeq,fail,,
+DESeq2,1.55.11,octad,Depends,arguments,DESeq,ok,,
+DESeq2,1.55.11,pairedGSEA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,phantasus,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,raer,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,rgsepd,Depends,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,ribosomeProfilingQC,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,scQTLtools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,seqpac,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,singleCellTK,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,sparrow,Suggests,,,ok,fail,159354609579 159354609634
+DESeq2,1.55.11,spatialHeatmap,Suggests,arguments,DESeq,fail,,
+DESeq2,1.55.11,srnadiff,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,systemPipeR,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.11,systemPipeShiny,Suggests,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,systemPipeTools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,tTEscanR,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.11,terapadog,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.11,tidybulk,Suggests,arguments,DESeq,ok,fail,154952590126 154952590202
+DESeq2,1.55.5,BatchQC,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,BindingSiteFinder,Suggests,arguments,DESeq lfcShrink,fail,fail,159328668223 159328668364
+DESeq2,1.55.5,CeTF,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,DAssemble,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,DEGreport,Imports,arguments,lfcShrink,ok,,
+DESeq2,1.55.5,DOTSeq,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,DaMiRseq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,DiffBind,Imports,arguments,lfcShrink,ok,ok,
+DESeq2,1.55.5,DspikeIn,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.5,ERSSA,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,EWCE,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,EnrichmentBrowser,Suggests,arguments,DESeq,fail,,
+DESeq2,1.55.5,ExpHunterSuite,Imports,arguments,DESeq,fail,ok,
+DESeq2,1.55.5,GDCRNATools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,GExPipe,Imports,arguments,DESeq,fail,ok,
+DESeq2,1.55.5,GeoTcgaData,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,HybridExpress,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,IHWpaper,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,INSPEcT,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,IntEREst,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,MIRit,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.5,MultiRNAflow,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,ORFik,Imports,arguments,DESeq lfcShrink,fail,,
+DESeq2,1.55.5,PCAtools,Suggests,,,ok,fail,159341709196 159983144290 160512995977
+DESeq2,1.55.5,POMA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,RegEnrich,Imports,arguments,DESeq,ok,fail,159344056106 159344056133
+DESeq2,1.55.5,RiboDiPA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,SpliceWiz,Suggests,arguments,DESeq,fail,fail,159343566590 159983143341 160513003966
+DESeq2,1.55.5,SurfR,Imports,arguments,DESeq,ok,fail,159340599195 159983133283 160512990730
+DESeq2,1.55.5,TEKRABber,Imports,arguments,DESeq lfcShrink,fail,,
+DESeq2,1.55.5,TSSr,Suggests,arguments,DESeq,fail,fail,159374138320 159374138322
+DESeq2,1.55.5,UMI4Cats,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.5,VISTA,Imports,arguments,DESeq,fail,fail,159384602847 159384603040
+DESeq2,1.55.5,animalcules,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,benchdamic,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.5,broadSeq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,carnation,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.5,circRNAprofiler,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,cypress,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,daVis,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,debrowser,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,exploreSE,Imports,arguments,DESeq,fail,fail,160514654235
+DESeq2,1.55.5,exposomeSC,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,extraChIPs,Suggests,arguments,lfcShrink,ok,,
+DESeq2,1.55.5,fishpond,Suggests,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,hermes,Imports,arguments,DESeq,fail,fail,159334476763 159334476825
+DESeq2,1.55.5,homosapienDEE2CellScore,Imports,,,ok,fail,159301922855 159301922975
+DESeq2,1.55.5,ideal,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,isomiRs,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,kissDE,Imports,,,ok,fail,159331827555 159983106014 160512976085
+DESeq2,1.55.5,levi,Suggests,arguments,DESeq,ok,ok,
+DESeq2,1.55.5,looOmics,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,magpie,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.5,metaseqR2,Depends,,,ok,fail,159451729108 159983211214 160513059880
+DESeq2,1.55.5,methodical,Suggests,,,ok,fail,159335929457 159335929520
+DESeq2,1.55.5,microbiomeExplorer,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,mobileRNA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,muscat,Suggests,arguments,DESeq lfcShrink,fail,,
+DESeq2,1.55.5,octad,Depends,arguments,DESeq,ok,,
+DESeq2,1.55.5,pairedGSEA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,phantasus,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,raer,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,rgsepd,Depends,arguments,DESeq lfcShrink,ok,fail,153849512677
+DESeq2,1.55.5,ribosomeProfilingQC,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,scQTLtools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,seqpac,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.5,singleCellTK,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,sparrow,Suggests,,,ok,fail,159354609579 159354609634
+DESeq2,1.55.5,spatialHeatmap,Suggests,arguments,DESeq,fail,,
+DESeq2,1.55.5,srnadiff,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,systemPipeR,Suggests,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,systemPipeShiny,Suggests,arguments,DESeq lfcShrink,ok,ok,
+DESeq2,1.55.5,systemPipeTools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.5,tTEscanR,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.5,terapadog,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.5,tidybulk,Suggests,arguments,DESeq,ok,fail,154952590126 154952590202
+DESeq2,1.55.8,BatchQC,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,BindingSiteFinder,Suggests,arguments,DESeq lfcShrink,fail,fail,159328668223 159328668364
+DESeq2,1.55.8,CeTF,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,DAssemble,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,DEFormats,Imports,arguments,makeExampleDESeqDataSet,ok,ok,
+DESeq2,1.55.8,DEGreport,Imports,arguments,lfcShrink,ok,,
+DESeq2,1.55.8,DOTSeq,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,DaMiRseq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,DiffBind,Imports,arguments,lfcShrink,ok,ok,
+DESeq2,1.55.8,DspikeIn,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.8,ERSSA,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,EWCE,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,EnrichmentBrowser,Suggests,arguments,DESeq makeExampleDESeqDataSet,fail,,
+DESeq2,1.55.8,ExpHunterSuite,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,GDCRNATools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,GExPipe,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,GeoTcgaData,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,HybridExpress,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,IHWpaper,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,INSPEcT,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,IntEREst,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,MIRit,Imports,arguments,DESeq,fail,,
+DESeq2,1.55.8,MultiRNAflow,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,ORFik,Imports,arguments,DESeq lfcShrink,fail,,
+DESeq2,1.55.8,OUTRIDER,Imports,import,replaceOutliers,ok,,
+DESeq2,1.55.8,PCAtools,Suggests,,,ok,fail,159341709196 159983144290 160512995977
+DESeq2,1.55.8,POMA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,RegEnrich,Imports,arguments,DESeq,ok,fail,159344056106 159344056133
+DESeq2,1.55.8,RiboDiPA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,SpliceWiz,Suggests,arguments,DESeq,fail,fail,159343566590 159983143341 160513003966
+DESeq2,1.55.8,SurfR,Imports,arguments,DESeq,ok,fail,159340599195 159983133283 160512990730
+DESeq2,1.55.8,TEKRABber,Imports,arguments,DESeq lfcShrink,fail,,
+DESeq2,1.55.8,TSSr,Suggests,arguments,DESeq,fail,fail,159374138320 159374138322
+DESeq2,1.55.8,UMI4Cats,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.8,VISTA,Imports,arguments,DESeq,fail,fail,159384602847 159384603040
+DESeq2,1.55.8,animalcules,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,benchdamic,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.8,broadSeq,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,carnation,Imports,arguments,DESeq makeExampleDESeqDataSet,ok,ok,
+DESeq2,1.55.8,circRNAprofiler,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,cypress,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,daVis,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,debrowser,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,exploreSE,Imports,arguments,DESeq,fail,fail,160514654235
+DESeq2,1.55.8,exposomeSC,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,extraChIPs,Suggests,arguments,lfcShrink,ok,,
+DESeq2,1.55.8,fishpond,Suggests,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,hermes,Imports,arguments,DESeq,fail,fail,159334476763 159334476825
+DESeq2,1.55.8,homosapienDEE2CellScore,Imports,,,ok,fail,159301922855 159301922975
+DESeq2,1.55.8,ideal,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,isomiRs,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,kissDE,Imports,,,ok,fail,159331827555 159983106014 160512976085
+DESeq2,1.55.8,levi,Suggests,arguments,DESeq,ok,ok,
+DESeq2,1.55.8,looOmics,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,magpie,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.8,metaseqR2,Depends,,,ok,fail,159451729108 159983211214 160513059880
+DESeq2,1.55.8,methodical,Suggests,,,ok,fail,159335929457 159335929520
+DESeq2,1.55.8,microbiomeExplorer,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,mobileRNA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,muscat,Suggests,arguments,DESeq lfcShrink,fail,,
+DESeq2,1.55.8,octad,Depends,arguments,DESeq,ok,,
+DESeq2,1.55.8,pairedGSEA,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,phantasus,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,raer,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,rgsepd,Depends,arguments,DESeq lfcShrink,ok,ok,
+DESeq2,1.55.8,ribosomeProfilingQC,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,scQTLtools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,seqpac,Suggests,arguments,DESeq,ok,,
+DESeq2,1.55.8,singleCellTK,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,sparrow,Suggests,,,ok,fail,159354609579 159354609634
+DESeq2,1.55.8,spatialHeatmap,Suggests,arguments,DESeq,fail,,
+DESeq2,1.55.8,srnadiff,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,systemPipeR,Suggests,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,systemPipeShiny,Suggests,arguments,DESeq lfcShrink,ok,ok,
+DESeq2,1.55.8,systemPipeTools,Imports,arguments,DESeq,ok,,
+DESeq2,1.55.8,tTEscanR,Imports,arguments,DESeq,ok,ok,
+DESeq2,1.55.8,terapadog,Imports,arguments,DESeq lfcShrink,ok,,
+DESeq2,1.55.8,tidybulk,Suggests,arguments,DESeq,ok,fail,154952590126 154952590202
+DelayedArray,0.39.7,BiocDuckDB,Imports,,,ok,fail,110158668317 110158668369
+DelayedArray,0.39.7,Cepo,Imports,import,cbind,ok,,
+DelayedArray,0.39.7,EWCE,Imports,import,cbind rbind,ok,,
+DelayedArray,0.39.7,FRASER,Imports,import,cbind,fail,,
+DelayedArray,0.39.7,GSVA,Imports,,,ok,fail,110160120440 110160120449 110160120456
+DelayedArray,0.39.7,ImageArray,Imports,base,cbind rbind,fail,,
+DelayedArray,0.39.7,NetActivity,Imports,,,ok,fail,110354531888 110354532054
+DelayedArray,0.39.7,RBedMethyl,Imports,use,cbind,ok,ok,
+DelayedArray,0.39.7,S4Arrays,Suggests,,,ok,fail,109776425428 109776425439 109776425470
+DelayedArray,0.39.7,SCArray,Depends,base,cbind,ok,ok,
+DelayedArray,0.39.7,TileDBArray,Depends,base,cbind,ok,ok,
+DelayedArray,0.39.7,chihaya,Depends,,,ok,fail,109781017312 109781017378 109781017408
+DelayedArray,0.39.7,methrix,Imports,,,ok,fail,110351053738 110351053796
+DelayedArray,0.39.7,miaViz,Imports,,,ok,fail,110365754522 110365754655
+DelayedArray,0.39.7,scFeatures,Imports,base,cbind rbind,ok,,
+DelayedArray,0.39.7,scMerge,Imports,use,cbind rbind,ok,fail,109825786459 109825786547
+DelayedArray,0.41.1,AUCell,Imports,,,ok,fail,159320879288 159983079138 160512948301
+DelayedArray,0.41.1,BiocDuckDB,Imports,,,ok,fail,155529940933 155529941068
+DelayedArray,0.41.1,DelayedMatrixStats,Depends,import,makeNindexFromArrayViewport t,ok,,
+DelayedArray,0.41.1,DropletUtils,Imports,import,makeNindexFromArrayViewport,fail,,
+DelayedArray,0.41.1,ELMER,Imports,,,ok,fail,159698726464 159983228063 160513070015
+DelayedArray,0.41.1,EWCE,Imports,use,t,ok,,
+DelayedArray,0.41.1,GSVA,Imports,import,ArbitraryArrayGrid read_block,ok,fail,155177145686 155684236650 156111552845
+DelayedArray,0.41.1,HDF5Array,Depends,,,ok,fail,159990763015
+DelayedArray,0.41.1,ImageArray,Imports,base,t,fail,,
+DelayedArray,0.41.1,NewWave,Imports,use,RegularArrayGrid,ok,,
+DelayedArray,0.41.1,PCAtools,Imports,,,ok,fail,159341709196 159983144290 160512995977
+DelayedArray,0.41.1,S4Arrays,Suggests,,,ok,fail,159992370730 159992370732 159992370757
+DelayedArray,0.41.1,SCArray,Depends,use,ArbitraryArrayGrid,ok,,
+DelayedArray,0.41.1,SPOTlight,Suggests,,,ok,fail,156106600343 156106600354 156106600376
+DelayedArray,0.41.1,SpatialData.plot,Suggests,,,ok,fail,159348229786 159348229983
+DelayedArray,0.41.1,TrajectoryUtils,Suggests,,,ok,fail,159351632678 159351632685
+DelayedArray,0.41.1,VCFArray,Depends,,,ok,fail,159351623915 159351623964
+DelayedArray,0.41.1,VariantExperiment,Imports,,,ok,fail,159350076885 159350077018
+DelayedArray,0.41.1,Voyager,Imports,,,ok,fail,159376106620 159983186534 160513037280
+DelayedArray,0.41.1,ZarrArray,Depends,,,ok,fail,160513822233 160513822250
+DelayedArray,0.41.1,alabaster.matrix,Imports,import,RegularArrayGrid,fail,fail,157820700825 157820700857 157820700917
+DelayedArray,0.41.1,anndataR,Suggests,use,t,ok,,
+DelayedArray,0.41.1,batchelor,Imports,,,ok,fail,159324851568 159983081626 160512950770
+DelayedArray,0.41.1,beachmat,Imports,import,DummyArrayGrid makeNindexFromArrayViewport,ok,,
+DelayedArray,0.41.1,bsseq,Imports,use,ArbitraryArrayGrid RegularArrayGrid colsum read_block,ok,fail,159289650564 159983034322 160512912108
+DelayedArray,0.41.1,decontX,Imports,use,colsum,ok,ok,
+DelayedArray,0.41.1,dreamlet,Imports,import,colsum,ok,,
+DelayedArray,0.41.1,glmGamPoi,Imports,use,ArbitraryArrayGrid read_block,ok,,
+DelayedArray,0.41.1,mariner,Imports,import,RegularArrayGrid read_block,fail,fail,159376410009 159983186842 160513034356
+DelayedArray,0.41.1,methodical,Imports,use,RegularArrayGrid,ok,fail,159335929457 159335929520
+DelayedArray,0.41.1,methrix,Imports,use,RegularArrayGrid,ok,,
+DelayedArray,0.41.1,methylTFR,Imports,import,ArbitraryArrayGrid,ok,,
+DelayedArray,0.41.1,mia,Imports,base,t,fail,fail,155799488506 156111574428 156612860580
+DelayedArray,0.41.1,minfi,Imports,use,RegularArrayGrid read_block,ok,,
+DelayedArray,0.41.1,mumosa,Imports,import,makeNindexFromArrayViewport,ok,,
+DelayedArray,0.41.1,orthos,Imports,import,read_block,ok,,
+DelayedArray,0.41.1,rhdf5client,Depends,base,t,ok,ok,
+DelayedArray,0.41.1,scFeatures,Imports,base,t,ok,,
+DelayedArray,0.41.1,scMerge,Imports,import,t,ok,,
+DelayedArray,0.41.1,scrapper,Imports,import,t,ok,fail,157825835095 157825835098 157825835187
+DelayedArray,0.41.1,signatureSearch,Imports,import,read_block,ok,,
+DelayedArray,0.41.1,singleCellTK,Depends,base,t,ok,,
+DelayedArray,0.41.1,spatialLIBD,Suggests,,,ok,fail,155133794367 155524142437 155684234305
+DelayedArray,0.41.1,transformGamPoi,Imports,use,ArbitraryArrayGrid read_block,ok,fail,159357163941 159357164062 159357164231
+DelayedArray,0.41.1,velociraptor,Imports,import,t,ok,fail,159381700014 159983191026 160513039266
+DelayedArray,0.41.1,xcore,Imports,import,colsum,ok,fail,159365041579 159983180119 160513027187
+DelayedArray,0.41.1,zellkonverter,Imports,,,ok,fail,159455587807 159983526399 160513272615
+DelayedArray,0.41.2,HDF5Array,Depends,arguments,BLOCK_write_to_sink,fail,ok,
+DelayedArray,0.41.2,MuData,Imports,arguments,BLOCK_write_to_sink,ok,,
+DelayedArray,0.41.2,TileDBArray,Depends,arguments,BLOCK_write_to_sink,ok,,
+DelayedArray,0.41.2,ZarrArray,Depends,arguments,BLOCK_write_to_sink,ok,fail,160513822233 160513822250
+GenomicAlignments,1.49.2,ATACseqQC,Imports,,,ok,fail,103531204771
+GenomicAlignments,1.49.2,CAGEr,Imports,,,ok,fail,100547758545 100547758724
+GenomicAlignments,1.49.2,ChIPpeakAnno,Imports,,,ok,fail,102431772719 102431772741
+GenomicAlignments,1.49.2,FRASER,Imports,,,ok,fail,103519604655 103519604686
+GenomicAlignments,1.49.2,UMI4Cats,Imports,,,ok,fail,103570971519
+GenomicAlignments,1.49.2,VplotR,Imports,,,ok,fail,103726385414
+GenomicAlignments,1.49.2,derfinder,Imports,,,ok,fail,103560949339
+GenomicAlignments,1.49.2,esATAC,Imports,,,ok,fail,103531070761 103531070775 103545175132
+GenomicAlignments,1.49.2,metaseqR2,Imports,,,ok,fail,100634932610 100634932639 100634932728
+GenomicAlignments,1.49.2,profileplyr,Imports,,,ok,fail,101968516279 101968516352
+GenomicAlignments,1.49.2,seqsetvis,Imports,,,ok,fail,100668423703 100668423907 100808261071
+GenomicAlignments,1.51.1,AllelicImbalance,Depends,import,cigarToRleList cigarWidthAlongReferenceSpace,fail,fail,148524524964 149282997948 150139482373
+GenomicAlignments,1.51.1,CrispRVariants,Imports,use,CIGAR_OPS cigarNarrow,fail,,
+GenomicAlignments,1.51.1,ORFik,Depends,use,cigarWidthAlongQuerySpace cigarWidthAlongReferenceSpace,fail,fail,147209721297 147441074350 148322316929
+GenomicAlignments,1.51.1,ZygosityPredictor,Imports,use,cigarRangesAlongQuerySpace cigarRangesAlongReferenceSpace,ok,,
+GenomicAlignments,1.51.1,amplican,Suggests,use,cigarRangesAlongPairwiseSpace cigarRangesAlongQuerySpace cigarRangesAlongReferenceSpace,fail,ok,
+GenomicAlignments,1.51.1,gDNAx,Imports,,,ok,fail,152960223781 152960223936
+GenomicAlignments,1.51.1,igblastr,Suggests,use,cigarRangesAlongQuerySpace cigarRangesAlongReferenceSpace cigarWidthAlongQuerySpace sequenceLayer,ok,ok,
+GenomicAlignments,1.51.1,igvR,Depends,,,ok,fail,146275579524 150967989188
+GenomicAlignments,1.51.1,plyranges,Imports,,,ok,fail,153086936723 153086936819
+GenomicAlignments,1.51.1,profileplyr,Imports,,,ok,fail,152032196046 152891834950
+GenomicAlignments,1.51.1,ramwas,Imports,import,cigarWidthAlongQuerySpace cigarWidthAlongReferenceSpace,ok,,
+GenomicAlignments,1.51.1,rtracklayer,Imports,,,ok,fail,152692578515 152692578524 152692578569
+GenomicAlignments,1.51.1,transcriptR,Imports,,,ok,fail,152953865059 152953865313
+S4Arrays,1.15.2,BiocDuckDB,Suggests,,,ok,fail,155529940933 155529941068
+S4Arrays,1.15.2,DuckDBArray,Imports,,,ok,fail,150969521829 150969521843 153343110554
+S4Arrays,1.15.2,DuckDBDataFrame,Imports,,,ok,fail,150969312261 153343007235 153848120496
+S4Arrays,1.15.2,GSVA,Imports,,,ok,fail,155177145686 155684236650 156111552845
+S4Arrays,1.15.2,HDF5Array,Imports,,,ok,fail,159990763015
+S4Arrays,1.15.2,ZarrArray,Imports,,,ok,fail,160513822233 160513822250
+SparseArray,1.13.3,BiocDuckDB,Imports,,,ok,fail,110158668317 110158668369
+SparseArray,1.13.3,DelayedArray,Depends,,,ok,fail,109775232671 109777623158 109871719238
+SparseArray,1.13.3,GSVA,Imports,,,ok,fail,110160120440 110160120449 110160120456
+SparseArray,1.13.3,S4Arrays,Suggests,,,ok,fail,109776425428 109776425439 109776425470
+SparseArray,1.13.3,SCArray,Imports,base,cbind,ok,ok,
+SparseArray,1.13.3,TileDBArray,Depends,base,cbind,ok,ok,
+biomaRt,2.69.2,AnnotationForge,Suggests,arguments,listEnsemblArchives,ok,,
+biomaRt,2.69.2,BUSpaRse,Imports,arguments,listEnsemblArchives listMarts useMart,ok,fail,100650663500 100650663504 100650663555
+biomaRt,2.69.2,BadRegionFinder,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,CHRONOS,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,CoSIA,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,DMRcate,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,DominoEffect,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,DrugVsDisease,Depends,arguments,useMart,ok,ok,
+biomaRt,2.69.2,EDASeq,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,EpiMix,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,FELLA,Suggests,arguments,useMart,ok,ok,
+biomaRt,2.69.2,GExPipe,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,GOexpress,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,GPlinksR,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,GRaNIE,Imports,arguments,listEnsemblArchives,fail,,
+biomaRt,2.69.2,GenVisR,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,MEDIPS,Imports,arguments,listMarts useMart,ok,ok,
+biomaRt,2.69.2,MGFR,Imports,arguments,useMart,fail,,
+biomaRt,2.69.2,MIRit,Suggests,arguments,useMart,fail,fail,97137085114 97137085126 97137085133
+biomaRt,2.69.2,MouseFM,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,NetSAM,Depends,arguments,useMart,fail,,
+biomaRt,2.69.2,NoRCE,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,OncoScore,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,PPInfer,Depends,,,ok,fail,99832435296
+biomaRt,2.69.2,Pigengene,Suggests,arguments,useMart,ok,fail,97708093040 97708093168
+biomaRt,2.69.2,ProteoMM,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,R453Plus1Toolbox,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,RepViz,Depends,arguments,useMart,fail,ok,
+biomaRt,2.69.2,RnaSeqSampleSize,Imports,arguments,useMart,fail,,
+biomaRt,2.69.2,SPLINTER,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,SPONGE,Imports,arguments,useMart,fail,,
+biomaRt,2.69.2,SWATH2stats,Imports,arguments,listMarts useMart,fail,,
+biomaRt,2.69.2,SeqGSEA,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,TEKRABber,Imports,,,ok,fail,100576882493 100576882562 100576882659
+biomaRt,2.69.2,VegaMC,Depends,arguments,useMart,ok,ok,
+biomaRt,2.69.2,cTRAP,Suggests,arguments,useMart,ok,,
+biomaRt,2.69.2,chromPlot,Depends,arguments,useMart,ok,,
+biomaRt,2.69.2,crisprDesign,Suggests,arguments,listEnsemblArchives useMart,ok,,
+biomaRt,2.69.2,customProDB,Depends,arguments,listMarts useMart,fail,,
+biomaRt,2.69.2,dominoSignal,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,drugTargetInteractions,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,epimutacions,Imports,,,ok,fail,99847258479 99847258506 99847258555
+biomaRt,2.69.2,gINTomics,Imports,arguments,useMart,fail,fail,100547697145 100547697162
+biomaRt,2.69.2,genefu,Depends,arguments,useMart,ok,ok,
+biomaRt,2.69.2,goSTAG,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,isobar,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,mCSEA,Imports,arguments,useMart,fail,fail,97721912688 97721912745
+biomaRt,2.69.2,martini,Suggests,arguments,useMart,fail,fail,97136864061 97136864065 97136864071
+biomaRt,2.69.2,metaseqR2,Imports,arguments,listEnsemblArchives useMart,ok,fail,100634932610 100634932639 100634932728
+biomaRt,2.69.2,oposSOM,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,pRoloc,Imports,arguments,listMarts useMart,ok,ok,
+biomaRt,2.69.2,pcaExplorer,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,phenoTest,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,rTRM,Suggests,arguments,useMart,ok,,
+biomaRt,2.69.2,ramwas,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,recoup,Imports,arguments,listEnsemblArchives useMart,ok,,
+biomaRt,2.69.2,rgsepd,Imports,arguments,useMart,ok,,
+biomaRt,2.69.2,scPipe,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,scQTLtools,Imports,,,ok,fail,97717482132 97717482210
+biomaRt,2.69.2,scater,Suggests,arguments,useMart,ok,ok,
+biomaRt,2.69.2,seq2pathway,Imports,arguments,useMart,ok,fail,100219441138
+biomaRt,2.69.2,sitadela,Imports,arguments,listEnsemblArchives,fail,,
+biomaRt,2.69.2,terapadog,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,transcriptogramer,Imports,arguments,useMart,ok,ok,
+biomaRt,2.69.2,txdbmaker,Imports,arguments,listMarts,fail,,
+biomaRt,2.69.2,yarn,Imports,arguments,useMart,fail,,
+biomaRt,2.69.4,AnnotationForge,Suggests,arguments,listDatasets,ok,,
+biomaRt,2.69.4,BUSpaRse,Imports,arguments,listMarts,fail,,
+biomaRt,2.69.4,CHRONOS,Imports,arguments,listDatasets,ok,ok,
+biomaRt,2.69.4,EDASeq,Imports,arguments,listDatasets useDataset,ok,,
+biomaRt,2.69.4,EpiMix,Imports,arguments,useDataset,ok,,
+biomaRt,2.69.4,GOexpress,Imports,arguments,listDatasets,ok,,
+biomaRt,2.69.4,GenVisR,Imports,arguments,listDatasets useDataset,fail,,
+biomaRt,2.69.4,GenomicOZone,Depends,arguments,listDatasets,ok,,
+biomaRt,2.69.4,Gviz,Imports,arguments,listDatasets,ok,,
+biomaRt,2.69.4,MEDIPS,Imports,arguments,listDatasets listMarts,ok,ok,
+biomaRt,2.69.4,MGFR,Imports,arguments,useDataset,fail,,
+biomaRt,2.69.4,MIRit,Suggests,arguments,useDataset,fail,fail,106662888606 106662888688 106662888719
+biomaRt,2.69.4,MouseFM,Imports,arguments,listDatasets useDataset,ok,ok,
+biomaRt,2.69.4,NetSAM,Depends,arguments,useDataset,ok,,
+biomaRt,2.69.4,OncoScore,Imports,arguments,useDataset,ok,,
+biomaRt,2.69.4,SWATH2stats,Imports,arguments,listDatasets listMarts,fail,,
+biomaRt,2.69.4,TCGAbiolinks,Imports,arguments,listDatasets,fail,,
+biomaRt,2.69.4,ViSEAGO,Imports,arguments,listDatasets useDataset,ok,,
+biomaRt,2.69.4,cTRAP,Suggests,arguments,useDataset,ok,,
+biomaRt,2.69.4,crisprDesign,Suggests,arguments,listDatasets useDataset,ok,,
+biomaRt,2.69.4,customProDB,Depends,arguments,listDatasets listMarts useDataset,fail,,
+biomaRt,2.69.4,easyRNASeq,Imports,arguments,listDatasets,ok,fail,106707215451 106707215511
+biomaRt,2.69.4,epimutacions,Imports,arguments,useDataset,ok,,
+biomaRt,2.69.4,hermes,Imports,arguments,useDataset,fail,,
+biomaRt,2.69.4,oposSOM,Imports,arguments,useDataset,ok,ok,
+biomaRt,2.69.4,pRoloc,Imports,arguments,listDatasets listMarts,ok,ok,
+biomaRt,2.69.4,rgsepd,Imports,arguments,useDataset,ok,,
+biomaRt,2.69.4,scPipe,Imports,arguments,useDataset,ok,,
+biomaRt,2.69.4,txdbmaker,Imports,arguments,listDatasets listMarts useDataset,fail,,
+biomaRt,2.71.4,BUSpaRse,Imports,arguments,searchDatasets,fail,,
+biomaRt,2.71.4,ELMER,Imports,,,ok,fail,159698726464 159983228063 160513070015
+biomaRt,2.71.4,SurfR,Imports,,,ok,fail,159340599195 159983133283 160512990730
+biomaRt,2.71.4,mCSEA,Imports,,,ok,fail,159357975444 159357975503
+biomaRt,2.71.4,metaseqR2,Imports,,,ok,fail,159451729108 159983211214 160513059880
+biomaRt,2.71.4,motifbreakR,Imports,arguments,searchDatasets,ok,,
+clusterProfiler,4.21.2,EasyCellType,Imports,arguments,GSEA,ok,,
+clusterProfiler,4.21.2,GExPipe,Imports,arguments,GSEA,ok,ok,
+clusterProfiler,4.21.2,GSEAlens,Imports,arguments,GSEA,ok,,
+clusterProfiler,4.21.2,ReducedExperiment,Imports,arguments,GSEA,ok,,
+clusterProfiler,4.21.2,TiDEomics,Imports,arguments,gseGO,ok,,
+clusterProfiler,4.21.2,VISTA,Imports,arguments,GSEA gseGO gseKEGG,ok,ok,
+clusterProfiler,4.21.2,broadSeq,Imports,arguments,gseGO,ok,ok,
+clusterProfiler,4.21.2,damidBind,Imports,arguments,gseGO,ok,,
+clusterProfiler,4.21.2,debrowser,Imports,arguments,gseGO,ok,ok,
+clusterProfiler,4.21.2,exploreSE,Imports,arguments,GSEA,fail,ok,
+clusterProfiler,4.21.2,mastR,Suggests,arguments,GSEA,ok,,
+clusterProfiler,4.21.2,methylGSA,Imports,arguments,GSEA,ok,,
+clusterProfiler,4.21.2,mitology,Imports,arguments,GSEA gseGO,ok,ok,
+clusterProfiler,4.21.2,tidybulk,Suggests,arguments,GSEA,ok,ok,
+clusterProfiler,4.21.3,CeTF,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,ClusterGVis,Suggests,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,DAPAR,Suggests,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,EpiMix,Suggests,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,ExpHunterSuite,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,GDCRNATools,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,GExPipe,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,GOaGO,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,Pigengene,Imports,arguments,enrichGO,fail,fail,116340641830 116340641857
+clusterProfiler,4.21.3,SpliceImpactR,Suggests,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,TiDEomics,Imports,arguments,enrichGO,ok,fail,114841380080 114841380142
+clusterProfiler,4.21.3,VISTA,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,broadSeq,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,cola,Suggests,arguments,enrichGO,fail,,
+clusterProfiler,4.21.3,damidBind,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,debrowser,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,esATAC,Imports,arguments,enrichGO,fail,ok,
+clusterProfiler,4.21.3,exploreSE,Imports,arguments,enrichGO,ok,fail,113336519842 113336519895
+clusterProfiler,4.21.3,famat,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,gINTomics,Imports,arguments,enrichGO,fail,fail,115795078252 115795078401
+clusterProfiler,4.21.3,goSorensen,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,levi,Suggests,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,miRSM,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,miRspongeR,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,mitology,Imports,arguments,enrichGO,ok,ok,
+clusterProfiler,4.21.3,mosdef,Imports,arguments,enrichGO,ok,,
+clusterProfiler,4.21.3,postNet,Imports,arguments,enrichGO,fail,ok,
+clusterProfiler,4.21.4,ChIPseeker,Suggests,,,ok,fail,124857321542 124857321703 125228957200
+clusterProfiler,4.21.4,EpiCompare,Suggests,,,ok,fail,126596825085 126596825126
+clusterProfiler,4.21.4,damidBind,Imports,,,ok,fail,124863454632 124863454687
+clusterProfiler,4.21.4,epiSeeker,Suggests,,,ok,fail,124865034687 124865034716
+clusterProfiler,4.21.4,ggkegg,Suggests,,,ok,fail,124866435655 124866435731
+clusterProfiler,4.21.4,mastR,Suggests,,,ok,fail,124870252626 124870252629
+clusterProfiler,4.21.4,tidybulk,Suggests,,,ok,fail,121558223584 121558223646 124863034891
+clusterProfiler,4.21.5,GOSemSim,Suggests,,,ok,fail,136994627035 136994627040
+clusterProfiler,4.21.5,levi,Suggests,,,ok,fail,133155334499 133155334534 134931899567
+edgeR,4.99.0,ATACseqQC,Imports,,,ok,fail,103531204771
+edgeR,4.99.0,BatchQC,Imports,arguments,glmQLFTest,ok,,
+edgeR,4.99.0,CNVRanger,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,DESpace,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,Damsel,Imports,arguments,glmQLFTest,fail,fail,101444863407 101444863409 102197666228
+edgeR,4.99.0,DiffBind,Suggests,arguments,glmQLFTest glmTreat,ok,ok,
+edgeR,4.99.0,EnrichmentBrowser,Imports,arguments,glmQLFTest,fail,,
+edgeR,4.99.0,GExPipe,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,GSEABenchmarkeR,Imports,,,ok,fail,103529535680 103529535702
+edgeR,4.99.0,GeoTcgaData,Suggests,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,IntEREst,Depends,arguments,glmQLFTest glmTreat,ok,ok,
+edgeR,4.99.0,MIRit,Imports,arguments,glmQLFTest,fail,,
+edgeR,4.99.0,Motif2Site,Imports,arguments,mglmOneGroup,ok,ok,
+edgeR,4.99.0,SpliceWiz,Suggests,arguments,glmQLFTest,ok,fail,99909354461 99909354472 99909354507
+edgeR,4.99.0,Statial,Imports,arguments,glmQLFTest,fail,,
+edgeR,4.99.0,TCC,Depends,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,affycoretools,Imports,arguments,glmQLFTest glmTreat,ok,ok,
+edgeR,4.99.0,beer,Imports,arguments,glmQLFTest,fail,,
+edgeR,4.99.0,benchdamic,Imports,arguments,glmQLFTest,ok,,
+edgeR,4.99.0,circRNAprofiler,Imports,,,ok,fail,100943676641
+edgeR,4.99.0,csaw,Imports,arguments,addPriorCount mglmOneGroup,ok,,
+edgeR,4.99.0,daVis,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,diffHic,Imports,arguments,mglmOneGroup,ok,,
+edgeR,4.99.0,dinoR,Imports,arguments,glmQLFTest,ok,fail,102388628858 102388628897
+edgeR,4.99.0,eisaR,Imports,arguments,glmQLFTest,ok,,
+edgeR,4.99.0,erccdashboard,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,extraChIPs,Imports,arguments,addPriorCount glmQLFTest glmTreat mglmOneGroup,ok,,
+edgeR,4.99.0,icetea,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,lemur,Suggests,arguments,glmQLFTest,fail,,
+edgeR,4.99.0,metaseqR2,Imports,,,ok,fail,100634932610 100634932639 100634932728
+edgeR,4.99.0,miloR,Depends,arguments,glmQLFTest,ok,,
+edgeR,4.99.0,multiHiCcompare,Imports,arguments,glmQLFTest glmTreat,ok,ok,
+edgeR,4.99.0,muscat,Imports,arguments,glmQLFTest glmTreat,fail,ok,
+edgeR,4.99.0,mutscan,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,regionReport,Suggests,,,ok,fail,99839431700 99839431733
+edgeR,4.99.0,scran,Imports,arguments,glmQLFTest glmTreat,fail,,
+edgeR,4.99.0,sparrow,Imports,arguments,glmQLFTest glmTreat,ok,,
+edgeR,4.99.0,splatter,Imports,arguments,mglmOneGroup,ok,ok,
+edgeR,4.99.0,srnadiff,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.0,sva,Imports,arguments,glmFit.default,ok,,
+edgeR,4.99.0,tidybulk,Suggests,arguments,glmQLFTest glmTreat,ok,ok,
+edgeR,4.99.0,topconfects,Suggests,arguments,glmQLFTest glmTreat,ok,ok,
+edgeR,4.99.0,treeclimbR,Imports,arguments,glmQLFTest,ok,ok,
+edgeR,4.99.11,ASpli,Depends,,,ok,fail,124860090466 124860090543 125159259066
+edgeR,4.99.11,DAssemble,Suggests,,,ok,fail,129884723019 129884723032
+edgeR,4.99.11,augere.de,Imports,,,ok,fail,127975714870 127975715012
+edgeR,4.99.11,augere.screen,Imports,,,ok,fail,127975809252 127975809276
+edgeR,4.99.11,cydar,Suggests,,,ok,fail,124863271504
+edgeR,4.99.11,easyRNASeq,Imports,,,ok,fail,124860651963 124860652056
+edgeR,4.99.11,emtdata,Imports,,,ok,fail,126592275639 126592275716
+edgeR,4.99.11,mastR,Imports,,,ok,fail,124870252626 124870252629
+edgeR,4.99.11,octad,Depends,,,ok,fail,125245718074 125245718161
+edgeR,4.99.11,saseR,Imports,,,ok,fail,124875175118 124875175196
+edgeR,4.99.11,spatialLIBD,Imports,,,ok,fail,129085514373 129085514466
+edgeR,4.99.11,zFPKM,Suggests,,,ok,fail,127166275805
+edgeR,4.99.12,DAssemble,Suggests,,,ok,fail,129884723019 129884723032
+edgeR,4.99.12,augere.de,Imports,,,ok,fail,127975714870 127975715012
+edgeR,4.99.12,augere.screen,Imports,,,ok,fail,127975809252 127975809276
+edgeR,4.99.12,emtdata,Imports,,,ok,fail,126592275639 126592275716
+edgeR,4.99.12,levi,Suggests,,,ok,fail,133155334499 133155334534
+edgeR,4.99.12,octad,Depends,,,ok,fail,125245718074 125245718161
+edgeR,4.99.12,spatialLIBD,Imports,,,ok,fail,129085514373 129085514466
+edgeR,4.99.12,zFPKM,Suggests,,,ok,fail,127166275805
+edgeR,4.99.15,SpliceWiz,Suggests,,,ok,fail,138357660271 138357660294 138357660335
+edgeR,4.99.15,VISTA,Imports,,,ok,fail,138411760985 138411761036
+edgeR,4.99.15,clusterExperiment,Imports,,,ok,fail,140736323629 140736323630 140930520717
+edgeR,4.99.15,muscat,Imports,,,ok,fail,140738654396 140738654473
+edgeR,4.99.15,tximeta,Suggests,,,ok,fail,136994863773
+edgeR,4.99.15,tximport,Suggests,,,ok,fail,136994760019
+edgeR,4.99.15,yarn,Imports,,,ok,fail,144018931330 144018931360
+edgeR,4.99.16,SpliceWiz,Suggests,,,ok,fail,138357660271 138357660294 138357660335
+edgeR,4.99.16,VISTA,Imports,,,ok,fail,138411760985 138411761036
+edgeR,4.99.16,clusterExperiment,Imports,,,ok,fail,140736323629 140736323630 140930520717
+edgeR,4.99.16,muscat,Imports,,,ok,fail,140738654396 140738654473
+edgeR,4.99.16,yarn,Imports,,,ok,fail,144018931330 144018931360
+edgeR,4.99.3,ATACseqQC,Imports,,,ok,fail,103531204771
+edgeR,4.99.3,GSEABenchmarkeR,Imports,,,ok,fail,103529535680 103529535702
+edgeR,4.99.3,GenomicPlot,Imports,,,ok,fail,104705987194 104705987227
+edgeR,4.99.3,dinoR,Imports,,,ok,fail,102388628858 102388628897
+edgeR,4.99.4,ATACseqQC,Imports,,,ok,fail,103531204771
+edgeR,4.99.4,GSEABenchmarkeR,Imports,,,ok,fail,103529535680 103529535702
+edgeR,4.99.4,GenomicPlot,Imports,,,ok,fail,104705987194 104705987227
+edgeR,4.99.4,dinoR,Imports,,,ok,fail,102388628858 102388628897
+edgeR,4.99.5,ATACseqQC,Imports,,,ok,fail,103531204771
+edgeR,4.99.5,DEFormats,Imports,,,ok,fail,107105334704 107105334841
+edgeR,4.99.5,GSEABenchmarkeR,Imports,,,ok,fail,103529535680 103529535702
+edgeR,4.99.5,GenomicPlot,Imports,,,ok,fail,104705987194 104705987227
+edgeR,4.99.5,ScreenR,Imports,,,ok,fail,106296370261 106296370315
+edgeR,4.99.5,easyRNASeq,Imports,,,ok,fail,106707215451 106707215511
+edgeR,4.99.7,DRIMSeq,Imports,,,ok,fail,120901901702 120901901771 122264198297
+edgeR,4.99.7,tidybulk,Suggests,,,ok,fail,121558223584 121558223646
+ggtree,4.3.2,OMA,Suggests,,,ok,fail,137003359827
+ggtree,4.3.2,miaViz,Imports,,,ok,fail,136994587337
+ggtree,4.5.2,DspikeIn,Imports,arguments,ggtree,fail,,
+ggtree,4.5.2,LymphoSeq,Imports,arguments,ggtree,fail,ok,
+ggtree,4.5.2,MetaboDynamics,Imports,arguments,ggtree,ok,ok,
+ggtree,4.5.2,MicrobiotaProcess,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,SEMPLR,Imports,arguments,ggtree,fail,,
+ggtree,4.5.2,SVP,Imports,arguments,ggtree,ok,fail,159346236572 159983148966 160513007482
+ggtree,4.5.2,cardelino,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,cellmig,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,clusterProfiler,Suggests,arguments,ggtree,ok,,
+ggtree,4.5.2,cogeqc,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,crumblr,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,enrichplot,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,epiSeeker,Suggests,arguments,ggtree,fail,,
+ggtree,4.5.2,ggtreeDendro,Depends,arguments,ggtree,fail,,
+ggtree,4.5.2,ggtreeSpace,Imports,arguments,ggtree,ok,ok,
+ggtree,4.5.2,iSEEtree,Imports,,,ok,fail,159333964045 159983117209 160512980342
+ggtree,4.5.2,lefser,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,miaViz,Imports,arguments,ggtree,fail,,
+ggtree,4.5.2,mitology,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,orthogene,Imports,arguments,ggtree,ok,ok,
+ggtree,4.5.2,philr,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,scBubbletree,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,scDotPlot,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,singleCellTK,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,sitePath,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,strainspy,Imports,arguments,ggtree,ok,ok,
+ggtree,4.5.2,systemPipeTools,Imports,arguments,ggtree,ok,,
+ggtree,4.5.2,treekoR,Imports,arguments,ggtree,ok,ok,
+ggtree,4.5.2,universalmotif,Suggests,arguments,ggtree,ok,,
+mia,1.21.10,miaViz,Depends,arguments,getTop,ok,fail,110365754522 110365754655
+mia,1.21.30,OMA,Suggests,,,ok,fail,137003359827
+mia,1.21.30,miaTime,Depends,,,ok,fail,138304109496 138304109517
+mia,1.21.30,miaViz,Depends,arguments,getTop,ok,fail,136994587337
+mia,1.21.32,OMA,Suggests,,,ok,fail,137003359827
+mia,1.21.32,anansi,Suggests,,,ok,fail,140760473176 140930111897 141291417995
+mia,1.21.32,miaDash,Imports,arguments,importBIOM,ok,ok,
+mia,1.21.32,miaTime,Depends,,,ok,fail,138304109496 138304109517
+mia,1.21.32,miaViz,Depends,,,ok,fail,136994587337
+mia,1.21.33,OMA,Suggests,,,ok,fail,137003359827
+mia,1.21.33,anansi,Suggests,,,ok,fail,140760473176 140930111897 141291417995
+mia,1.21.33,miaTime,Depends,,,ok,fail,138304109496 138304109517
+mia,1.21.33,miaViz,Depends,,,ok,fail,136994587337
+mia,1.21.34,OMA,Suggests,,,ok,fail,137003359827
+mia,1.21.34,anansi,Suggests,,,ok,fail,140760473176 140930111897 141291417995
+mia,1.21.34,miaTime,Depends,,,ok,fail,138304109496 138304109517
+mia,1.21.34,miaViz,Depends,,,ok,fail,136994587337
+mia,1.23.3,curatedMetagenomicData,Imports,,,ok,fail,159990832127 160513098849
+mia,1.23.3,iSEEtree,Imports,,,ok,fail,159333964045 159983117209 160512980342
+mia,1.23.3,miaTime,Depends,,,ok,fail,156993454616 157461578710 158396573431
+mia,1.23.3,miaViz,Depends,arguments,getTop,fail,,
