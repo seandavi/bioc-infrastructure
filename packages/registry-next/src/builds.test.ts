@@ -397,6 +397,16 @@ test("a devel commit labeled RELEASE_3_24 is not that branch's head", async () =
   assert.deepEqual(await current(), []);
 });
 
+test("a builder whose repository moved to another owner is the same builder", async () => {
+  assign("gesel");
+  await build(1);
+  await build(2);
+  await sql`update build_runs set gh_repo = 'an-organization/bioc-builder-toy' where run_id = 2`;
+  const r = await step();
+  assert.deepEqual([r.superseded, r.published.map((p) => p.id)], [1, ["2-1"]]);
+  assert.deepEqual(await fate(1), ["superseded", ["newest"]]);
+});
+
 test("an older commit is superseded; with git down everything waits, and is published when it is back", async () => {
   assign("gesel");
   await build(1, { commit: "a".repeat(40) });

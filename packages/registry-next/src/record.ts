@@ -12,6 +12,8 @@ export type Trust = "report" | "publish";
 // where the workflow alone does not.
 export type Builder = {
   id: Exclude<Origin, "r-universe" | "bioconductor">;   // the origin of what it publishes
+  // Known by the number, which stays when the repository moves to another owner. Of the name only what comes
+  // after the owner has to be the one here.
   gh_repo: string; gh_repo_id: number; workflow: string; branch: string; event: string; environment: string;
   trust: Trust;
 };
@@ -69,6 +71,12 @@ export type RecordV2 = z.infer<typeof RecordV2>;
 // names none. fillBuildVersions() (builds.ts) reads the same two fields.
 export const recordBranch = (rec: RecordV2): string | null =>
   rec.source.branch ?? (typeof rec.bioc_branch === "string" ? rec.bioc_branch : null);
+
+// The entry that the repository, by its name and number of now, stands for, under that name.
+export function builderOf(gh_repo: string, gh_repo_id: string): Builder | undefined {
+  const b = BUILDERS.find((x) => String(x.gh_repo_id) === gh_repo_id && x.gh_repo.split("/")[1] === gh_repo.split("/")[1]);
+  return b && { ...b, gh_repo };
+}
 
 export type Run = { id: number; run_attempt: number };
 
