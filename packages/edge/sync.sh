@@ -164,12 +164,13 @@ sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
 n_gone=$(wc -l < "$gone")
 if ((n_gone > DELETE_MAX)); then
   cp "$gone" "$log.refused"
+  [[ -s sync.uploaded ]] || echo sync-0 > sync.uploaded # so the next run replays this one
   echo "refusing: $n_gone deletions, more than DELETE_MAX=$DELETE_MAX. R2 not touched. They are listed in $log.refused;" \
     "what to do is in notes/ops/operations.md, \"The sync refuses to delete\"" >&2
   exit 1
 fi
 for l in packages/release packages/devel; do
-  [[ -L $DEST/$l ]] || { echo "refusing: upstream has no $l link. R2 not touched." >&2; exit 1; }
+  [[ -d $DEST/$l ]] || { echo "refusing: upstream's $l link is missing or leads nowhere. R2 not touched." >&2; exit 1; }
 done
 
 # So rclone is the second, precise filter. --checksum compares local MD5

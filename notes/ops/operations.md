@@ -197,7 +197,7 @@ on production):
 ### The sync refuses to delete
 
 `bioc-sync` fails with "refusing: N deletions" when upstream has lost more than 1,000 files since the
-last upload, and with "upstream has no packages/release link" when a version link is gone
+last upload, and with "packages/release link is missing or leads nowhere" (or `devel`) when a version link is broken
 ([#461](https://github.com/seandavi/bioc-infrastructure/issues/461)). Nothing in R2 has changed, and
 nothing more is uploaded until this is resolved: the site keeps serving what it had. The local
 mirror has already lost the files.

@@ -105,6 +105,7 @@ for which in sync copy delete; do expect "no RSYNC_SRC" "$which"; done
 mkdir -p "$t/src/many"; for i in {1..5}; do echo "$i" > "$t/src/many/$i.txt"; done
 run
 rm "$t/src/many/"*; echo later > "$t/src/later.txt"
+rm "$t/work/sync.uploaded" # a refusal holds without it too
 for i in 1 2 3; do
   if run DELETE_MAX=2 RSYNC_RC=23; then echo "FAIL run $i passed a loss over DELETE_MAX"; cat "$t/stdout"; exit 1; fi
   for which in copy delete rcat; do expect "over DELETE_MAX, run $i" "$which"; done
@@ -120,7 +121,10 @@ expect "override" copy later.txt
 rm "$t/src/packages/release"
 if run; then echo "FAIL a missing packages/release must fail the run"; exit 1; fi
 expect "no release link" rcat
-ln -s 3.24 "$t/src/packages/release"
+ln -s 3.99 "$t/src/packages/release"
+if run; then echo "FAIL a dangling packages/release must fail the run"; exit 1; fi
+expect "dangling release link" rcat
+rm "$t/src/packages/release"; ln -s 3.24 "$t/src/packages/release"
 
 # 7. Losing the frozen archive deletes nothing; a live release still follows upstream.
 frozen=(packages/{1.9,2.14,3.0,3.9,3.10,3.19,3.22}/x/PACKAGES checkResults/{1.9,2.14,3.0,3.19,3.22}/x.html
