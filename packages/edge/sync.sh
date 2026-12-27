@@ -45,6 +45,13 @@ RSYNC_FILTER=${RSYNC_FILTER:-$(dirname "$0")/rsync-filter}
 # anyway -- a release roll drops ~129k objects in one run.
 PURGE_MAX=${PURGE_MAX:-10000}
 # Which hosts get purged: PURGE_TARGETS in cf-purge.sh.
+#
+# How many deletions a run may pass on to R2 (#461). Past that, upstream more
+# likely lost a volume than removed files, so the run fails before touching R2
+# and every later run fails too, until upstream is repaired or someone has
+# looked and allows it once: DELETE_MAX=<n> ./sync.sh. The most in one run
+# over the two weeks to 2026-12-27 was 100. A release roll needs the override.
+DELETE_MAX=${DELETE_MAX:-1000}
 
 . "$(dirname "$0")/cf-purge.sh"
 
@@ -98,7 +105,7 @@ mkdir -p "$DEST"
 # merely had a warning. Measured: a real run exited 23 after 21 minutes
 # having done nothing but the pull.
 set +e
-rsync -a --delete --out-format='%i|%n' \
+rsync -a --delete --max-delete="$DELETE_MAX" --out-format='%i|%n' \
   --filter="merge $RSYNC_FILTER" \
   ${DRY_RUN:+--dry-run} \
   "$RSYNC_SRC" "$DEST/" > "$log" 2> "$log.err"
@@ -107,6 +114,8 @@ set -e
 case $rc in
   0) ;;
   23|24) echo "rsync exit $rc: $(grep -c 'Permission denied\|vanished' "$log.err" || true) files skipped (unreadable or vanished) -- see $log.err" ;;
+  25) echo "rsync stopped at DELETE_MAX=$DELETE_MAX deletions -- aborting before touching R2. Is upstream whole? See $log" >&2
+      exit $rc ;;
   *) echo "rsync failed, exit $rc -- aborting before touching R2" >&2
      tail -3 "$log.err" >&2; exit $rc ;;
 esac
@@ -148,6 +157,20 @@ for f in sync-*.log; do
     while IFS= read -r k; do [[ -e $DEST/$k || -L $DEST/$k ]] || printf '%s\n' "$k"; done >> "$gone"
 done
 sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
+
+# Counted here, after the replay, and not only by --max-delete: that starts from
+# zero every run, so a lost volume would pass a DELETE_MAX at a time. A refused
+# run leaves sync.uploaded alone, so its deletions count again in the next one.
+#
+# Nothing is uploaded either: the symlink map and the indexes describe the same
+# damaged tree.
+n_gone=$(wc -l < "$gone")
+if ((n_gone > DELETE_MAX)); then
+  echo "refusing: $n_gone deletions, more than DELETE_MAX=$DELETE_MAX -- R2 not touched. First ones:" >&2
+  head -5 "$gone" >&2
+  echo "if upstream really removed them, allow it once: DELETE_MAX=$n_gone ./sync.sh" >&2
+  exit 1
+fi
 
 # So rclone is the second, precise filter. --checksum compares local MD5
 # against R2's ETag and skips the byte-identical ones. Affordable only

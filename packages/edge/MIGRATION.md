@@ -465,9 +465,11 @@ RSYNC_SRC=$RSYNC_SRC ./sync.sh
 
 `sync.sh` then does three things:
 
-1. `rsync -a --delete --out-format='%i|%n'` — pull, and itemize. `>f` lines are the
+1. `rsync -a --delete --max-delete=$DELETE_MAX --out-format='%i|%n'` — pull, and itemize. `>f` lines are the
    candidate keys, `*deleting` lines the removals (minus directories, which have a
-   trailing slash and do not exist in object storage).
+   trailing slash and do not exist in object storage). More than `DELETE_MAX` removals (1,000)
+   stop the run before it touches R2
+   ([runbook](../../notes/ops/operations.md#sync-refused-deletions)).
 2. `rclone copy --files-from <candidates> --no-traverse --checksum` — upload. `--files-from`
    makes rclone stat only the named keys instead of listing the bucket; `--no-traverse` is
    correct *here* precisely because the list is short, and would be the disaster it avoids

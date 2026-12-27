@@ -192,6 +192,33 @@ on production):
   do not run the re-upload command it prints for that key.
 - Mirrors that already synced the file keep it.
 
+<a id="sync-refused-deletions"></a>
+
+### The sync refuses to delete
+
+`bioc-sync` fails with "refusing: N deletions" or "rsync stopped at DELETE_MAX" when upstream has
+lost more than 1,000 files
+([#461](https://github.com/seandavi/bioc-infrastructure/issues/461)). Nothing in R2 has changed, and
+nothing more is uploaded until this is resolved: the site keeps serving what it had.
+
+1. See what went: `grep '^\*deleting' sync-<time>.log`, in the unit's directory.
+2. **Upstream is damaged:** wait for it to be repaired. The next sync pulls the files back and
+   carries on by itself.
+3. **The removal is intended**, as in a release roll: allow it once, with a limit just above the
+   count, holding the lock the timer's runs use:
+
+   ```sh
+   cd /data/davsean/bioc-ops/bioc-infrastructure/packages/edge
+   (set -a; . ./.env; set +a; DELETE_MAX=<n> flock "$XDG_RUNTIME_DIR/bioc-mirror.lock" ./sync.sh)
+   ```
+
+Resolve it within two weeks. The logs that hold the refused deletions and uploads are removed after
+14 days; after that, only `bioc-reconcile` finds the missing uploads.
+
+Releases up to 3.22 and `help/course-materials/` are never deleted, whatever upstream does: the `P`
+rules in `packages/edge/rsync-filter`. To remove one of those files, delete it by hand from both the
+mirror and R2.
+
 <a id="change-dns"></a>
 
 ### Change a DNS record

@@ -97,4 +97,30 @@ expect "steady state" delete
 if run RSYNC_SRC= CRAWL=1; then echo "FAIL no RSYNC_SRC must fail the run"; cat "$t/stdout"; exit 1; fi
 for which in sync copy delete; do expect "no RSYNC_SRC" "$which"; done
 
+# 6. Upstream loses more than DELETE_MAX files (#461). R2 is not touched, and
+#    the later runs, which each see only part of the loss, refuse as well.
+mkdir -p "$t/src/many"; for i in {1..5}; do echo "$i" > "$t/src/many/$i.txt"; done
+run
+rm "$t/src/many/"*; echo later > "$t/src/later.txt"
+for i in 1 2 3 4; do
+  if run DELETE_MAX=2; then echo "FAIL run $i passed a loss over DELETE_MAX"; cat "$t/stdout"; exit 1; fi
+  for which in copy delete; do expect "over DELETE_MAX, run $i" "$which"; done
+done
+grep -q 'refusing: 5 deletions' "$t/stdout" || { echo "FAIL the refusal should count all 5"; cat "$t/stdout"; exit 1; }
+#    Allowed once by hand, everything held back goes through.
+run DELETE_MAX=5
+expect "override" delete many/{1..5}.txt
+expect "override" copy later.txt
+
+# 7. Losing the frozen archive deletes nothing; a live release still follows upstream.
+frozen=(packages/{1.9,2.14,3.0,3.9,3.10,3.19,3.22}/x/PACKAGES checkResults/{1.9,2.14,3.0,3.19,3.22}/x.html
+  help/course-materials/2013/x.pdf)
+live=(packages/{3.23,3.24,3.30}/x/PACKAGES checkResults/{3.23,3.30}/x.html help/x.html)
+for k in "${frozen[@]}" "${live[@]}"; do mkdir -p "$t/src/${k%/*}"; echo x > "$t/src/$k"; done
+run
+rm -r "$t/src/packages" "$t/src/checkResults" "$t/src/help"
+run
+expect "lost archive" delete "${live[@]}"
+for k in "${frozen[@]}"; do [[ -f $t/mirror/$k ]] || { echo "FAIL the mirror lost $k"; exit 1; }; done
+
 echo "ok"
