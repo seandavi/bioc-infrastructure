@@ -33,6 +33,9 @@ export async function targets(): Promise<Target[]> {
       if (checks) for (const p of Object.values(checks.packages)) p.jobs = p.jobs.filter((j) => onGatingR(j, checks.gating_r));
       out.push({ branch: branchFor(version, v.devel), version, repo, checks, live });
     }
+  // publish.sh deletes the pages a build no longer has, so a registry that lost every checks.json must
+  // fail the build, not empty the site (#461).
+  if (!out.some((t) => t.checks && Object.keys(t.checks.packages).length)) throw new Error("no package checks in any repository");
   return out;
 }
 
