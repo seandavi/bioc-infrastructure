@@ -31,7 +31,7 @@ case $cmd in
   copy) cat "$from" >> "$OUT/copy"; [[ -z $plain ]] || cat "$from" >> "$OUT/plain" ;;
   delete) cat "$from" >> "$OUT/delete" ;;
   sync) echo "whole bucket" >> "$OUT/sync" ;;
-  rcat) cat > /dev/null ;;
+  rcat) cat > /dev/null; echo rcat >> "$OUT/rcat" ;;
 esac
 STUB
 # Pulls for real, then reports RSYNC_RC if set: the mirror has the files and
@@ -62,6 +62,8 @@ expect() { # expect <label> <copy|plain|delete> <expected keys...>
 }
 
 # 1. A good run uploads what it pulled.
+mkdir -p "$t/src/packages/3.24" "$t/src/packages/3.25" # links are only made to what exists
+ln -s 3.24 "$t/src/packages/release"; ln -s 3.25 "$t/src/packages/devel"
 echo a > "$t/src/a.txt"; echo b > "$t/src/back.txt"; echo o > "$t/src/old.txt"
 run
 expect "first run" copy a.txt back.txt old.txt
@@ -96,5 +98,45 @@ expect "steady state" delete
 #    lacks, packages/stats/ and api/ among them (#146).
 if run RSYNC_SRC= CRAWL=1; then echo "FAIL no RSYNC_SRC must fail the run"; cat "$t/stdout"; exit 1; fi
 for which in sync copy delete; do expect "no RSYNC_SRC" "$which"; done
+
+# 6. Upstream loses more than DELETE_MAX files (#461). R2 is not touched, and
+#    later runs, whose own rsync has nothing left to delete, refuse as well,
+#    however old the logs get. 23 is what rsync exits with in production.
+mkdir -p "$t/src/many"; for i in {1..5}; do echo "$i" > "$t/src/many/$i.txt"; done
+run
+rm "$t/src/many/"*; echo later > "$t/src/later.txt"
+rm "$t/work/sync.uploaded" # a refusal holds without it too
+for i in 1 2 3; do
+  if run DELETE_MAX=2 RSYNC_RC=23; then echo "FAIL run $i passed a loss over DELETE_MAX"; cat "$t/stdout"; exit 1; fi
+  for which in copy delete rcat; do expect "over DELETE_MAX, run $i" "$which"; done
+  [[ $(cat "$t/work/"sync-*.log.refused | sort -u | wc -l) == 5 ]] || { echo "FAIL .refused should list all 5"; exit 1; }
+  touch -d '20 days ago' "$t/work/"sync-*.log
+done
+#    Allowed once by hand, everything held back goes through.
+run DELETE_MAX=5
+expect "override" delete many/{1..5}.txt
+expect "override" copy later.txt
+[[ -z $(find "$t/work" -name 'sync-*.log' -mtime +14) ]] || { echo "FAIL uploaded logs should be pruned"; exit 1; }
+#    A lost version link is one deletion, and refused too.
+rm "$t/src/packages/release"
+if run; then echo "FAIL a missing packages/release must fail the run"; exit 1; fi
+expect "no release link" rcat
+ln -s 3.99 "$t/src/packages/release"
+if run; then echo "FAIL a dangling packages/release must fail the run"; exit 1; fi
+expect "dangling release link" rcat
+rm "$t/src/packages/release"; ln -s 3.24 "$t/src/packages/release"
+
+# 7. Losing the frozen archive deletes nothing; a live release still follows upstream.
+frozen=(packages/{1.9,2.14,3.0,3.9,3.10,3.19,3.22}/x/PACKAGES checkResults/{1.9,2.14,3.0,3.19,3.22}/x.html
+  help/course-materials/2013/x.pdf packages/json/3.22/x.json books/3.{12,22}/x.html course-packages/x.zip)
+live=(packages/{3.23,3.24,3.30}/x/PACKAGES checkResults/{3.23,3.30}/x.html help/x.html books/3.23/x.html packages/json/3.24/x.json)
+for k in "${frozen[@]}" "${live[@]}"; do mkdir -p "$t/src/${k%/*}"; echo x > "$t/src/$k"; done
+run
+for k in "${frozen[@]}" "${live[@]}"; do rm "$t/src/$k"; done
+find "$t/src" -mindepth 1 -type d -empty -delete
+mkdir -p "$t/src/packages/3.24" "$t/src/packages/3.25" # the version links must lead somewhere
+run
+expect "lost archive" delete "${live[@]}"
+for k in "${frozen[@]}"; do [[ -f $t/mirror/$k ]] || { echo "FAIL the mirror lost $k"; exit 1; }; done
 
 echo "ok"

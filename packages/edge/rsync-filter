@@ -4,6 +4,33 @@
 # This file is the scope decision, in one place. Editing it changes what R2
 # holds; nothing in sync.sh needs to change with it.
 
+# --- the frozen archive: never deleted ----------------------------------------
+#
+# `P` protects the mirror's copy: if upstream loses these files we keep ours,
+# and as rsync then reports no deletion, R2 keeps its copy too (#461). Releases
+# up to 3.22 are closed (ADR 0017); course materials are archival (#184).
+# Changed and new files still come through, until #263 freezes the keys. To
+# remove one of these files on purpose, delete it from the mirror and R2 by hand.
+#
+# First in this file, because `+ /checkResults/***` below would match earlier
+# and allow the deletion.
+P /packages/[12].*/***
+P /packages/3.[0-9]/***
+P /packages/3.1[0-9]/***
+P /packages/3.2[0-2]/***
+P /checkResults/[12].*/***
+P /checkResults/3.[0-9]/***
+P /checkResults/3.1[0-9]/***
+P /checkResults/3.2[0-2]/***
+P /packages/json/[12].*/***
+P /packages/json/3.[0-9]/***
+P /packages/json/3.1[0-9]/***
+P /packages/json/3.2[0-2]/***
+P /books/3.1[0-9]/***
+P /books/3.2[0-2]/***
+P /course-packages/***
+P /help/course-materials/***
+
 # --- checkResults/: mirrored in full -------------------------------------------
 #
 # 2,607,459 files for 38.3 GB -- 70% of every object in the docroot. Used to be

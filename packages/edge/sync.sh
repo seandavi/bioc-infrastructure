@@ -45,6 +45,13 @@ RSYNC_FILTER=${RSYNC_FILTER:-$(dirname "$0")/rsync-filter}
 # anyway -- a release roll drops ~129k objects in one run.
 PURGE_MAX=${PURGE_MAX:-10000}
 # Which hosts get purged: PURGE_TARGETS in cf-purge.sh.
+#
+# How many deletions a run may pass on to R2 (#461). Past that, upstream more
+# likely lost a volume than removed files, so the run fails before touching R2
+# and every later run fails too, until upstream is repaired or someone has
+# looked and allows it once: DELETE_MAX=<n> ./sync.sh. The most in one run
+# over the two weeks to 2026-12-27 was 100. A release roll needs the override.
+DELETE_MAX=${DELETE_MAX:-1000}
 
 . "$(dirname "$0")/cf-purge.sh"
 
@@ -53,9 +60,6 @@ PURGE_MAX=${PURGE_MAX:-10000}
 : "${CLOUDFLARE_API_TOKEN:?run: ./make-env.sh && set -a && . ./.env && set +a}"
 
 log=sync-$(date +%Y%m%dT%H%M%S).log
-# Two weeks of per-run logs is plenty to investigate a failure; the journal
-# keeps the unit's stdout regardless. Hourly runs otherwise pile up ~30 MiB/day.
-find . -maxdepth 1 -name 'sync-*.log*' -mtime +14 -delete
 
 # Reconciliation. RSYNC_SRC mode trusts rsync's delta and never looks at the
 # bucket, so a failed upload or a hand-edited object diverges silently and
@@ -149,6 +153,26 @@ for f in sync-*.log; do
 done
 sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
 
+# After the replay, so a refused loss is counted again by every later run: a
+# refusal leaves sync.uploaded alone. Not rsync's --max-delete: the next run
+# would carry on from where it stopped, and its exit 25 is hidden by the 23 that
+# every run here ends with.
+#
+# Nothing is uploaded either: the symlink map and the indexes describe the same
+# damaged tree. The two links are checked by name because losing them is one
+# deletion each, and every BiocManager install goes through them.
+n_gone=$(wc -l < "$gone")
+if ((n_gone > DELETE_MAX)); then
+  cp "$gone" "$log.refused"
+  [[ -s sync.uploaded ]] || echo "${log%.log}" > sync.uploaded # sorts just before $log: the next run replays it
+  echo "refusing: $n_gone deletions, more than DELETE_MAX=$DELETE_MAX. R2 not touched. They are listed in $log.refused;" \
+    "what to do is in notes/ops/operations.md, \"The sync refuses to delete\"" >&2
+  exit 1
+fi
+for l in packages/release packages/devel; do
+  [[ -d $DEST/$l ]] || { echo "refusing: upstream's $l link is missing or leads nowhere. R2 not touched." >&2; exit 1; }
+done
+
 # So rclone is the second, precise filter. --checksum compares local MD5
 # against R2's ETag and skips the byte-identical ones. Affordable only
 # because it runs over the candidate list rather than the bucket: rsync cuts
@@ -188,6 +212,10 @@ if [[ -z ${DRY_RUN:-} ]]; then
     --no-traverse --checksum --transfers 16 --log-level INFO --log-file "$rlog"
   [[ -s $gone ]] && rclone delete "r2:$BUCKET" --files-from "$gone"
   echo "$log" > sync.uploaded
+  # Two weeks of per-run logs is plenty to investigate a failure; the journal
+  # keeps the unit's stdout regardless. Hourly runs otherwise pile up ~30 MiB/day.
+  # Only here: a log not yet uploaded holds deletions the count above needs.
+  find . -maxdepth 1 -name 'sync-*.log*' -mtime +14 -delete
 fi
 
 # Symlinks are upstream state, not configuration: bioc-LATEST links move
