@@ -26,7 +26,7 @@ def _probe(ep: dict) -> dict:
     status, body, hdrs, error = None, b"", {}, None
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            status, body, hdrs = resp.status, resp.read(MAX_BODY), resp.headers
+            status, body, hdrs = resp.status, resp.read(ep.get("max_body", MAX_BODY)), resp.headers
     except urllib.error.HTTPError as exc:  # a 404 probe is a response, not a failure
         status, body, hdrs = exc.code, exc.read(MAX_BODY), exc.headers
     except (urllib.error.URLError, OSError) as exc:
@@ -38,6 +38,7 @@ def _probe(ep: dict) -> dict:
         "elapsed_ms": elapsed_ms,
         "error": error,
         "cf_cache_status": hdrs.get("cf-cache-status") if hdrs else None,
+        "last_modified": hdrs.get("last-modified") if hdrs else None,
         "x_bioc_build": hdrs.get("x-bioc-build") if hdrs else None,
     }
 
