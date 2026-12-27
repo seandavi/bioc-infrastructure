@@ -22,6 +22,13 @@ P /checkResults/[12].*/***
 P /checkResults/3.[0-9]/***
 P /checkResults/3.1[0-9]/***
 P /checkResults/3.2[0-2]/***
+P /packages/json/[12].*/***
+P /packages/json/3.[0-9]/***
+P /packages/json/3.1[0-9]/***
+P /packages/json/3.2[0-2]/***
+P /books/3.1[0-9]/***
+P /books/3.2[0-2]/***
+P /course-packages/***
 P /help/course-materials/***
 
 # --- checkResults/: mirrored in full -------------------------------------------

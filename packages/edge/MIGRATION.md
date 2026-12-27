@@ -465,7 +465,7 @@ RSYNC_SRC=$RSYNC_SRC ./sync.sh
 
 `sync.sh` then does three things:
 
-1. `rsync -a --delete --max-delete=$DELETE_MAX --out-format='%i|%n'` — pull, and itemize. `>f` lines are the
+1. `rsync -a --delete --out-format='%i|%n'` — pull, and itemize. `>f` lines are the
    candidate keys, `*deleting` lines the removals (minus directories, which have a
    trailing slash and do not exist in object storage). More than `DELETE_MAX` removals (1,000)
    stop the run before it touches R2
