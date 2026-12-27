@@ -184,7 +184,13 @@ def _expected(d: dict) -> str:
     return _table(cols, [[v[c] for c in cols] for v in d["universes"]])
 
 
+def _freshness(d: dict) -> str:
+    return _table(["check", "dated (UTC)", "age (h)", "status"],
+                  [[c["check"], _short(c["at"]), c["age_h"], c["status"]] for c in d["checks"]])
+
+
 SECTIONS = {
+    "freshness": _freshness,
     "expected": _expected,
     "registry_next": _registry_next,
     "host": _host, "endpoints": _endpoints, "systemd": _systemd, "checkouts": _checkouts,

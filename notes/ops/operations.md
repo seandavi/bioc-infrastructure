@@ -29,8 +29,10 @@ access to the Cloudflare account, the sync host, or the credentials the sync use
 
 The failure notices go to one GitHub issue per unit; a repeat failure adds a comment rather
 than a new issue. Nothing closes the issue when the unit recovers, so close it by hand. The
-notices run on onclappc02 itself, so if that host is down no issue is filed; only the daily
-GitHub Actions checks still run. Every scheduled job and its badge is listed in
+notices run on onclappc02 itself, so if that host is down no issue is filed. Then
+[`health-freshness.yml`](https://github.com/seandavi/bioc-infrastructure/actions/workflows/health-freshness.yml),
+in GitHub Actions, goes red: at the latest once the mirror manifest is 12 hours old and the next
+run has started. Every scheduled job and its badge is listed in
 [CI & scheduled jobs](ci.md).
 
 Credentials for the sync and purge scripts come from Secret Manager into a gitignored `.env`

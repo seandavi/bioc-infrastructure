@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import calendar
+import json
 import re
 from datetime import date, datetime
 from itertools import zip_longest
@@ -167,6 +168,8 @@ def cron_period_hours(expr: str) -> float:
         return 744
     if re.fullmatch(r"\d+", h):
         return 24
+    if m := re.fullmatch(r"\*/(\d+)", h):
+        return int(m[1])
     return 1
 
 
@@ -371,6 +374,25 @@ def stats_rollup_status(
     if _ge(drift, th["stats_rollup_drift_fail"]):
         return Status.FAIL, reason
     return (Status.WARN if _ge(drift, th["stats_rollup_drift_warn"]) else Status.OK), reason
+
+
+# --- freshness of what the operations host publishes ---------------------------------
+
+
+def parse_manifest_generated(body: bytes) -> datetime:
+    """`generated` in the mirror manifest's index.json."""
+    return datetime.fromisoformat(json.loads(body)["generated"])
+
+
+def freshness_status(check: str, age_h: float, th: dict) -> tuple[Status, str]:
+    """A date in the future, past what clocks differ by, would pass as fresh until it came: fail."""
+    warn, fail = th["freshness_age_hours"][check]
+    if age_h < -th["freshness_clock_skew_minutes"] / 60:
+        return Status.FAIL, f"{-age_h:.1f} h in the future"
+    reason = f"{max(age_h, 0):.1f} h old"
+    if age_h >= fail:
+        return Status.FAIL, f"{reason}, limit {fail} h"
+    return (Status.WARN if age_h >= warn else Status.OK), reason
 
 
 # --- registry-next ------------------------------------------------------------------

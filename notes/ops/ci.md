@@ -61,6 +61,7 @@ Reading a red badge:
 - **freshness** red, publish green: the Worker is down, the observer stalled, or the served index is inconsistent (the #34 invariant).
 - **registry-next / install** red: in the new registry's repositories, a package that passed the gate for Windows or macOS has no binary there, `PACKAGES` leaves out a file that `index.json` lists, or a package does not install or load: from source in r-universe's build image, or as a binary on Windows or macOS. The run summary names the package. It reads registry-next, which **freshness** does not watch.
 - **health** or **parity** red: the served site, not the data plane. Health probes bioconductor.org (since 2026-09-29). Parity compares bioconductor.org with master.bioconductor.org path by path; the known differences are tracked in bioc-edge [#43](https://github.com/seandavi/bioc-edge/issues/43) to [#46](https://github.com/seandavi/bioc-edge/issues/46).
+- **health / freshness** red: the mirror manifest, the site data snapshot or the download stats on bioconductor.org are too old, undated or unreachable; the run summary says which. When the host below or its timers stop, the manifest is too old first, after 12 hours, then the snapshot after 36, then the statistics after 60. The manifest staying recent while another is old means that one's own job stopped.
 - **edge / dev check** red: dev.bioconductor.org only, never production. In the `deploy` job, the dev deploy of a merge that changed the Worker failed, or was not seen to finish within 15 minutes, and dev was not checked. In the `check` job, a known URL answered wrongly or a package did not install. It can also be green without a check: when GitHub's API could not be read to tell whether dev was deployed, `check` is skipped and the run summary says "Not verified".
 - **links** red: link rot on the served site, a content problem.
 
@@ -72,8 +73,9 @@ All of them run on that one host, from operations clones of `main`, not developm
 checkouts: `/data/davsean/bioc-ops/bioc-infrastructure` for the edge and traffic units, and a dedicated clone of
 bioc-website for `bioc-site-refresh` and `bioc-site-packages` ([#43](https://github.com/seandavi/bioc-infrastructure/issues/43), ADR 0014).
 There is no live status column: these alert on failure only (a GitHub issue
-or an ntfy push), and the heartbeat that would prove "ran OK today" is not
-set up yet.
+or an ntfy push), from the host itself. If the host is down, **health / freshness** in GitHub
+Actions goes red once what `bioc-sync`, `bioc-site-packages` and `bioc-download-stats` publish
+is too old. The other units have no such check.
 
 | Unit | Repo | Cadence | What it does | On failure |
 |---|---|---|---|---|

@@ -1,0 +1,32 @@
+name: health / freshness
+# Every 3 hours, from outside the operations host: is what its timers publish still recent?
+# (packages/health, source `freshness`, #462) Red means the mirror manifest, the site data snapshot or
+# the download stats are too old, undated or unreachable: the host may be down, and then it cannot
+# report that itself.
+on:
+  schedule:
+    # GitHub starts this repository's scheduled runs hours late, by amounts that vary, so ask for
+    # more runs than the 6 hours within which this should notice.
+    - cron: "47 */3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: packages/health
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Not ./collect.py: that has uv fetch duckdb, which this source does not use, so a PyPI failure
+      # would turn this red. Twice, so that one failed request does not.
+      - run: |
+          check() { python3 collect.py --only freshness --out "$RUNNER_TEMP/health"; }
+          check || { sleep 60; check; }
+      - if: always()
+        run: cat "$RUNNER_TEMP/health/report.md" >> "$GITHUB_STEP_SUMMARY"
