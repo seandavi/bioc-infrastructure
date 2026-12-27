@@ -1,5 +1,5 @@
 -- Package downloads over both eras (DuckDB, #11). Load after sql/access.sql and
--- sql/client_class.sql (`just duckdb` loads all three).
+-- sql/client_class.sql and sql/download_client.sql (`just duckdb` loads all four).
 --
 -- The row filter is DOWNLOADS_SQL in cloudfront-logs-to-parquet.py, verbatim: a tarball or
 -- binary under /packages/, status 200/301/302/307/308, HEAD excluded. It reproduces the
@@ -13,17 +13,25 @@
 --
 --   category      bioc, data-annotation, data-experiment, workflows (the /packages/stats/ dirs)
 --   bioc_version  the /packages/<x>/ segment: '3.22', or an alias such as 'release', as requested
+--   version       the package's own, from the file name
+--   client        'r', 'curl' or 'other' (sql/download_client.sql)
 CREATE OR REPLACE VIEW downloads AS
+SELECT *, download_client_v1(client_ua_v0(cs_user_agent), client_class) AS client,
+       download_client_rule_version() AS client_rule_version
+FROM (
 SELECT ts, date, year, month, era, client_id, production,
        replace(regexp_replace(
            regexp_extract(cs_uri_stem, '^/+packages/+[^/]+/+(bioc|workflows|data/+experiment|data/+annotation)/+(bin|src)/+.*_.*\.(tar\.gz|zip|tgz)$', 1),
            '/+', '/', 'g'), '/', '-') AS category,
        regexp_extract(cs_uri_stem, '/([^/_]+)_[^/]*\.(tar\.gz|zip|tgz)$', 1) AS package,
+       regexp_extract(cs_uri_stem, '_([^/_]+?)(_[^/]*)?\.(tar\.gz|zip|tgz)$', 1) AS version,
        regexp_extract(cs_uri_stem, '^/+packages/+([^/]+)/', 1) AS bioc_version,
+       cs_user_agent,
        client_class_v0(cs_user_agent, cs_uri_stem, cs_method,
                        bot_category := bot_category, asn := cf_asn) AS client_class,
        client_class_rule_version() AS rule_version
 FROM access
 WHERE sc_status IN ('200','301','302','307','308')
   AND cs_method <> 'HEAD'
-  AND regexp_matches(cs_uri_stem, '^/+packages/+[^/]+/+(bioc|workflows|data/+experiment|data/+annotation)/+(bin|src)/+.*_.*\.(tar\.gz|zip|tgz)$');
+  AND regexp_matches(cs_uri_stem, '^/+packages/+[^/]+/+(bioc|workflows|data/+experiment|data/+annotation)/+(bin|src)/+.*_.*\.(tar\.gz|zip|tgz)$')
+);
