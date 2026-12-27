@@ -33,7 +33,9 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    columns step at the 2026-09-28 cutover for classifier reasons; the fixed ones do not.
    Then by tool (sql/download_client.sql, #450), for r and curl: `distinct_clients_<t>`, and
    `daily_downloads_<t>`, which counts a client, package, package version and day once however
-   often it asked: one address made a third of all downloads by R clients in November 2026.
+   often it asked (`daily` in the partitions is 1 on one row of each such group). By bioc_version,
+   the group is counted under one of the versions or aliases it was asked by. One address made a
+   third of all downloads by R clients in November 2026.
    Not in the stats/ tree.
    `source` is 'logs' for these. package_month, category_month and overall_month also
    carry the months before JOIN (2020-01, where the logs start) from the published
@@ -100,11 +102,18 @@ MEASURES = ",\n       ".join(
         f"count(DISTINCT client_id) FILTER ({cond}) AS distinct_clients_{g}")]
     + [m for t in ("r", "curl") for m in (
         f"count(DISTINCT client_id) FILTER (client = '{t}') AS distinct_clients_{t}",
-        # A 64-bit hash of the key: DuckDB counts it in much less memory, and a collision among
-        # even 100 million is unlikely (1 in 3,700).
-        f"count(DISTINCT hash(client_id, date, category, package, version)) FILTER (client = '{t}') AS daily_downloads_{t}")]
+        f"coalesce(sum(daily) FILTER (client = '{t}'), 0)::BIGINT AS daily_downloads_{t}")]
     + ["any_value(client_rule_version) AS client_rule_version", "any_value(rule_version) AS rule_version",
        "string_agg(DISTINCT era, '+' ORDER BY era) AS era"])
+
+# A partition's rows, from `downloads` or a query on it. daily: 1 on the first row of a client, tool,
+# package, version and day, else 0.
+PARTITION_SQL = """
+    SELECT *, (row_number() OVER (PARTITION BY client_id, client, date, category, package, version
+                                  ORDER BY bioc_version, client_class, era) = 1)::INTEGER AS daily
+    FROM (SELECT date, category, package, version, bioc_version, client_id, client_class, client, era,
+                 rule_version, client_rule_version, count(*) AS downloads
+          FROM {src} GROUP BY ALL)"""
 
 # name -> (GROUP BY keys, WHERE). `month` is the first day of the month.
 AGGREGATES = {
@@ -189,11 +198,8 @@ def build_partitions(con, out, rebuild_all):
                 and current_rules(con, target):
             continue
         t0 = time.time()
-        replace_file(con, f"""
-            SELECT date, category, package, version, bioc_version, client_id, client_class, client, era,
-                   rule_version, client_rule_version, count(*) AS downloads
-            FROM downloads WHERE production AND year = {y} AND month = {m}
-            GROUP BY ALL""", target)
+        replace_file(con, PARTITION_SQL.format(
+            src=f"(FROM downloads WHERE production AND year = {y} AND month = {m})"), target)
         n, d = con.execute(f"SELECT count(*), sum(downloads) FROM '{target}'").fetchone()
         print(f"  clients {y}-{m:02d}: {d or 0:,d} downloads, {n:,d} rows  {time.time() - t0:.0f}s",
               flush=True)
@@ -259,10 +265,19 @@ def write_aggregates(con, out, published=None):
             WHERE tree = 'stats' AND downloads > 0 AND make_date(year, month, 1) < DATE '{JOIN}'""")
     elif published:
         print(f"  no {published}: aggregates start at {JOIN}", flush=True)
+    months = [r[0] for r in con.execute("SELECT DISTINCT month FROM repo_downloads ORDER BY month").fetchall()]
     for name, (keys, where) in AGGREGATES.items():
         t0 = time.time()
         query = (f"SELECT {keys},\n       {MEASURES},\n       'logs' AS source\n"
                  f"FROM repo_downloads WHERE {where}\nGROUP BY {keys}")
+        # A month at a time, from its own partition: over all of them at once, the distinct
+        # counts of package_month took 39 minutes and spilled 250 GB.
+        if keys.startswith("month"):
+            con.execute(f"CREATE OR REPLACE TEMP TABLE by_month AS FROM ({query}) LIMIT 0")
+            for m in months:
+                con.execute("INSERT INTO by_month " + query.replace(
+                    f"WHERE {where}\n", f"WHERE month = DATE '{m}'\n"))
+            query = "FROM by_month"
         if name in HISTORY and history:
             query += f"\nUNION ALL BY NAME\nSELECT *, 'published' AS source FROM ({HISTORY[name]})"
         replace_file(con, f"FROM ({query}) ORDER BY {keys}", out / f"{name}.parquet")
@@ -704,14 +719,13 @@ def self_check():
     with tempfile.TemporaryDirectory(dir=SCRATCH if SCRATCH.exists() else None) as d:
         out = pathlib.Path(d)
         target = partition(out, 2026, 2)
-        replace_file(con, """SELECT date, category, package, version, bioc_version, client_id, client_class,
-                                    client, era, rule_version, client_rule_version, count(*) AS downloads FROM downloads GROUP BY ALL""", target)
+        replace_file(con, PARTITION_SQL.format(src="downloads"), target)
         # A January-2025 row for limma from another client, to check year blocks and the score window.
         extra = partition(out, 2025, 1)
         replace_file(con, """SELECT DATE '2025-01-03' AS date, 'bioc' AS category, 'limma' AS package,
                                     '3.62.0' AS version, '3.20' AS bioc_version, 'z' AS client_id,
                                     'human_browser' AS client_class, 'other' AS client, 'cloudfront' AS era,
-                                    'v0' AS rule_version, 'v1' AS client_rule_version, 3 AS downloads""", extra)
+                                    'v0' AS rule_version, 'v1' AS client_rule_version, 3 AS downloads, 1 AS daily""", extra)
         universe = [("bioc", "limma"), ("bioc", "..%2F"), ("data-annotation", "org.Hs.eg.db")]
         load_repo_downloads(con, out, universe)
         write_aggregates(con, out)
