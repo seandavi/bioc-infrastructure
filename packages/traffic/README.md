@@ -45,7 +45,8 @@ rule version, so history recomputes when the rules improve.
 - **Package downloads by R clients, 2020 to today**, in the monthly tables only, not yet on the
   pages ([#450](https://github.com/seandavi/bioc-infrastructure/issues/450)). Recognized by what
   R's installers send (`sql/download_client.sql`), with plain `curl`, which Bioconda's data
-  packages use, counted apart. A client's repeated downloads of one version count once a day.
+  packages use, and automated builds that name themselves counted apart.
+  A client's repeated downloads of one version count once a day.
 - **A traffic dashboard's worth of rollups.** Per minute, hour and day, by class, status,
   country, page, referrer and package. A public dashboard built from them is next
   ([#131](https://github.com/seandavi/bioc-infrastructure/issues/131)).
