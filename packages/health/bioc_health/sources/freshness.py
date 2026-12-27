@@ -53,6 +53,7 @@ def _check(check: str, title: str, ep: dict, expect_status: int, parse, now: dat
         at = parse(r)
         if at.tzinfo is None:
             raise ValueError(f"no time zone in {at}")
+        at = at.astimezone(timezone.utc)
     except (KeyError, TypeError, ValueError) as exc:  # no date is no proof that anything ran
         return Finding(fid, NAME, Status.FAIL, f"{title}: no usable date: {exc!r}", evidence=evidence, refs=[ep["url"]])
     age_h = (now - at).total_seconds() / 3600

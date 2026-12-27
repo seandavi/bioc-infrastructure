@@ -12,7 +12,8 @@ NOW = datetime(2026, 10, 3, 12, 0, tzinfo=timezone.utc)
 
 
 @pytest.mark.parametrize("expr,hours", [
-    ("17 6 * * *", 24), ("37 7 * * 1", 168), ("7,37 * * * *", 1), ("0 0 1 * *", 744),
+    ("17 6 * * *", 24),
+    ("47 */3 * * *", 3), ("37 7 * * 1", 168), ("7,37 * * * *", 1), ("0 0 1 * *", 744),
 ])
 def test_cron_period_hours(expr, hours):
     assert rules.cron_period_hours(expr) == hours

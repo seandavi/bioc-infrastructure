@@ -168,6 +168,8 @@ def cron_period_hours(expr: str) -> float:
         return 744
     if re.fullmatch(r"\d+", h):
         return 24
+    if m := re.fullmatch(r"\*/(\d+)", h):
+        return int(m[1])
     return 1
 
 

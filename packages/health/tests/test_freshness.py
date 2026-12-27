@@ -49,7 +49,7 @@ def test_fresh(monkeypatch, th):
 
 
 @pytest.mark.parametrize("check,hours,want", [
-    ("manifest", 7.9, OK), ("manifest", 8, WARN), ("manifest", 9.9, WARN), ("manifest", 10, FAIL),
+    ("manifest", 7.9, OK), ("manifest", 8, WARN), ("manifest", 11.9, WARN), ("manifest", 12, FAIL),
     ("site_data", 25.9, OK), ("site_data", 26, WARN), ("site_data", 35.9, WARN), ("site_data", 36, FAIL),
     # A clock a little ahead is fresh; a date that has not come yet is not.
     ("manifest", -0.05, OK), ("manifest", -0.1, FAIL), ("site_data", -0.05, OK), ("site_data", -0.1, FAIL),

@@ -3,6 +3,7 @@ published download stats' current month."""
 
 from __future__ import annotations
 
+import http.client
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +30,7 @@ def _probe(ep: dict) -> dict:
             status, body, hdrs = resp.status, resp.read(ep.get("max_body", MAX_BODY)), resp.headers
     except urllib.error.HTTPError as exc:  # a 404 probe is a response, not a failure
         status, body, hdrs = exc.code, exc.read(MAX_BODY), exc.headers
-    except (urllib.error.URLError, OSError) as exc:
+    except (OSError, http.client.HTTPException) as exc:  # URLError is an OSError
         error = str(getattr(exc, "reason", exc))
     elapsed_ms = (time.monotonic() - t0) * 1000
     return {

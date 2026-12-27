@@ -23,7 +23,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
-      - run: ./collect.py --only freshness --out "$RUNNER_TEMP/health"
+      # Not ./collect.py: that has uv fetch duckdb, which this source does not use, so a PyPI failure
+      # would turn this red. Twice, so that one failed request does not.
+      - run: |
+          check() { python3 collect.py --only freshness --out "$RUNNER_TEMP/health"; }
+          check || { sleep 60; check; }
       - if: always()
         run: cat "$RUNNER_TEMP/health/report.md" >> "$GITHUB_STEP_SUMMARY"

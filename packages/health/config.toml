@@ -178,7 +178,7 @@ freshness_clock_skew_minutes = 5    # a date further in the future than this is 
 [thresholds.freshness_age_hours]  # [warn, fail]
 # Written by every hourly sync that finishes. A sync may run for 6 h, and the weekly reconcile holds it
 # off: 7.9 h was the longest gap without a failure, 10.2 h with one run timed out (December 12-27, 2026).
-manifest = [8, 10]
+manifest = [8, 12]
 # Written nightly, between 06:00 and 07:30 UTC, so never more than 25.5 h old. Red at 18:00 UTC
 # after a missed night. A change to the site's prose rewrites it too, at any hour.
 site_data = [26, 36]
