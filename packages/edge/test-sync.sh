@@ -134,6 +134,7 @@ for k in "${frozen[@]}" "${live[@]}"; do mkdir -p "$t/src/${k%/*}"; echo x > "$t
 run
 for k in "${frozen[@]}" "${live[@]}"; do rm "$t/src/$k"; done
 find "$t/src" -mindepth 1 -type d -empty -delete
+mkdir -p "$t/src/packages/3.24" "$t/src/packages/3.25" # the version links must lead somewhere
 run
 expect "lost archive" delete "${live[@]}"
 for k in "${frozen[@]}"; do [[ -f $t/mirror/$k ]] || { echo "FAIL the mirror lost $k"; exit 1; }; done

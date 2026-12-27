@@ -164,7 +164,7 @@ sort -u -o "$cand" "$cand"; sort -u -o "$gone" "$gone"
 n_gone=$(wc -l < "$gone")
 if ((n_gone > DELETE_MAX)); then
   cp "$gone" "$log.refused"
-  [[ -s sync.uploaded ]] || echo sync-0 > sync.uploaded # so the next run replays this one
+  [[ -s sync.uploaded ]] || echo "${log%.log}" > sync.uploaded # sorts just before $log: the next run replays it
   echo "refusing: $n_gone deletions, more than DELETE_MAX=$DELETE_MAX. R2 not touched. They are listed in $log.refused;" \
     "what to do is in notes/ops/operations.md, \"The sync refuses to delete\"" >&2
   exit 1
