@@ -32,6 +32,9 @@ The short version, for maintainers of packages: [on the site](https://seandavi.g
 > master's is in bioc-traffic `docs/published-comparison.md`. Bot classification is
 > [bioc-traffic#5](https://github.com/seandavi/bioc-traffic/issues/5), open.
 
+> **Since the change of 2026-12-28 ([ADR 0024](../adr/0024-download-statistics-count-r-users.md)).** The published statistics count R users only from
+> 2020 on, once per address, package, version and day. The definition described below goes on in `/packages/stats/all-visitors/`.
+
 Measured 2026-08-04. Numbers on this page are point-in-time.
 
 Bioconductor's package download statistics — the per-package tables at

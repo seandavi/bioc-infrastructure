@@ -6,29 +6,43 @@ For maintainers who quote the numbers at [bioconductor.org/packages/stats](https
 
 ## What is counted
 
-- **A download** is one request for a package file, source or binary, that the server answered. Web pages, vignettes and the indexes that R
-  reads are not counted. If one computer fetches the same file ten times, that is ten downloads.
-- **Distinct IPs** is the number of different network addresses. It is counted anew for each month and for the whole year, so the
-  months do not add up to the year.
+From January 2020 on, the numbers count **downloads made by R**:
+
+- **A download** is a package file, source or binary, fetched by R: with `install.packages()`, BiocManager, pak or renv, for example. If one
+  address fetches the same version of a package several times in a day, that is one download.
+- **Distinct IPs** is the number of different network addresses that R downloaded from. It is counted anew for each month and for the whole
+  year, so the months do not add up to the year.
+- **The download score** of a package is its average number of distinct IPs a month, over the last 12 complete months, rounded down. The
+  `Rank` on a package's page comes from it.
+
+Not counted: browsers, crawlers, `curl`, and automated builds that say what they are, such as R on GitHub Actions. Web pages, vignettes and the indexes that R reads never were.
+
+**Before 2020 the numbers count all visitors**, because only the published totals are left. Until 2024 R was about 93% of the distinct IPs for
+software packages, so the two series nearly meet. Downloads do not: before 2020, every request was one.
 
 ## What the numbers do not say
 
 - **They are not numbers of users.** Everyone at a university can share one address, and one person can have several.
-- **Automated downloads are included**: continuous integration, containers, mirrors and crawlers. Published numbers are not filtered.
-- **They miss copies.** Installations from a mirror, from r-universe or from an institution's own cache are not seen.
+- **Some automation is still in them**: a container or a server that installs packages with a plain R looks like a person with R.
+- **They miss copies.** Installations from a mirror, from r-universe, with conda or from an institution's own cache are not seen.
 
-**If you need one number, use distinct IPs, from before 2026.** One busy computer can multiply downloads, and adds only one to distinct
-IPs. Since the end of 2025 crawlers have raised both, as described below.
+**If you need one number, use distinct IPs.** One busy computer adds only one to them.
 
-## Use with care
+## If you quoted other numbers
 
-- **August and September 2025** have a spike in downloads, from automated installations. For limma, downloads went from 62,261 in July to
-  273,114 in August, and distinct IPs only from 38,412 to 39,448.
-- **From December 2025 on, distinct IPs are too high, and in August to October 2026 by far.** Crawlers that pose as browsers fetch every file of
-  every package from millions of addresses. Installations with R did not jump. The most popular packages are little affected. For a package with few users,
-  nearly all of the number can be crawlers. We [propose to count R clients only](https://github.com/seandavi/bioc-infrastructure/issues/450).
-- **June 2026** was too low by about a quarter until October 2026, when the statistics were counted again from the logs. If you copied
-  numbers before that, get them again.
+Until December 2026 the statistics counted every request, from anyone, and crawlers that pose as browsers had made them far too high. The most
+popular packages changed little. **The median software package went from 705 distinct IPs a month to 10**. It did not lose
+users: most of the others were crawlers.
+
+- **The old way of counting is still published**, for every package and month, and updated:
+  [numbers for all visitors](https://bioconductor.org/packages/stats/all-visitors/). Use it to check a number that you quoted before, not for new
+  ones.
+- **For a grant report**, say which numbers you use: "distinct IP addresses that downloaded the package with R". Do not compare them with
+  numbers for all visitors, in one figure for example, unless you say which is which.
+- **June 2026** was too low by about a quarter until October 2026, also for all visitors, when the statistics were counted again from the
+  logs.
+
+[Why we changed this, and the data behind it](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0024-download-statistics-count-r-users.md)
 
 ## Get the data
 
@@ -39,6 +53,11 @@ url <- "https://bioconductor.org/packages/stats/bioc/limma/limma_stats.tab"
 read.delim(url)
 ```
 
-It is updated once a day.
+It is updated once a day. The same table for all visitors is in one file for all software packages:
+
+```r
+url <- "https://bioconductor.org/packages/stats/all-visitors/bioc_pkg_stats.tab"
+subset(read.delim(url), Package == "limma")
+```
 
 [How the numbers were made over the years, and what is wrong with them](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/records/download-stats.md)

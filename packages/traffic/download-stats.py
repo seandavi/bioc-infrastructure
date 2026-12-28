@@ -59,7 +59,7 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    file the old one, with the crawlers' numbers, would stay public.
      all-visitors/<cat>_stats.tab, all-visitors/<p>_pkg_stats.tab, all-visitors/<p>_pkg_scores.tab
    The same tables on the definition used until ADR 0024: every visitor, every request. They
-   are regenerated with the rest, not frozen: one scan gives both, there is no one-time copy to
+   are regenerated with the rest, not frozen: the same queries give both, there is no one-time copy to
    lose, and the health report compares them with the traffic rollups.
    Years from 2020 come from the logs. Earlier years cannot be regenerated, so they are
    the published snapshot's rows as published (--published and the published_year.parquet

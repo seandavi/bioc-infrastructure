@@ -86,7 +86,7 @@ seen
 | Mirror keys: the URL path without its leading `/` (`packages/…`, `checkResults/…`, `books/…`, `help/…`) | `sync.sh` on the operations host, hourly, from master's docroot | any path the build lacks | only `packages/<v>/…` and `checkResults/<v>/…` with `<v>` up to 3.22 |
 | `archive.bioconductor.org/packages/<v>/…` | a one-time copy of the OSN archive | for versions that aren't release or devel | for `<v>` up to 3.22 |
 | `_symlinks.json` | `sync.sh` | the symlink map (release and devel aliases, R-version aliases in `contrib/`) | the same |
-| `packages/stats/…` | bioc-traffic, daily | `/packages/stats/` | the same, until bioc-traffic also writes to the dev bucket |
+| `packages/stats/…`, with the numbers for all visitors in `packages/stats/all-visitors/` | bioc-traffic, daily | `/packages/stats/` | the same, until bioc-traffic also writes to the dev bucket |
 | `help/404/index.html` (`NOT_FOUND_KEY`) | `sync.sh` | the body of every 404 | the same |
 | `site/<id>/…`, `site/latest` | the site build CI | the build, at the `site/latest` pointer | no |
 | `_routes.json` | the maintainer; today `{"build": "latest", "prefixes": ["/"]}` | the route table | no |
