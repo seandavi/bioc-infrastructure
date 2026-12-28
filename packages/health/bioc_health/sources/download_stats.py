@@ -22,6 +22,10 @@ from .endpoints import _probe
 
 NAME = "download_stats"
 UPLOADED_SUFFIXES = {".tab", ".html", ".js"}  # stats-upload's include list; DATA_AS_OF stays local
+# The all-visitor tables (ADR 0024), all required once a tree has their directory.
+ALL_VISITOR_TOTALS = [f"{c}_stats.tab" for c in ("bioc", "data-annotation", "data-experiment", "workflows")]
+ALL_VISITOR_FILES = ["index.html", *ALL_VISITOR_TOTALS] + [
+    f"{p}_{kind}.tab" for p in ("bioc", "annotation", "experiment", "workflows") for kind in ("pkg_stats", "pkg_scores")]
 ROLLUP_SQL = """
 SELECT count(DISTINCT t) FILTER (t < $as_of),
        coalesce(sum(downloads) FILTER (t < $as_of), 0), coalesce(sum(downloads), 0)
@@ -106,10 +110,15 @@ def _upload(tree: Path, r2: str, age_h: float, th: dict) -> Finding:
 
 def _rollup(tree: Path, path: str, as_of: date, generated_at: float, th: dict) -> Finding:
     fid = f"{NAME}/rollup/downloads"
-    main = _month(tree.glob(f"*/*_{as_of.year}_stats.tab"), as_of)
-    everyone = [p for p in tree.glob("all-visitors/*_stats.tab") if not p.name.endswith("_pkg_stats.tab")]
-    # A tree without all-visitors/ is from before ADR 0024, when the main tables counted everyone.
-    published = _month(everyone, as_of) if everyone else main
+    # By directory name only: data-annotation/annotation_<year>_stats.tab is data-annotation_<year>_stats.tab again.
+    main = _month([p for p in tree.glob(f"*/*_{as_of.year}_stats.tab") if p.name.startswith(f"{p.parent.name}_")], as_of)
+    everyone = tree / "all-visitors"
+    if everyone.is_dir():
+        if missing := [f for f in ALL_VISITOR_FILES if not (everyone / f).is_file()]:
+            return Finding(fid, NAME, Status.FAIL, f"generated stats: all-visitors/ lacks {', '.join(missing)}")
+        published = _month([everyone / f for f in ALL_VISITOR_TOTALS], as_of)
+    else:  # a tree from before ADR 0024, when the main tables counted everyone
+        published = main
     if not 0 < main <= published:
         return Finding(fid, NAME, Status.FAIL, f"generated stats: {main:,} downloads by R users this month, "
                                                f"{published:,} by all visitors")

@@ -33,7 +33,8 @@ def listing(files):
 
 
 @pytest.mark.parametrize("uploaded,want", [
-    (FILES | {"gone_stats.tab": "0" * 32}, Status.OK),  # extra files stay in R2: the upload never deletes
+    (FILES, Status.OK),
+    (FILES | {"gone_stats.tab": "0" * 32}, Status.WARN),  # the upload never deletes: old numbers stay public
     ({k: v for k, v in FILES.items() if k != "bioc/bioc_stats.tab"}, Status.FAIL),
     (FILES | {"bioc/bioc_stats.tab": "0" * 32}, Status.FAIL),  # older contents, whatever the pages' date
 ])
@@ -120,15 +121,33 @@ def test_rollup(monkeypatch, tree, th, sums, rollup_age_h, want):
     (6, 5, Status.FAIL),
 ])
 def test_rollup_compares_all_visitors(monkeypatch, tree, th, r_users, everyone, want):
-    write_tree(tree, {"bioc/bioc_2026_stats.tab": TAB.format(r_users), "all-visitors/bioc_stats.tab": TAB.format(everyone),
-                      "all-visitors/bioc_pkg_stats.tab": "Package\tYear\tMonth\tNb_of_distinct_IPs\tNb_of_downloads\n"
-                                                         f"limma\t2026\tDec\t1\t{everyone}"}, "2026-12-23", age_h=9)
+    write_all_visitors(tree, r_users, everyone)
+    assert rollup_status(monkeypatch, tree, th) == want
+
+
+@pytest.mark.parametrize("name", ["workflows_stats.tab", "annotation_pkg_stats.tab", "bioc_pkg_scores.tab", "index.html"])
+def test_rollup_needs_every_all_visitor_file(monkeypatch, tree, th, name):
+    write_all_visitors(tree, 2, 5)
+    (tree / "all-visitors" / name).unlink()
+    assert rollup_status(monkeypatch, tree, th) == Status.FAIL
+
+
+def write_all_visitors(tree, r_users, everyone):
+    zero = TAB.format(0)
+    write_tree(tree, {f"all-visitors/{name}": zero for name in download_stats.ALL_VISITOR_FILES} | {
+        "all-visitors/bioc_stats.tab": TAB.format(everyone), "bioc/bioc_2026_stats.tab": TAB.format(r_users),
+        "data-annotation/data-annotation_2026_stats.tab": zero,
+        "data-annotation/annotation_2026_stats.tab": TAB.format(99),  # another name for the one above: not added
+    }, "2026-12-23", age_h=9)
+
+
+def rollup_status(monkeypatch, tree, th):
     rollup = tree.with_name("day.parquet")
     rollup.write_text("")
     os.utime(rollup, (NOW.timestamp() - 8 * 3600,) * 2)
     monkeypatch.setattr(download_stats, "_rollup_sums", lambda path, as_of: (22, 4, 6))
     generated_at = (tree / "DATA_AS_OF").stat().st_mtime
-    assert download_stats._rollup(tree, str(rollup), NOW.date(), generated_at, th).status == want
+    return download_stats._rollup(tree, str(rollup), NOW.date(), generated_at, th).status
 
 
 def test_first_data_of_a_year_before_its_upload(site, tree):
@@ -139,7 +158,7 @@ def test_first_data_of_a_year_before_its_upload(site, tree):
 
 @pytest.mark.parametrize("gap", [False, True])  # True: the check also sees the moment without a tree
 def test_tree_swapped_during_the_check(monkeypatch, site, tree, gap):
-    new = {"bioc/bioc_stats.tab": TAB.format(6), "index.html": "Data as of Thu. 24 Dec 2026"}
+    new = TEXTS | {"bioc/bioc_stats.tab": TAB.format(6), "index.html": "Data as of Thu. 24 Dec 2026"}
 
     def swap():
         if not tree.exists():

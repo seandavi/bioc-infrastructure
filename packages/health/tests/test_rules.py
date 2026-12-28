@@ -238,7 +238,7 @@ def test_stats_served_status_names_the_first_difference(th):
 
 @pytest.mark.parametrize("generated,missing,stale,extra,age,want", [
     (100, 0, 0, 0, 9, OK), (100, 1, 0, 0, 1.9, INFO), (100, 1, 0, 0, 2, FAIL), (100, 0, 1, 0, 2, FAIL),
-    (100, 0, 0, 99, 9, OK), (100, 0, 0, 100, 9, WARN), (100, 1, 0, 100, 1.9, WARN), (100, 1, 0, 100, 2, FAIL),
+    (100, 0, 0, 1, 9, WARN), (100, 1, 0, 1, 1.9, WARN), (100, 1, 0, 1, 2, FAIL),
     (0, 0, 0, 0, 9, FAIL),
 ])
 def test_stats_upload_status(generated, missing, stale, extra, age, want, th):
