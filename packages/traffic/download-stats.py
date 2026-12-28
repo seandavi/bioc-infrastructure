@@ -253,11 +253,12 @@ def package_universe(out):
 # --- stage 2: aggregates ---------------------------------------------------------------
 
 def load_repo_downloads(con, out, universe):
+    # client_id: 64 bits for its 64 characters. Counting distinct ones spilled over 100 GB to a shared disk.
     con.execute("CREATE OR REPLACE TEMP TABLE universe (category VARCHAR, package VARCHAR)")
     con.executemany("INSERT INTO universe VALUES (?, ?)", [u for u in universe if re.fullmatch(PACKAGE_NAME, u[1])])
     con.execute(f"""
         CREATE OR REPLACE VIEW repo_downloads AS
-        SELECT * REPLACE (make_date(year, month, 1) AS month)
+        SELECT * REPLACE (make_date(year, month, 1) AS month, hash(client_id) AS client_id)
         FROM read_parquet('{out}/clients/*/*/clients.parquet', hive_partitioning = true)
         SEMI JOIN universe USING (category, package)""")
     versions = [r[0] for r in con.execute("SELECT DISTINCT rule_version FROM repo_downloads").fetchall()]
@@ -321,15 +322,14 @@ def write_stats(con, out, published=None):
                 SELECT category, {package}, year(month), month(month), distinct_clients_r, daily_downloads_r, distinct_clients, downloads
                 FROM '{out}/{name}.parquet' WHERE source = 'logs'""").fetchall():
             months.setdefault((cat, pkg, y), {})[m] = ((r_ips, r_n), (ips, n))
-    # A year's addresses are not the sum of its months'. A year at a time, one row per package and address, and 64
-    # bits of client_id for its 64 characters: one distinct count over all years spilled 115 GB to the shared disk.
+    # A year's addresses are not the sum of its months'. A year at a time, one row per package and address.
     for y in sorted({y for _, _, y in months}):
         for cat, pkg, r_ips, ips in con.execute(f"""
-                WITH clients AS (SELECT category, package, hash(client_id) AS id, bool_or(client = 'r') AS r
+                WITH clients AS (SELECT category, package, client_id, bool_or(client = 'r') AS r
                                  FROM repo_downloads WHERE year = {y} GROUP BY ALL)
                 SELECT category, package, count(*) FILTER (r), count(*) FROM clients GROUP BY ALL
                 UNION ALL
-                SELECT category, NULL, count(DISTINCT id) FILTER (r), count(DISTINCT id) FROM clients GROUP BY ALL""").fetchall():
+                SELECT category, NULL, count(DISTINCT client_id) FILTER (r), count(DISTINCT client_id) FROM clients GROUP BY ALL""").fetchall():
             of_r, of_all = zip(*months[cat, pkg, y].values())
             years[cat, pkg, y] = ((r_ips, sum(n for _, n in of_r)), (ips, sum(n for _, n in of_all)))
     # The years before JOIN, as published: per package (or category, package NULL), months
