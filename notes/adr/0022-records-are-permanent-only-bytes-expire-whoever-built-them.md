@@ -1,8 +1,8 @@
 # 0022 — Records are permanent; only bytes expire, by the same rules for every builder
 
-- **Status:** Draft, not in use yet: nothing is deleted. While it is a draft, this ADR is edited in
-  place and each edit is dated under [Revisions](#revisions).
-- **Date:** 2026-12-23
+- **Status:** Accepted. Nothing is deleted yet: turning deletion on needs a separate approval, after the
+  maintainer has reviewed a dry run ([#388](https://github.com/seandavi/bioc-infrastructure/issues/388)).
+- **Date:** 2026-12-23, accepted 2026-12-28
 - **Issues:** [#385](https://github.com/seandavi/bioc-infrastructure/issues/385) (the policy),
   [#384](https://github.com/seandavi/bioc-infrastructure/issues/384) (builders push logs and check
   output), [#386](https://github.com/seandavi/bioc-infrastructure/issues/386) (what the database must
@@ -89,17 +89,17 @@ Age alone never expires a package file.
 - **A Bioconductor version closes** when the next one is released.
 
 These six points follow from the rule that the 90 days start when a file is replaced or can no longer be
-published. They are **proposals: the maintainer has not confirmed them yet**.
+published. They were proposed on 2026-12-23 and accepted with the policy on 2026-12-28.
 
-1. **Closed version (proposed).** Nothing in a closed version can be published anymore, so the 90 days start
+1. **Closed version.** Nothing in a closed version can be published anymore, so the 90 days start
    for all its package files that were never published, whatever the reason.
-2. **Any gate rule (proposed).** A build that passes its own checks but is blocked by any gate rule, not
+2. **Any gate rule.** A build that passes its own checks but is blocked by any gate rule, not
    only `deps`, is kept like one blocked by a dependency.
-3. **Published binary (proposed).** It is replaced when a newer version of its package is published, even if
+3. **Published binary.** It is replaced when a newer version of its package is published, even if
    that version has no binary for the platform: the registry stops serving the old one then.
-4. **Renamed builder (proposed).** A builder whose repository was renamed is the same builder.
-5. **`docs/` (proposed).** The `docs/` of a source package are kept as long as the source.
-6. **Files no row refers to (proposed).** The policy does not cover them. The orphan check reports them, and a
+4. **Renamed builder.** A builder whose repository was renamed is the same builder.
+5. **`docs/`.** The `docs/` of a source package are kept as long as the source.
+6. **Files no row refers to.** The policy does not cover them. The orphan check reports them, and a
    person decides ([#388](https://github.com/seandavi/bioc-infrastructure/issues/388)).
 
 ### What stays whatever its age
@@ -151,13 +151,29 @@ with [#347](https://github.com/seandavi/bioc-infrastructure/issues/347).
 
 ## Open
 
+To settle before deletion is turned on ([#388](https://github.com/seandavi/bioc-infrastructure/issues/388)), added 2026-12-28:
+
+- **The wording of point 3.** Its reason no longer holds. Since
+  [#381](https://github.com/seandavi/bioc-infrastructure/pull/381) (2026-12-25), a platform whose build of the new
+  version failed keeps the old binary, and `PACKAGES` lists it, until a newer one passes there. The code keeps that binary as
+  long as it is served. Nothing that `PACKAGES` lists may ever become due.
+- **Closed versions.** Points 1 and 2 start the 90 days for every file that was never published. For pushed builds, the
+  code does so only when the `deps` rule blocks them. It keeps more than the policy says.
+
+Can wait:
+
 - **A package that moves to another builder.** What starts the clock for its former builder's last build.
 - **`obs/`.** How long it is kept, to be decided with [#347](https://github.com/seandavi/bioc-infrastructure/issues/347).
 - **Check output.** Whether it needs to be kept forever: it grows by about 0.35 GB a day before compression,
   and is stored gzipped since [#389](https://github.com/seandavi/bioc-infrastructure/pull/389).
+- **Rebuilds of the same version.** [#453](https://github.com/seandavi/bioc-infrastructure/issues/453) proposes to keep the
+  files of extra rebuilds for about a week. That would be a later amendment. Until then the 90 days apply.
 
 ## Revisions
 
 - 2026-12-23: first draft.
 - 2026-12-23: six points moved from Open into the decision, as proposals. Whether check output is kept forever
   is now open.
+- 2026-12-28: accepted by the maintainer, with the six points of 2026-12-23
+  ([#385](https://github.com/seandavi/bioc-infrastructure/issues/385)). Three items added under Open: point 3's reason, closed
+  versions, and rebuilds of the same version. The policy itself is unchanged.
