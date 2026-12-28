@@ -31,6 +31,9 @@ spec = importlib.util.spec_from_file_location("binary_check", pathlib.Path(__fil
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
+# Raise it when a change here or to the image should show in documents that are there already: every current source package
+# is then pending again (README, "Rendered documents").
+RENDERER = 1
 DOCS = ("manual.pdf", "citation.html", "NEWS")
 MAX_BYTES = 64 << 20  # of everything a container writes
 LOG_BYTES = 8000      # of a log, half from its start and half from its end
@@ -49,7 +52,9 @@ finish() {
   exit "$1"
 }
 mkdir /tmp/src /tmp/out && cd /tmp/src || finish 1
-tar --no-same-owner --no-same-permissions -xzf /in.tar.gz || finish 1
+# Without the data, which can be gigabytes and no document needs.
+tar --no-same-owner --no-same-permissions --anchored --no-wildcards-match-slash --exclude='*/data' --exclude='*/inst/extdata' \
+  -xzf /in.tar.gz || finish 1
 dir=$(echo */DESCRIPTION) && dir=${dir%/DESCRIPTION}
 [ -f "$dir/DESCRIPTION" ] || { echo "not one directory with a DESCRIPTION"; finish 1; }
 rm -rf "$dir/extra"
