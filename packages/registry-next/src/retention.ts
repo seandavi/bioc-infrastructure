@@ -4,7 +4,7 @@
 //
 // What a thing is, and whether it was published, decides; which builder made it never does. Only bytes
 // expire. There is no query, because they are kept forever, for: records; source packages that were ever
-// published and their docs/; check output; build environments; and what is no builder's output (VIEWS files
+// published, their docs/ and rendered/; check output; build environments; and what is no builder's output (VIEWS files
 // of archived releases, packages/, pkg/, obs/, history/).
 import type { Sql, TransactionSql } from "postgres";
 import { captureKey } from "./capture.ts";

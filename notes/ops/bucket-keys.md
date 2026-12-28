@@ -17,7 +17,7 @@ expand, migrate, contract (ADR 0019).
 |---|---|---|---|
 | `bioc-site` | Everything production serves: the mirror of master, the frozen archive, production's site builds, download statistics, control files | the mirror sync, the statistics job and the nightly site data job, on the operations host; the site build CI, in GitHub Actions (and bioc-website's, the fallback builder, for previews); the release-roll Workflow | the production Worker; the dev Worker, for releases up to 3.22 and a few shared keys |
 | `bioc-web` | What only dev serves: dev's site builds and the `/checks/` pages | the site build CI and the checks CI, with a key for this bucket only | the dev Worker |
-| `bioc-registry` | The new registry: package bytes, pointers, repository indexes, documents, logs | the registry-next Worker; a scheduled GitHub Actions job, for `history/` | registry-next; the dev Worker. Production gets Linux binaries from it through registry-next, over HTTP |
+| `bioc-registry` | The new registry: package bytes, pointers, repository indexes, documents (the tarballs' own and rendered ones), logs | the registry-next Worker; a scheduled GitHub Actions job, for `history/` | registry-next; the dev Worker. Production gets Linux binaries from it through registry-next, over HTTP |
 | `bioc-prop` | The first registry's archive | the first registry's Worker (`packages/registry`) and its scheduled GitHub Actions jobs | the same Worker |
 | `bioc-access-logs` | Access logs as Parquet, traffic rollups, a copy of published statistics | the traffic jobs on the operations host | analysis; nothing on the site |
 
@@ -207,7 +207,20 @@ registry-next copies the documents of every source tarball it publishes out of t
 |---|---|
 | `docs/{sha256}/{path}` | one file of the source tarball `cas/{sha256}`, at its path inside the package: everything under `inst/doc/`; `NEWS*`, `README*`, `INSTALL*`, `LICENSE*`, `LICENCE*` and `CITATION` at the top; `inst/NEWS*`, `inst/CITATION`, `build/vignette.rds`. `Content-Type` is set. A file over 20 MB is left out. |
 
-They are found by the tarball's `sha256`, which a [source pointer](#package-file-pointers) has. They
+What has to be rendered from the package is apart from them, so that a file of the tarball and a rendered one never share a name
+([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)):
+
+| Key | Holds |
+|---|---|
+| `rendered/{sha256}/manual.pdf` | the reference manual, by `R CMD Rd2pdf` |
+| `rendered/{sha256}/citation.html` | the citation, the HTML fragment that a package page includes: only `p em strong b i a br code sup sub`, with no attribute but an `http(s)` `href` on `a` |
+| `rendered/{sha256}/NEWS` | NEWS as plain text, from `NEWS.Rd`, `NEWS.md` or `NEWS` |
+
+registry-next writes one when its render workflow, which runs at most once an hour, sends it. So it comes some time after the package is published, and any
+of the three can be missing: not rendered yet, failed, or a package without NEWS. `GET https://registry.bioconductor.org/api/v1/packages/{v}/{package}` says which, and why, in `rendered`.
+Custom metadata `renderer` is the version of the renderer that made it. A newer one replaces the object under the same key, so these are never immutable.
+
+They are all found by the tarball's `sha256`, which a [source pointer](#package-file-pointers) has. They
 are kept as long as the tarball.
 
 The dev Worker serves them where bioconductor.org has them, for the same versions as the repositories
@@ -216,18 +229,20 @@ The dev Worker serves them where bioconductor.org has them, for the same version
 | Path under `/packages/{v}/{repo}/` | From, the first that exists |
 |---|---|
 | `vignettes/{package}/inst/doc/{file}` | `inst/doc/{file}` |
-| `news/{package}/NEWS` | `NEWS.md`, `inst/NEWS.md`, `NEWS`, `inst/NEWS` |
+| `manuals/{package}/man/{package}.pdf` | `rendered/{sha256}/manual.pdf` |
+| `citations/{package}/citation.html` | `rendered/{sha256}/citation.html` |
+| `news/{package}/NEWS` | `rendered/{sha256}/NEWS`, then `NEWS.md`, `inst/NEWS.md`, `NEWS`, `inst/NEWS` |
 | `readmes/{package}/README` | `README`, `README.md`, `README.org` |
 | `install/{package}/INSTALL` | `INSTALL`, `INSTALL.md` |
 | `licenses/{package}/LICENSE` | `LICENSE`, `LICENSE.md`, `LICENCE` |
 
-All but vignettes are sent as plain text. From a vignette's HTML the Worker removes scripts loaded from
+Vignettes, manuals and citations are sent under their own type, the rest as plain text. From a vignette's HTML the Worker removes scripts loaded from
 `r-universe.dev` (which start r-universe's analytics,
 [#355](https://github.com/seandavi/bioc-infrastructure/issues/355)), `plausible.io` and `polyfill.io`.
 
-Reference manuals, citation pages and the NEWS of packages that only have a `NEWS.Rd` are not files of the
-tarball. They have to be rendered ([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)) and are a
-404 on dev until then.
+A rendered document is sent with `X-Content-Type-Options: nosniff`, and the citation also with
+`Content-Security-Policy: default-src 'none'; sandbox`, because its text is the package's. One that is missing is a 404. Production does
+not read these keys: it serves master's documents.
 
 <a id="captured-output"></a>
 

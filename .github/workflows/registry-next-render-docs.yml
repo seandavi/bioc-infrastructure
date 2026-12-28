@@ -1,0 +1,113 @@
+name: registry-next / render docs
+# The reference manual, citation and plain-text NEWS of source packages that do not have them yet (#353).
+# The render job runs scripts/render-docs-pending.py, in which each document is made in a container without a
+# network. Those run code of the packages, so the job gets no secrets: it uploads what it made as an artifact, and
+# the report job, which runs no package code, checks and cleans it and sends it (POST /admin/rendered/…).
+# To try a branch: gh workflow run registry-next-render-docs.yml --ref BRANCH -f dry_run=true -f limit=10
+# No schedule: registry-next's cron dispatches this workflow while something is pending, at most once an hour.
+on:
+  workflow_dispatch:
+    inputs:
+      bioc_version:
+        description: Bioconductor version to render. Empty for devel, then the release
+        default: ""
+      limit:
+        description: Source packages, at most 500
+        default: "300"
+      dry_run:
+        description: Send nothing, and render packages rendered already too
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Overlapping runs would render the same pending packages twice. A dispatch while one runs waits.
+concurrency:
+  group: registry-next-render-docs${{ inputs.dry_run && '-dry-run' || '' }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY_ORIGIN: https://bioc-registry-next.seandavi.workers.dev
+  BIOC_VERSION: ${{ inputs.bioc_version }}
+
+defaults:
+  run:
+    working-directory: packages/registry-next
+
+jobs:
+  render:
+    # No secrets here: package code runs in containers on this job's machine.
+    runs-on: ubuntu-latest
+    # The script starts nothing new after 45 min; the last package can take 20 more, and the image up to 50.
+    timeout-minutes: 120
+    env:
+      IMAGE: bioc-render-docs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Building it installs LaTeX from an archive, which should not happen every hour. Saved before any package code runs.
+      - id: cached
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ github.workspace }}/image.tar.zst
+          key: render-docs-image-${{ hashFiles('packages/registry-next/scripts/render-docs.Dockerfile') }}
+      - name: load the image
+        if: steps.cached.outputs.cache-hit == 'true'
+        timeout-minutes: 10
+        shell: bash
+        run: zstd -dc "$GITHUB_WORKSPACE/image.tar.zst" | docker load
+      - name: build the image
+        if: steps.cached.outputs.cache-hit != 'true'
+        timeout-minutes: 30
+        run: docker build -t "$IMAGE" -f scripts/render-docs.Dockerfile scripts
+      # Only saves the next run the build, so a failure here stops nothing.
+      - name: pack the image
+        id: packed
+        if: steps.cached.outputs.cache-hit != 'true'
+        timeout-minutes: 10
+        continue-on-error: true
+        shell: bash  # with pipefail, else an empty file would be kept when docker save fails
+        run: docker save "$IMAGE" | zstd -T0 -q -o "$GITHUB_WORKSPACE/image.tar.zst"
+      - if: steps.packed.outcome == 'success'
+        timeout-minutes: 10
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/image.tar.zst
+          key: ${{ steps.cached.outputs.cache-primary-key }}
+      - name: render pending packages
+        env:
+          LIMIT: ${{ inputs.limit }}
+          RENDER_AGAIN: ${{ inputs.dry_run }}
+        run: python3 scripts/render-docs-pending.py "$RUNNER_TEMP/rendered"
+      # What a run that failed did render counts too.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rendered
+          path: ${{ runner.temp }}/rendered
+          if-no-files-found: ignore
+          retention-days: 3
+
+  report:
+    # Holds the key; runs no package code, only scripts/render-docs-report.py on the artifact.
+    needs: render
+    if: ${{ !cancelled() && !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # There is none when nothing was pending, or the job failed early; the script then sends nothing.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: rendered
+          path: ${{ runner.temp }}/rendered
+      - name: send what was rendered
+        env:
+          MAINT_KEY: ${{ secrets.REGISTRY_NEXT_MAINT_KEY }}
+        run: python3 scripts/render-docs-report.py "$RUNNER_TEMP/rendered"

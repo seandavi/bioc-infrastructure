@@ -60,6 +60,7 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/waiting.ts` | r-universe's builds that the gate holds back: which they are, and their files copied meanwhile ([below](#builds-the-gate-holds-back)) |
 | `src/candidates.ts` | the newest build of each package from any trusted builder, published or not, as a repository for build jobs, and the failed builds worth another try ([below](#candidates)) |
 | `src/unresolvable.ts` | the published packages whose hard dependencies cannot be resolved, checked again when something changed; a report |
+| `src/rendered.ts` | the documents rendered from the source packages: what is pending, and what is kept of a result ([below](#rendered-documents)) |
 | `src/record.ts` | build record v2, the allowlist of builders, which packages are assigned to which, and how far a record is trusted, pure |
 | `src/push.ts` | builds pushed by an allowlisted builder: the record, its files, the receipt, its jobs' logs and check output ([below](#pushing-a-build)) |
 | `src/builds.ts` | pushed builds of assigned packages decided and published ([below](#publishing-a-pushed-build)), and the preview of it |
@@ -69,14 +70,16 @@ lists the name as octoDNS-ignored. The commands below use the workers.dev name.
 | `src/retention.ts` | how long stored files and logs are kept: a query per class of what is due ([below](#retention)) |
 | `src/cleanup.ts` | the cleanup as a dry run: what is due, reported, and `cas/` compared with the database ([below](#the-dry-run)) |
 | `src/admin.ts` | the `/admin/*` routes and the cron |
-| `src/dispatch.ts` | this repository's binary check and checks pages workflows, started by the cron ([below](#workflow-dispatch)) |
+| `src/dispatch.ts` | this repository's binary check, checks pages and render docs workflows, started by the cron ([below](#workflow-dispatch)) |
 | `src/archive.ts` | the metadata of releases 1.8 to 3.22, from their `VIEWS` files ([below](#archived-releases-metadata)) |
 | `src/import.ts` | **temporary:** one version's `data/annotation` imported from master.bioconductor.org ([below](#temporary-annotation-import-from-masterbioconductororg)) |
 | `scripts/package_changes.py` | **transitional:** `history/package_changes.parquet` rebuilt from `obs/`, daily ([Package history](#package-history-transitional)), and its [catalog](#data-catalog) entry |
 | `scripts/sample-catalog.ts` | CI only: the catalog of a small sample bucket, for the `frictionless` validator |
 | `scripts/backfill-jobs.py` | one-time: the current registry's job history into `job_runs` and `capture_queue` |
 | `scripts/diff-packages-json.py` | the `packages.json` route's output diffed against bioconductor.org's, per field |
-| `scripts/render-docs.py`, `scripts/render-docs.Dockerfile` | one source tarball's reference manual, citation and plain-text NEWS, rendered in a container; run by hand so far, and nothing stores the result ([below](#rendered-documents)) |
+| `scripts/render-docs.py`, `scripts/render-docs.Dockerfile` | one source tarball's reference manual, citation and plain-text NEWS, rendered in containers ([below](#rendered-documents)) |
+| `scripts/render-docs-pending.py` | that for the source packages that are pending; runs package code, so it has no key and sends nothing |
+| `scripts/render-docs-report.py` | checks and cleans what the other made, and sends it, with the key; runs no package code |
 | `scripts/install-canary.R` | the daily check that what the repositories list installs and loads ([below](#install-canary)) |
 | `scripts/db-loss.py` | how often the database connection is lost, as a client and as the Worker sees it |
 | `src/testproxy.ts` | a TCP proxy that cuts a test's database connections at a given statement |
@@ -96,7 +99,7 @@ are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, th
 | `GET /` | A landing page: what the registry is, links to the API reference, status and source, and an install example. |
 | `GET /docs` | The API reference: `/openapi.json` rendered by Scalar in the browser. |
 | `POST /gate` | Read-only, and a simulation of the gate's policy: would candidates with these verdicts propagate, and if not why. It believes the body and looks at no build, so it does not say that a pushed build is eligible: `GET /v1/builds/{id}` does. Body `{bioc_version, repo, candidates, config?}`; candidates are checked against the version's publications in every repository, as `publish()` checks them, so a downgrade across a move is refused; same decision and response shape as the current registry's `/gate`, and `simulation: true`. A candidate's `origin` is `r-universe` (the default) or a builder's id; for a package [assigned](#publishing-a-pushed-build) to a builder, an `assignment` rule says that only that builder's build propagates. `config.gating_r` defaults to the version's R line; 400 when the version is unknown and none is given, or a candidate's package is not an R package name or appears twice. Every error, here and on `/api`, is `{error}` JSON. |
-| `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions and its `checks.json` entry (so a blocked package says why). 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
+| `GET /api/v1/packages/{bioc_version}/{package}` | One package: its `repo` (`bioc`, `data/annotation`, `data/experiment`, `workflows` or `books`), current publication, history, latest gate decisions, its `checks.json` entry (so a blocked package says why) and `rendered`: per [rendered document](#rendered-documents) of its source `{doc, status, reason, renderer, bytes, rendered_at}`. 404 if never published, gated or built in that version, and no failed build of it is known to be that version's. |
 | `GET /api/v1/changes/{bioc_version}?since=N` | The version's current publications whose revision is above `N` (default 0), in revision order, across every repository: `{revision, since, packages: [{package, repo, version, revision}]}`. Resume from the `revision` it returns. There is no `repo` filter: a consumer keeping per-repository outputs tracks where it last wrote each package, and sees a move as a changed `repo`. See [Revisions](#revisions). 400 for a `since` that is not a non-negative integer. |
 | `GET /api/v1/candidates/{bioc_version}` | What build jobs take dependencies from ([below](#candidates)): `{bioc_version, packages: [{package, version, builder, build_id, since}]}`, `build_id` null for r-universe's, `since` null until the repository has the version. |
 | `GET /candidates/{bioc_version}/…` | That repository's files: `PACKAGES`, `PACKAGES.gz` and `PACKAGES.rds`, and the package files they name. A minute of cache. |
@@ -112,6 +115,7 @@ are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, th
 | `GET /v1/observations?universe=&since=&limit=100` | The [snapshots of r-universe](#observing-r-universe) in the `observations` table, oldest first: `{observations: [{universe, obs_ts, digest, url}], next}`. `digest` is the sha256 of the uncompressed JSON, `url` its address under `/raw/obs/`. Each filter is optional: `universe` is `bioc` or `bioc-release`; `since`, a UTC date or timestamp, takes only later ones. At most `limit` (1..1000), and any others with the last one's `obs_ts`. A full page has `next`, to pass as `since`; it is null otherwise. Only the table is read, so an object under `obs/` that has no row there is not listed. `since` filters by time and is not a change feed: a snapshot gets its time before it is stored and listed, so when two polls overlap the older one can be listed after the newer, and a reader already past its time never gets it. To keep up, ask again from well before the newest one you have, and leave out each `url` you have seen. 400 for a bad parameter. |
 | `GET /raw/obs/{universe}/dt={date}/{file}` | One of those snapshots, whole or by one byte range (206; 416 when it starts past the end), as stored: gzip (`application/gzip`, with no `Content-Encoding`) when the name ends in `.gz`, else JSON. 404 `{error}` for a key that is not in the table, whatever the bucket holds: so also for the earlier address of a snapshot that r-universe went back to, which is listed once, at its newest time. Sent `no-store`, so that no cached copy outlives its address. |
 | `GET /api/v1/binary-checks/pending?bioc_version=&arch=&image=&limit=100` | For the load checker ([Linux binaries](#linux-binaries)): the compiled Linux binaries (`resolute`, the version's R line, `arch` `x86_64` or `aarch64`) of the version's current publications whose r-universe check is not `ERROR`/`FAIL` and that have no load check for `image` (`<repository>@sha256:<digest>`). `{bioc_version, r_minor, arch, image, binaries: [{package, version, sha256, repo, path}]}`, `path` being where this Worker serves the file; at most `limit` (1..500), each after the pending binaries it depends on (`Depends`, `Imports`, `LinkingTo`), else by name. 400 for a bad parameter, 404 for a version with no R line. |
+| `GET /api/v1/rendered/pending?renderer=&bioc_version=&limit=100` | For the workflow that [renders documents](#rendered-documents): the current source packages of devel and then of the release, or of `bioc_version`, that version `renderer` of the renderer or a newer one has not tried for every document. `{renderer, sources: [{package, version, bioc_version, repo, sha256, size_bytes, path}]}`, each source once, at most `limit` (1..500). 400 for a bad parameter, 404 for a role no version holds. |
 | `POST /v1/builds` | A builder pushes a finished build. `Authorization: Bearer` a GitHub Actions OIDC token; the body is the build record v2. 200 `{id, status: "incomplete"\|"stored", missing: [sha256], outputs_missing: [{job_id, kind: "log"}], trust, reasons, package, version}`, `id` being `<run_id>-<run_attempt>`; `stored` is the receipt, whatever `outputs_missing` lists. Idempotent. 401 for a missing, invalid or expired token; 403 for a caller not on the allowlist or a record of another run; 409 when the run attempt was recorded with a different record; 413 when the record names a file over 100 MB; 422 for a bad record; 503 when GitHub's signing keys or [the database](#lost-database-connections) cannot be reached: send the same again. See [Pushing a build](#pushing-a-build). |
 | `PUT /v1/builds/{id}/files/{sha256}` | One file the build's record names, as the body, with its `Content-Length`. Same token. 200 `{sha256, status: "stored"}`, repeated or not. 401, 403 and 503 as above; 404 before the record is pushed; 422 for a file the record does not name, or a length or bytes that do not match it. |
 | `PUT /v1/builds/{id}/jobs/{job_id}/log`<br>`PUT /v1/builds/{id}/jobs/{job_id}/check` | What one job of the build wrote, gzipped, with `Content-Type: application/gzip` and its `Content-Length`: its log as plain text, or its check output as a JSON object of file name to text. Same token. 200 `{job_id, kind, status: "stored"}`, repeated or not: once it is stored, sending it again changes nothing. 401, 403 and 503 as above; 404 before the record is pushed; 413 past a [limit](#logs-and-check-output); 422 for a job the record does not name, a wrong header, or a body that is not whole gzip or not such JSON. |
@@ -129,6 +133,7 @@ are about r-universe's snapshots themselves: `/v1/observations`, `/raw/obs/`, th
 | `POST /admin/store-check?pages=20` | Compares `cas/` with `cas_objects`, `pages` (1..100) of 1,000 objects a call, going on where the last call stopped. Returns `{status: "partial"\|"finished", note, listed, orphans, missing}`, the last two `{objects, bytes, examples}` with the first 100 names, all of them candidates to verify again and never a list to delete; a call after `finished` begins anew. Deletes nothing. |
 | `POST /admin/import-jobs` | Body `{rows: [...]}`, at most 5,000: `job_runs` rows (`universe`, `job`, `first_obs_ts`, `last_obs_ts` required) with optional `log_captured` and `check_captured`. A known job only widens its first and last `obs_ts`. Captures are queued `done` when captured, `gone` when not and `expires_at` has passed, else `pending`; a `done` capture is never downgraded. Returns `{rows, inserted, updated, capture: {pending, done, gone}}`. For `scripts/backfill-jobs.py`. |
 | `POST /admin/binary-checks` | The load checker's results. Body `{image, image_tag, arch, results: [{sha256, ok, detail}]}`, `arch` `x86_64` or `aarch64`, 1 to 500 results, each `sha256` once; a `detail` over 2,000 characters keeps its last 2,000. Upserts `binary_checks` (one row per binary and image). Returns `{recorded, due: ["3.25/bioc"]}`: every repository whose current publications hold one of those binaries, which the [cron](#who-writes-them-and-when) then writes. 400 for a bad body or a `sha256` that is not a published Linux binary (nothing recorded). |
+| `POST /admin/rendered/{sha256}/{doc}?renderer=1&status=ok` | What came of rendering one [document](#rendered-documents) (`manual.pdf`, `citation.html` or `NEWS`) of the source package `sha256`, with a `Content-Length`. `status` `ok`: the body is the document, at most 64 MiB, kept at `rendered/{sha256}/{doc}`. `failed`: the body is the reason, of which the last 2,000 characters are kept. `none`, for `NEWS` only: the package has none. Safe to repeat. The caller has checked the document; this route does not look into it. Returns `{sha256, doc, status}`. 400 for a bad call, 404 for no such source, 409 when a newer renderer has sent this document, 413 when it is too large. |
 | `POST /admin/import-legacy?bioc_version=3.25&repo=data/annotation&limit=5&after=` | **Temporary.** Imports at most `limit` (0..50) annotation packages after `after` from master.bioconductor.org. 400 for any `repo` but `data/annotation`. Returns `{status, imported, reused, downloaded, failed, remaining, next, touched, due}` (`reused`: published from bytes already stored, without a download), or `{status: "absent"}` when the version has no annotation `PACKAGES`. See [Temporary: annotation import](#temporary-annotation-import-from-masterbioconductororg). |
 | `POST /admin/import-archive?bioc_version=3.22&repo=bioc` | Imports one repository of an archived release (up to 3.22) from its `VIEWS`, metadata only. Returns `{bioc_version, repo, status: "imported"\|"unchanged", records, sha256, repeated}`, or `{…, status: "absent"}` when there is no such `VIEWS`. `repeated` lists each package of this repository that the release lists more than once: `{package, listings: [{repo, version}]}`. 400 for any other version or an unknown repository. 409, and nothing changed, for a file that is not the one imported before or that cannot be read whole. See [Archived releases' metadata](#archived-releases-metadata). |
 | `POST /admin/materialize?bioc_version=3.24&repo=bioc` | Has one repository's files written from the database by the [cron](#who-writes-them-and-when): 202 `{due}`. What changes a repository does this itself; this is for a change to how the files are rendered, which otherwise shows when the repository is written after the next daily refresh. |
@@ -166,6 +171,8 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   "pushed_builds": {"assigned": 0, "builds": [{"outcome": null, "count": 44}]},
   "waiting_copies": [{"bioc_version": "3.24", "builds": 114, "builds_copied": 80, "files": 436, "files_copied": 310,
                       "files_failing": 1, "bytes_copied": 4100000000}],
+  "rendered": [{"bioc_version": "3.25", "sources": 3100, "pending": 2800,
+                "documents": [{"doc": "manual.pdf", "status": "ok", "count": 299}, {"doc": "manual.pdf", "status": "failed", "count": 1}]}],
   "retention": {
     "due": {"at": "…", "due": [{"class": "files", "builder": "r-universe", "objects": 120, "bytes": 410000000, "unsized": 0}]},
     "store": {"started_at": "…", "finished_at": "…", "note": "Candidates, …", "listed": 61944, "orphans": {"objects": 2, "bytes": 81000},
@@ -176,7 +183,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 
 - `cron`: one row per step, upserted each time the step runs (`cron_state`): `assignments`, `refresh` (only when
   `config.yaml` is a day old), `versions`, `poll/{universe}`, `observe/{universe}`,
-  `candidates`, `rewrites`, `dispatch/binary-check`, `dispatch/checks-publish`, `capture`, `builds`, `unresolvable`, `retention`, `store-check` and `copy`. A step that stops running stays listed
+  `candidates`, `rewrites`, `dispatch/binary-check`, `dispatch/checks-publish`, `dispatch/render-docs`, `capture`, `builds`, `unresolvable`, `retention`, `store-check` and `copy`. A step that stops running stays listed
   with the time it last ran.
   `at` is when the step finished; the newest `at` is when the cron last ran. Each row is exactly
   `{step, at, ok, code, counts}`. An error's message never appears here (it can name hosts, URLs or
@@ -199,7 +206,7 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
   counted `gone`, and is fine). The code is the first failure's. `counts` per step (empty when the step threw):
   `assignments` `{assigned, changed}` (`changed` 1 when the list was not what the last tick had), `refresh` `{versions, failed_versions}` (versions with either failure), `versions` `{written}`, `poll` `{archived}` (1 or 0),
   `observe` `{published, topped_up, failed, remaining}`, `candidates` `{read, changed}` source packages and packages, `rewrites` `{due, written, failed}` repositories, `dispatch/binary-check` `{pending, dispatched}`,
-  `dispatch/checks-publish` `{dispatched}`, `capture` `{done, gone, present}`,
+  `dispatch/checks-publish` `{dispatched}`, `dispatch/render-docs` `{pending, dispatched}`, `capture` `{done, gone, present}`,
   `builds` `{considered, published, waiting, superseded, rejected, failed}`, `copy` `{copied, gone, failed}` files,
   `unresolvable` `{checked}` versions (0 when nothing changed since the last check), `retention` `{reported, due}` (`reported` 1 in the tick that made a report, and only then `due`, its objects), `store-check`
   `{listed, orphans, missing}` so far, and `{listed: 0}` alone while none is due.
@@ -240,6 +247,9 @@ it was computed. Until the cron has written one the route is 503 `{error}`.
 - `waiting_copies`: per version, r-universe's builds [that the gate holds back](#builds-the-gate-holds-back)
   (`builds`), those with every file copied (`builds_copied`), and their files. `files_failing` are not copied yet and
   failed the last time; they are tried again. A version with none is left out.
+- `rendered`: for devel and the release, their current source packages (`sources`), those the newest renderer that has sent
+  anything has not tried for every document (`pending`), and the outcome of each document's last try
+  ([Rendered documents](#rendered-documents)).
 - `retention`: the newest reports of [the dry run](#the-dry-run), null before the first. `due` is what the policy would delete,
   by class (`files`, `logs`) and builder, those with nothing left out; `unsized` objects have no recorded size and are not in `bytes`.
   `store` is the last whole comparison of `cas/` with the database: `orphans` are objects without a row, `missing` rows
@@ -896,7 +906,7 @@ definition, a query per class that returns what is due, with key, bytes and reas
 | Package files, `cas/` | `dueFiles()` | 90 days after the last thing that held the file let go of it |
 | Job logs, `logs/` | `dueLogs()` | 18 months after the job finished, except the newest log of each builder, package, Bioconductor version and config |
 
-Records, sources that were published and their `docs/`, check output and build environments are kept forever, so
+Records, sources that were published and their `docs/` and `rendered/`, check output and build environments are kept forever, so
 there is no query for them. Builders that `BUILDERS` (`src/record.ts`) gives the same `gh_repo_id` are one builder
 under two names, so a build from bioc-package-builder replaces one from bioc-builder-toy. What holds a file, and until when:
 
@@ -1245,7 +1255,7 @@ attempt from every builder, replaces it; then this file and its builder go.
 
 ## Workflow dispatch
 
-GitHub's `schedule` slipped by 7 to 22 hours at an hourly cron, so the cron starts two of this
+GitHub's `schedule` slipped by 7 to 22 hours at an hourly cron, so the cron starts three of this
 repository's workflows itself with `workflow_dispatch` on `main`
 ([ADR 0020](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.md),
 [#327](https://github.com/seandavi/bioc-infrastructure/issues/327)):
@@ -1254,8 +1264,9 @@ repository's workflows itself with `workflow_dispatch` on `main`
 |---|---|
 | `registry-next-binary-check.yml` | the devel version has compiled Linux binaries not yet checked in the image last used for their architecture (every one, before the first check), with `bioc_version` the devel version |
 | `checks-publish.yml` | a release or devel revision moved since the last dispatch and none of that version's repository files is [due](#who-writes-them-and-when), or 6 hours passed |
+| `registry-next-render-docs.yml` | a current source package of devel or the release has a [document](#rendered-documents) that the newest renderer has not tried |
 
-Neither is dispatched within an hour of its last dispatch (`workflow_dispatches` keeps the time,
+None is dispatched within an hour of its last dispatch (`workflow_dispatches` keeps the time,
 and the revisions checks-publish was dispatched for), and each workflow's concurrency group makes
 a run dispatched while one is going wait for it. A refused dispatch is recorded only as the step's
 outcome on [`GET /status`](#get-status), and the next tick tries again; it never stops the cron.
@@ -1263,7 +1274,7 @@ outcome on [`GET /status`](#get-status), and the next tick tries again; it never
 The dispatch needs the Worker secret `GITHUB_DISPATCH_TOKEN`: a fine-grained personal access token
 with access to `seandavi/bioc-infrastructure` only and the repository permission **Actions: Read
 and write** (metadata read is added with it). It is not the capture token, which stays read-only.
-Without it both steps report `no_token` and nothing is dispatched. The maintainer creates the
+Without it the three steps report `no_token` and nothing is dispatched. The maintainer creates the
 token, stores it in Google Secret Manager as `cdsci-bioc-registry-next-dispatch-token`, then:
 
 ```bash
@@ -1390,22 +1401,63 @@ gh workflow run registry-next-binary-check.yml --ref BRANCH -f dry_run=true -f l
 
 ## Rendered documents
 
-`scripts/render-docs.py` makes the reference manual, the citation and plain-text NEWS of one source tarball
-([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)). Each is made in a container of its own, because help
-pages and `CITATION` files run the package's code. Before it writes a document it checks that:
+A source package does not hold its reference manual, its citation as HTML or, often, its NEWS as plain text. They are
+rendered from it ([#353](https://github.com/seandavi/bioc-infrastructure/issues/353)) by
+`.github/workflows/registry-next-render-docs.yml`, which the cron [dispatches](#workflow-dispatch), and kept at
+`rendered/{sha256 of the source}/manual.pdf`, `citation.html` and `NEWS`. The dev site serves them
+([key contract](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/bucket-keys.md#package-documents)).
 
-- the container ended with success, in time, and wrote at most 64 MiB;
-- `manual.pdf` starts with `%PDF-` and ends with `%%EOF`;
-- `citation.html` and `NEWS` are valid UTF-8, are not blank and hold no NUL.
+Help pages and `CITATION` files run the package's code, so, as for the [load check](#linux-binary-load-check), that happens away from
+any credential:
 
-`render.json` records what failed and why. Only NEWS can be recorded as absent (`none`): the package has no NEWS file, or
-only blank ones. When the file to use cannot be read, or has a NUL in it, that is a failure.
+| Job | Runs package code | Has the key | Does |
+|---|---|---|---|
+| `render` | yes, in containers without a network | no | asks what is [pending](#api), downloads each source, renders it (`scripts/render-docs-pending.py`) and uploads the results as an artifact |
+| `report` | no | `REGISTRY_NEXT_MAINT_KEY`, the binary check's | checks and cleans the artifact, and sends each document or its failure to `POST /admin/rendered/…` (`scripts/render-docs-report.py`) |
 
-These checks find a document that was cut short or is something else. They do not promise that:
+**What `report` takes from the artifact:** only source packages that the registry, asked again, lists as pending, and in each only files
+by their expected name, regular ones and no links, up to 64 MiB for a manual, 8 for NEWS and 1 for a citation. A manual starts with
+`%PDF-` and ends with `%%EOF`; the others are UTF-8, not blank and without a NUL. What does not pass is recorded as failed.
 
-- **it is safe.** `citation.html` is HTML written by the package's authors, scripts included, and is not sanitized. A page
-  that includes it trusts them, as bioconductor.org does today. `manual.pdf` may hold links and actions of theirs.
-- **it is right.** The PDF is not parsed, the HTML is not validated, and the package's own code can write any text into its own documents.
+**The citation is HTML that the package's authors write,** and package pages include it. So `report` writes it anew: the tags of R's own
+citations (`p em strong b i a br code sup sub`), no attribute but an `http(s)` `href`, and all text escaped. The elements `script` and
+`style` are dropped with what is in them, of any other the text is kept. The dev site also sends it with a `Content-Security-Policy` that
+runs nothing. These checks do not promise that:
+
+- **a document is right.** The PDF is not parsed, and the package's own code can write any text and link into its own documents.
+- **a PDF is safe.** It may hold links and actions of the authors', as on bioconductor.org today.
+
+**Outcomes** are in `rendered_documents`, a row per source and document: `ok`, `none` (NEWS only: no NEWS file, or only blank ones) or `failed`
+with the `reason`. A failure is not tried again by the same renderer. A package that could not be downloaded, or whose container did not
+start, has no outcome and stays pending. A source over 3 GB (four annotation packages of 3.25) is not downloaded and is recorded as failed. The counts are on
+[`GET /status`](#get-status), a package's own outcomes in `rendered` at `/api/v1/packages/{bioc_version}/{package}`, and all failures:
+
+```sql
+select p.bioc_version, p.repo, p.package, r.doc, r.reason from rendered_documents r join publications p using (src_sha256)
+where r.status = 'failed' and p.superseded_at is null order by 1, 2, 3;
+```
+
+**Making them again:** raise `RENDERER` in `scripts/render-docs.py`. Every current source is then pending for it. Start the workflow once by
+hand: the cron goes by the newest renderer that has sent something. A new document replaces the old one. When the new renderer fails, the
+document that an earlier one made stays, and is served, though the row says `failed`.
+
+**Batches and backfill:** a run takes at most 300 source packages (45 minutes of starting new ones, 30 GB of downloads), and starts at most once an hour while something is
+pending. So the backfill is the same thing as the steady state, in this order: 3.25 (devel), then 3.24 (the release), each by
+repository (`bioc`, `books`, `data/annotation`, `data/experiment`, `workflows`). A source that both versions have is rendered once. With about 3,100 sources in 3.25 and 3,670 in
+3.24, about 900 of them shared, that is 20 full runs or more, so about a day (an estimate: no run was timed in GitHub Actions yet). To stop it, `gh workflow disable registry-next-render-docs.yml`; the step
+`dispatch/render-docs` is then not ok. 3.23 has no role any more, so it is rendered only by hand, one batch per run:
+
+```bash
+gh workflow run registry-next-render-docs.yml -f bioc_version=3.23 -f limit=500
+```
+
+On a machine with Docker, without sending anything (`RENDER_AGAIN=true` takes those rendered already too):
+
+```bash
+docker build -t bioc-render-docs -f scripts/render-docs.Dockerfile scripts
+IMAGE=bioc-render-docs LIMIT=10 python3 scripts/render-docs-pending.py new-directory
+IMAGE=bioc-render-docs python3 scripts/render-docs.py limma_4.0.1.tar.gz another-new-directory   # one tarball
+```
 
 ## Development
 
@@ -1523,6 +1575,10 @@ places and until all is rewritten:
 5. Run `delete from repo_writer` on the database, so that going forward again begins with step 2 above.
 6. When the loop has ended for every line, `gh workflow enable registry-next-binary-check.yml`, check 3.25 as in step 3 above, and put
    the cron back: `"crons": ["*/15 * * * *"]` and `npx wrangler triggers deploy`. Other maintenance may go on.
+
+The deploy that applies `0030_rendered_documents` needs nothing besides the usual order: the workflow file must be on `main` first (it is, in the
+checkout to deploy from), then the upload, the migration through its preview URL, and the deploy. The next tick dispatches the first batch of
+[rendered documents](#rendered-documents). Going back needs nothing either: the version before ignores the table, and no longer dispatches the workflow.
 
 | Resource | Name |
 |---|---|
