@@ -116,16 +116,6 @@ test("a newer renderer's row stays when an older one's document was being stored
   assert.deepEqual({ ...r }, { renderer: 2, status: "failed", reason: "newer" });
 });
 
-test("none: the NEWS an earlier renderer made is not served any more", async () => {
-  const sha = await put("news", "1.0", "3.23"), key = `rendered/${sha}/NEWS`;
-  await send(sha, "NEWS", "renderer=1&status=ok", "old");
-  assert.ok(store.objects.has(key));
-  assert.equal((await send(sha, "NEWS", "renderer=2&status=none"))[0], 200);
-  assert.ok(!store.objects.has(key));
-  const [r] = await db.sql`select status, bytes from rendered_documents where src_sha256 = ${sha}`;
-  assert.deepEqual({ ...r }, { status: "none", bytes: null });
-});
-
 test("a missed source makes way for the others, and is pending again a day later", async () => {
   assert.deepEqual(await names("limit=1"), ["3.25/b_2.0"]);
   for (const doc of ["manual.pdf", "citation.html", "NEWS"]) assert.equal((await send(b, doc, "renderer=1&status=missed", "HTTP 404"))[0], 200);

@@ -218,7 +218,7 @@ What has to be rendered from the package is apart from them, so that a file of t
 
 registry-next writes one when its render workflow, which runs at most once an hour, sends it. So it comes some time after the package is published, and any
 of the three can be missing: not rendered yet, failed, or a package without NEWS. `GET https://registry.bioconductor.org/api/v1/packages/{v}/{package}` says which, and why, in `rendered`.
-Custom metadata `renderer` is the version of the renderer that made it. A newer one replaces the object under the same key, or deletes `NEWS` when it finds that the package has none, so these are never immutable.
+Custom metadata `renderer` is the version of the renderer that made it. A newer one replaces the object under the same key, so these are never immutable. Nothing deletes them.
 
 They are all found by the tarball's `sha256`, which a [source pointer](#package-file-pointers) has. They
 are kept as long as the tarball.

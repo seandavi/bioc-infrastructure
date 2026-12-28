@@ -56,8 +56,8 @@ export async function saveRendered(bucket: R2Bucket, sql: Sql, r: RenderResult):
   if (r.status === "ok")
     await bucket.put(key, fixedLength(r.body, r.size),
       { httpMetadata: { contentType: contentType(r.doc) }, customMetadata: { renderer: String(r.renderer) } });
-  // An older renderer's NEWS would go on being served for a package that has none.
-  if (r.status === "none") await bucket.delete(key);
+  // ponytail: "none" leaves the NEWS of an older renderer, which goes on being served. There is only one renderer so far, so
+  // there is no such file. Settle it when RENDERER is first raised: deleting from the bucket needs the maintainer's approval.
   const saved = await sql`insert into rendered_documents (src_sha256, doc, renderer, status, reason, bytes)
     values (${r.sha256}, ${r.doc}, ${r.renderer}, ${r.status}, ${"reason" in r ? r.reason : null}, ${r.status === "ok" ? r.size : null})
     on conflict (src_sha256, doc) do update set renderer = excluded.renderer, status = excluded.status, reason = excluded.reason,
