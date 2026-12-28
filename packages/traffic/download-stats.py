@@ -48,6 +48,9 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    (client 'r', `daily` downloads; ADR 0024), before that all visitors, as published:
      <cat>/<pkg>/<pkg>_stats.tab, <cat>/<pkg>/<pkg>_<year>_stats.tab
      <cat>/<cat>_stats.tab, <cat>/<cat>_<year>_stats.tab  (live names: data-annotation_stats.tab)
+     <cat>/<p>_stats.tab, <cat>/<p>_<year>_stats.tab      (the same tables again: the names of
+       oldstats/, which this tree used for some hours on 2026-10-16. They are still in R2, and
+       would go on with the numbers for all visitors.)
      <cat>/<p>_pkg_stats.tab, <cat>/<p>_pkg_scores.tab    (<p>: bioc, annotation, experiment, workflows)
    Formats match the live files: tab-separated, no trailing newline, a year block is its
    12 months plus an 'all' row whose distinct count is over the whole year (not a sum),
@@ -373,9 +376,11 @@ def write_stats(con, out, published=None):
             for y in range(as_of.year, first - 1, -1):
                 rows = block(who, cat, None, y)
                 if who == 0:
-                    tab(d / f"{cat}_{y}_stats.tab", head, rows)
+                    for name in {cat, prefix}:
+                        tab(d / f"{name}_{y}_stats.tab", head, rows)
                 all_years += rows
-            tab(combined / f"{cat}_stats.tab", head, all_years)
+            for name in {cat, prefix} if who == 0 else {cat}:
+                tab(combined / f"{name}_stats.tab", head, all_years)
             pkg_rows, scores = [], []
             for p in pkgs:
                 blocks = []
@@ -454,9 +459,9 @@ CSS_LISTING = CSS + """        .column-container {
 """
 # On every page. No date but CHANGED, so the same inputs give the same bytes.
 NOTICE = f"""    <p style="border: solid black 1px; padding: 6px; max-width: 60em; margin-left: auto; margin-right: auto">
-        <b>Changed in {CHANGED}:</b> from January {JOIN[:4]} on, these numbers count downloads made by R only.
+        <b>Changed in {CHANGED}:</b> from January {JOIN[:4]} on, these numbers count only requests identified as R.
         They no longer include browsers, crawlers, <code>curl</code> and automated builds that identify themselves. An
-        address that downloads the same version of a package several times in a day counts as one download.
+        address that asks for the same version of a package several times in a day counts as one download.
         <b>Years before {JOIN[:4]} count all visitors</b>, as published at the time.
         Crawlers posing as browsers had made the old numbers far too high for most packages.
         <a href="/packages/stats/{ALL_VISITORS}/">The numbers for all visitors</a> are still available.
@@ -595,7 +600,7 @@ def listing_page(cat, scores, as_of):
         <I>Data as of {as_of}.</I>
     </P>
 {NOTICE}    <P>The number reported next to each package name is the <I>download score</I>, that is, the average number of
-        distinct IPs from which R downloaded the package each month for the last 12 months (not counting the current
+        distinct IPs that requested the package with R each month for the last 12 months (not counting the current
         month), rounded down.</P>
 """]
     top = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0].lower(), kv[0]))[:TOP.get(cat, 0)]
@@ -695,7 +700,7 @@ def all_visitors_page(as_of):
     <h1>{title}</h1>
     <p><i>Data as of {as_of}</i></p>
     <p>Until {CHANGED}, the download stats counted every request for a package file, from anyone. They now
-        <a href="/packages/stats/">count downloads made by R only</a> from January {JOIN[:4]} on. These files go on
+        <a href="/packages/stats/">count only requests identified as R</a> from January {JOIN[:4]} on. These files go on
         with the old way of counting, so that a number quoted earlier can be checked.</p>
     <p><b>They are not numbers of users.</b> Since the end of 2025, crawlers posing as browsers make up most of the
         distinct IPs. Nothing on this site is ranked by these numbers anymore.</p>
@@ -845,7 +850,9 @@ def self_check():
         assert (s / "bioc_stats.tab").read_text().split("\n")[2] == "2026\tFeb\t1\t2"
         assert (s / "bioc_pkg_stats.tab").read_text().split("\n")[1] == "limma\t2026\tJan\t0\t0"
         da = out / "stats" / "data-annotation"   # category totals take the directory name, as live
-        assert (da / "data-annotation_stats.tab").exists() and (da / "data-annotation_2026_stats.tab").exists() and (da / "annotation_pkg_stats.tab").exists() and not (da / "annotation_stats.tab").exists()
+        assert (da / "data-annotation_stats.tab").exists() and (da / "data-annotation_2026_stats.tab").exists() and (da / "annotation_pkg_stats.tab").exists()
+        for f in "stats", "2026_stats":   # the names still in R2 answer with the same numbers
+            assert (da / f"annotation_{f}.tab").read_bytes() == (da / f"data-annotation_{f}.tab").read_bytes()
         assert not (out / "stats" / "workflows" / "limma").exists(), "not in the workflows universe"
 
         # Published history: months before JOIN, tree 'stats', non-zero; the rest ignored.

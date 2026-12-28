@@ -39,6 +39,7 @@ rule version, so history recomputes when the rules improve.
 
 - **Package download statistics, 2009 to today**, at `/packages/stats/`. From 2020, downloads by R users, computed from the logs across
   both eras: recognized by what R's installers send (`sql/download_client.sql`), and counted once per address, package, version and day
+  within a repository category
   ([ADR 0024](../../notes/adr/0024-download-statistics-count-r-users.md)). Before 2020, the published figures for all visitors,
   mirrored whole ([bioc-traffic#24](https://github.com/seandavi/bioc-traffic/issues/24)).
 - **The same tables for all visitors**, on the definition used until December 2026, in `/packages/stats/all-visitors/`. Where and why those
