@@ -42,7 +42,8 @@ SECONDS = 400         # for its container, which unpacks the package first
 NO_NEWS = 3           # the exit code that says so
 
 # r-universe adds to the source: extra/, and in DESCRIPTION, which the manual shows, the system libraries and where the
-# source is. The last becomes what Bioconductor's own builds write there. R's citation() needs it for the DOI.
+# source is. The last becomes what Bioconductor's own builds write there. R's citation() needs it for the DOI, and gives none
+# to a package whose Repository is another than Bioconductor, as r-universe's devel packages have it.
 RENDER_SH = r"""
 exec 3>&1 >/tmp/log 2>&1 </dev/null
 finish() {
@@ -59,8 +60,10 @@ dir=$(echo */DESCRIPTION) && dir=${dir%/DESCRIPTION}
 [ -f "$dir/DESCRIPTION" ] || { echo "not one directory with a DESCRIPTION"; finish 1; }
 rm -rf "$dir/extra"
 perl -0pi -e 's{^Config/pak/sysreqs:.*\n([ \t].*\n)*}{}m;
+              s{^Repository: https://[\w-]+\.r-universe\.dev/?\n}{}m;
               s{^RemoteUrl: https://github.com/bioc/}{git_url: https://git.bioconductor.org/packages/}m
-              && s{^RemoteRef:}{git_branch:}m && s{^RemoteSha: (.{7}).*}{git_last_commit: $1}m' "$dir/DESCRIPTION"
+              && s{^RemoteRef:}{git_branch:}m && s{^RemoteSha: (.{7}).*}{git_last_commit: $1}m;
+              s{^git_branch: HEAD$}{git_branch: devel}m' "$dir/DESCRIPTION"
 render() {
   timeout -k 10 "$DOC_SECONDS" "$@" 3>&-
   code=$?

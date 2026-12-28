@@ -145,6 +145,15 @@ class APackage(unittest.TestCase):
         self.assertIn(b"10.18129/B9.bioc.probe", out["citation.html"])  # from git_url, which RemoteUrl became
         self.assertIn(b"First.", out["NEWS"])
 
+    @mock.patch.object(render, "DOCS", ("citation.html",))
+    def test_a_devel_package_of_r_universe_is_one_of_bioconductor(self):
+        description = self.FILES["probe/DESCRIPTION"].replace(b"Bioconductor 3.24", b"https://bioc.r-universe.dev").replace(b"Ref: devel", b"Ref: HEAD")
+        code = b'bibentry("Misc", title = paste(meta$git_branch, meta$Repository), author = "A", year = 2026)\n'
+        for files, said in [({}, b"10.18129/B9.bioc.probe"), ({"probe/inst/CITATION": code}, b"devel")]:
+            out = self.run_one({**self.FILES, "probe/DESCRIPTION": description, **files})
+            self.assertIn(said, out["citation.html"])
+            self.assertNotIn(b"r-universe", out["citation.html"])
+
     def test_one_that_fails_leaves_the_others_and_says_why(self):
         # Neither a network nor a place outside /tmp to write to.
         code = b'try(url("http://1.1.1.1", "r")); try(writeLines("x", "/etc/x")); stop("no citation")\n'
