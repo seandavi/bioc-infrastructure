@@ -6,8 +6,8 @@ keeps R2 in step with master's docroot (`sync.sh`, run hourly by the units in `s
 in the root `AGENTS.md`.
 
 - **The units run in production from the operations clone**
-  (`/data/davsean/bioc-ops/bioc-infrastructure/packages/edge`), not from your checkout. A change
-  reaches them only after merge and a `git pull` there.
+  (`/data/davsean/bioc-ops/bioc-infrastructure/packages/edge`), not from your checkout. **Merging to
+  `main` deploys to them** by itself, usually within the hour (`ops-pull.sh`, `systemd/README.md`).
 - **`rsync-filter` is the scope decision** for what the mirror holds. Changing it changes what
   R2 serves.
 - **Never move `/data/davsean/bioc-cloudflare/mirror`.** Despite the name it is the live mirror

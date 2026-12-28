@@ -1,0 +1,12 @@
+[Unit]
+Description=Move the operations clone to the tip of main, once its CI passed
+Documentation=file:///data/davsean/bioc-ops/bioc-infrastructure/packages/edge/systemd/README.md
+After=network-online.target
+Wants=network-online.target
+OnFailure=bioc-notify@%N.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/data/davsean/bioc-ops/bioc-infrastructure/packages/edge
+ExecStart=/data/davsean/bioc-ops/bioc-infrastructure/packages/edge/ops-pull.sh
+TimeoutStartSec=5min

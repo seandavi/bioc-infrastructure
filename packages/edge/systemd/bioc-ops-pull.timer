@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the operations clone at the tip of main
+
+[Timer]
+# Off the minutes the other timers start at (:00, :05, :15, :20, ...), since a
+# running unit makes this wait for its next turn.
+OnCalendar=*:12/20
+Persistent=true
+
+[Install]
+WantedBy=timers.target
