@@ -254,7 +254,7 @@ def package_universe(out):
 
 def load_repo_downloads(con, out, universe):
     con.execute("CREATE OR REPLACE TEMP TABLE universe (category VARCHAR, package VARCHAR)")
-    con.executemany("INSERT INTO universe VALUES (?, ?)", universe)
+    con.executemany("INSERT INTO universe VALUES (?, ?)", [u for u in universe if re.fullmatch(PACKAGE_NAME, u[1])])
     con.execute(f"""
         CREATE OR REPLACE VIEW repo_downloads AS
         SELECT * REPLACE (make_date(year, month, 1) AS month)
@@ -310,20 +310,28 @@ def tab(path, header, rows):
 
 
 def write_stats(con, out, published=None):
-    """Rebuild <out>/stats beside the old tree, then swap it in."""
+    """Rebuild <out>/stats beside the old tree, then swap it in. Needs this run's write_aggregates."""
     t0 = time.time()
     as_of = con.execute("SELECT max(date) FROM repo_downloads").fetchone()[0]
-    # Per package and per category, per month and year: the R users' numbers, then everyone's.
-    # A year at a time: no distinct count spans two, and all at once spilled over 100 GB.
-    rows = []
-    for (y,) in con.execute("SELECT DISTINCT year FROM repo_downloads ORDER BY year").fetchall():
-        rows += con.execute(f"""
-            SELECT category, package, year, month(month),
-                   count(DISTINCT client_id) FILTER (client = 'r'), coalesce(sum(daily) FILTER (client = 'r'), 0)::BIGINT,
-                   count(DISTINCT client_id), sum(downloads)::BIGINT
-            FROM repo_downloads WHERE year = {y} AND regexp_matches(package, '{PACKAGE_NAME}')
-            GROUP BY GROUPING SETS ((category, package, year, month), (category, package, year),
-                                    (category, year, month), (category, year))""").fetchall()
+    # (category, package|None, year) -> {month: counts} / counts; counts: (ips, n) of R users, then of everyone
+    months, years, none = {}, {}, ((0, 0), (0, 0))
+    # The months are in the aggregates already.
+    for name, package in ("package_month", "package"), ("category_month", "NULL"):
+        for cat, pkg, y, m, r_ips, r_n, ips, n in con.execute(f"""
+                SELECT category, {package}, year(month), month(month), distinct_clients_r, daily_downloads_r, distinct_clients, downloads
+                FROM '{out}/{name}.parquet' WHERE source = 'logs'""").fetchall():
+            months.setdefault((cat, pkg, y), {})[m] = ((r_ips, r_n), (ips, n))
+    # A year's addresses are not the sum of its months'. A year at a time, one row per package and address, and 64
+    # bits of client_id for its 64 characters: one distinct count over all years spilled 115 GB to the shared disk.
+    for y in sorted({y for _, _, y in months}):
+        for cat, pkg, r_ips, ips in con.execute(f"""
+                WITH clients AS (SELECT category, package, hash(client_id) AS id, bool_or(client = 'r') AS r
+                                 FROM repo_downloads WHERE year = {y} GROUP BY ALL)
+                SELECT category, package, count(*) FILTER (r), count(*) FROM clients GROUP BY ALL
+                UNION ALL
+                SELECT category, NULL, count(DISTINCT id) FILTER (r), count(DISTINCT id) FROM clients GROUP BY ALL""").fetchall():
+            of_r, of_all = zip(*months[cat, pkg, y].values())
+            years[cat, pkg, y] = ((r_ips, sum(n for _, n in of_r)), (ips, sum(n for _, n in of_all)))
     # The years before JOIN, as published: per package (or category, package NULL), months
     # and the year's 'all' row, whose distinct count does not come from the months.
     # Asked for and absent is fatal, not a skip: the upload would overwrite R2's full-history
@@ -333,21 +341,18 @@ def write_stats(con, out, published=None):
         if not (published.exists() and pub_year.exists()):
             raise SystemExit(f"no {published} or {pub_year}: refusing to write a tree without "
                              f"the years before {JOIN[:4]} (restore them, see published-normalise)")
-        rows += con.execute(f"""
-            SELECT category, package, year, month, distinct_ips, downloads, distinct_ips, downloads FROM read_parquet('{published}')
+        for cat, pkg, y, m, ips, n in con.execute(f"""
+            SELECT category, package, year, month, distinct_ips, downloads FROM read_parquet('{published}')
             WHERE tree = 'stats' AND year < {JOIN[:4]}
               AND (package IS NULL OR regexp_matches(package, '{PACKAGE_NAME}'))
             UNION ALL
-            SELECT category, package, year, NULL, distinct_ips, downloads, distinct_ips, downloads FROM read_parquet('{pub_year}')
+            SELECT category, package, year, NULL, distinct_ips, downloads FROM read_parquet('{pub_year}')
             WHERE tree = 'stats' AND year < {JOIN[:4]}
-              AND (package IS NULL OR regexp_matches(package, '{PACKAGE_NAME}'))""").fetchall()
-    # (category, package|None, year) -> {month: counts} / counts; counts: (ips, n) of R users, then of everyone
-    months, years, none = {}, {}, ((0, 0), (0, 0))
-    for cat, pkg, y, m, r_ips, r_n, ips, n in rows:
-        if m is None:
-            years[cat, pkg, y] = ((r_ips, r_n), (ips, n))
-        else:
-            months.setdefault((cat, pkg, y), {})[m] = ((r_ips, r_n), (ips, n))
+              AND (package IS NULL OR regexp_matches(package, '{PACKAGE_NAME}'))""").fetchall():
+            if m is None:
+                years[cat, pkg, y] = ((ips, n), (ips, n))
+            else:
+                months.setdefault((cat, pkg, y), {})[m] = ((ips, n), (ips, n))
 
     def block(who, *key):   # who: 0 R users, 1 everyone
         return year_block(key[2], {m: c[who] for m, c in months.get(key, {}).items()}, years.get(key, none)[who])
@@ -806,13 +811,12 @@ def self_check():
                                     downloads_package_client, downloads_automated, era
                              FROM '{out}/package_month.parquet' WHERE month = DATE '2026-02-01'
                              ORDER BY ALL""").fetchall()
-        assert pm == [("bioc", "..%2F", 1, 1, 0, 1, 0, "cloudfront"),
-                      ("bioc", "limma", 5, 2, 1, 4, 0, "cloudflare+cloudfront"),
+        assert pm == [("bioc", "limma", 5, 2, 1, 4, 0, "cloudflare+cloudfront"),
                       ("data-annotation", "org.Hs.eg.db", 2, 2, 0, 0, 2, "cloudflare")], pm
         tools = con.execute(f"""SELECT package, distinct_clients_r, daily_downloads_r, distinct_clients_ci,
                                        daily_downloads_ci, distinct_clients_curl, daily_downloads_curl, client_rule_version
                                 FROM '{out}/package_month.parquet' WHERE month = DATE '2026-02-01' ORDER BY ALL""").fetchall()
-        assert tools == [("..%2F", 1, 1, 0, 0, 0, 0, "v2"), ("limma", 1, 2, 1, 1, 0, 0, "v2"),
+        assert tools == [("limma", 1, 2, 1, 1, 0, 0, "v2"),
                          ("org.Hs.eg.db", 0, 0, 0, 0, 1, 1, "v2")], tools
         assert current_rules(con, target)
         for change in ("* EXCLUDE (client_rule_version)", "* REPLACE ('v1' AS client_rule_version)"):
@@ -860,7 +864,7 @@ def self_check():
                                           (dt.date(2019, 12, 1), "data-annotation", 6, 4, *none)],
                        "overall_month": [(dt.date(2019, 12, 1), 26, None, *none)]}, got
         assert con.execute(f"SELECT count(*) FROM '{out}/package_month.parquet' WHERE source = 'logs' "
-                           "AND month = DATE '2026-02-01'").fetchone()[0] == 3
+                           "AND month = DATE '2026-02-01'").fetchone()[0] == 2
         # The tree's years before JOIN: published months, and the year row as published.
         con.execute(f"""COPY (FROM (VALUES ('stats', 'bioc', 'limma', 2019, 6, 12), ('stats', 'bioc', NULL, 2019, 8, 20),
             ('stats', 'bioc', 'limma', 2020, 99, 99), ('stats', 'bioc', 'gone', 2010, 1, 2))
@@ -924,16 +928,22 @@ def self_check():
         assert sorted(links) == sorted(f.name for f in everyone.glob("*.tab")), "the page links every file"
 
         # Scores: January 2026, 30 addresses with R and 6 others for limma, 12 others for org.Hs.eg.db.
+        # One of the 30 is February's.
         replace_file(con, """SELECT DATE '2026-01-03' AS date, category, package, '1.0' AS version, '3.22' AS bioc_version,
-                                    'j' || i AS client_id, 'human_browser' AS client_class, IF(i < r, 'r', 'other') AS client,
+                                    IF(i = 0, 'a', 'j' || i) AS client_id, 'human_browser' AS client_class, IF(i < r, 'r', 'other') AS client,
                                     'cloudfront' AS era, 'v0' AS rule_version, 'v2' AS client_rule_version, 1 AS downloads, 1 AS daily
                              FROM (VALUES ('bioc', 'limma', 30, 36), ('data-annotation', 'org.Hs.eg.db', 0, 12)) v(category, package, r, n),
                                   range(36) t(i) WHERE i < n""", partition(out, 2026, 1))
+        write_aggregates(con, out, pub)
         write_stats(con, out, pub)
         scores = {f: (t / f).read_text().split("\n")[1:] for f in (
             "bioc/bioc_pkg_scores.tab", "data-annotation/annotation_pkg_scores.tab",
             f"{ALL_VISITORS}/bioc_pkg_scores.tab", f"{ALL_VISITORS}/annotation_pkg_scores.tab")}
         assert list(scores.values()) == [["limma\t2"], ["org.Hs.eg.db\t0"], ["limma\t3"], ["org.Hs.eg.db\t1"]], scores
+        for f, january, year in ((s / "limma/limma_2026_stats.tab", "30\t30", "30\t32"), (s / "bioc_stats.tab", "30\t30", "30\t32"),
+                                 (everyone / "bioc_stats.tab", "36\t36", "37\t41")):
+            lines = f.read_text().split("\n")
+            assert lines[1] == f"2026\tJan\t{january}" and lines[13] == f"2026\tall\t{year}", (f, lines)
         assert "org.Hs.eg.db&nbsp;(0)" in (t / "data-annotation.html").read_text(), "a package without R users stays listed"
     print("self-check OK (downloads view = DOWNLOADS_SQL filter; aggregates; published history; stats tree format; same bytes when regenerated; pages)")
 
