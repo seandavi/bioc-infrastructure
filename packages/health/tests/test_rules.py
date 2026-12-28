@@ -146,6 +146,9 @@ def test_stats_month_status_boundaries(cur, want, th):
 
 def test_stats_month_status_edges(th):
     assert rules.stats_month_status({}, date(2026, 10, 2), th)[0] == OK  # too early
+    # 2026-01-03 after two holidays: 0.43 of December's pace, with nothing wrong.
+    assert rules.stats_month_status({(2025, 12): 3100, (2026, 1): 86}, date(2026, 1, 3), th)[0] == OK
+    assert rules.stats_month_status({(2025, 12): 3100, (2026, 1): 86}, date(2026, 1, 6), th)[0] == FAIL
     assert rules.stats_month_status({(2026, 10): 5}, date(2026, 10, 9), th)[0] == FAIL  # no last month
     assert rules.stats_month_status({(2025, 12): 0, (2026, 1): 5}, date(2026, 1, 9), th)[0] == INFO
     # January compares with last year's December.

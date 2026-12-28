@@ -144,7 +144,9 @@ p95_ratio_warn = 2.0
 rollup_age_hours = { minute = [0.5, 1.0], hour = [2.0, 3.0], day = [36.0, 48.0], overall_day = [36.0, 48.0] }  # [warn, fail]
 stats_as_of_warn_days = 1
 stats_as_of_fail_days = 2
-stats_month_min_days = 2       # complete days of the month before the comparison runs
+# Complete days of the month before the comparison runs. Counting R users, 2020 to 2026: never a fail
+# from 5 on, but 10 after 2 to 4 days, in months that began on a weekend or a holiday.
+stats_month_min_days = 5
 stats_month_ratio_warn = 0.75  # this month / last month pro-rated
 stats_month_ratio_fail = 0.5
 stats_upload_grace_hours = 2   # after generation: the upload takes minutes, the edge caches for an hour
