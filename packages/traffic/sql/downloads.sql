@@ -14,9 +14,9 @@
 --   category      bioc, data-annotation, data-experiment, workflows (the /packages/stats/ dirs)
 --   bioc_version  the /packages/<x>/ segment: '3.22', or an alias such as 'release', as requested
 --   version       the package's own, from the file name
---   client        'r', 'curl' or 'other' (sql/download_client.sql)
+--   client        'r', 'ci', 'curl' or 'other' (sql/download_client.sql)
 CREATE OR REPLACE VIEW downloads AS
-SELECT *, download_client_v1(client_ua_v0(cs_user_agent), client_class) AS client,
+SELECT *, download_client_v2(client_ua_v0(cs_user_agent), client_class) AS client,
        download_client_rule_version() AS client_rule_version
 FROM (
 SELECT ts, date, year, month, era, client_id, production,

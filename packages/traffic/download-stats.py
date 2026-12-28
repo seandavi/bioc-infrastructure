@@ -31,7 +31,7 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    'cloudfront', 'cloudflare' or 'cloudflare+cloudfront'). The Cloudflare era feeds the
    classifier cf_asn and verifiedBotCategory and the CloudFront era cannot, so the class
    columns step at the 2026-09-28 cutover for classifier reasons; the fixed ones do not.
-   Then by tool (sql/download_client.sql, #450), for r and curl: `distinct_clients_<t>`, and
+   Then by tool (sql/download_client.sql, #450), for r, ci and curl: `distinct_clients_<t>`, and
    `daily_downloads_<t>`, which counts a client, package, package version and day once however
    often it asked (`daily` in the partitions is 1 on one row of each such group). By bioc_version,
    the group is counted under one of the versions or aliases it was asked by. One address made a
@@ -100,7 +100,7 @@ MEASURES = ",\n       ".join(
     + [m for g, cond in GROUPS.items() for m in (
         f"coalesce(sum(downloads) FILTER ({cond}), 0)::BIGINT AS downloads_{g}",
         f"count(DISTINCT client_id) FILTER ({cond}) AS distinct_clients_{g}")]
-    + [m for t in ("r", "curl") for m in (
+    + [m for t in ("r", "ci", "curl") for m in (
         f"count(DISTINCT client_id) FILTER (client = '{t}') AS distinct_clients_{t}",
         f"coalesce(sum(daily) FILTER (client = '{t}'), 0)::BIGINT AS daily_downloads_{t}")]
     + ["any_value(client_rule_version) AS client_rule_version", "any_value(rule_version) AS rule_version",
@@ -689,7 +689,7 @@ def self_check():
     ua_r, ua_web = "R (4.6.1 x86_64-pc-linux-gnu x86_64 linux-gnu)", "Mozilla/5.0 (X11; Linux x86_64) Chrome/140.0 Safari/537.36"
     # (uri, status, method, ua, era, client, day): a stand-in `access` with the columns the view reads.
     cases = [
-        ("/packages/3.22/bioc/src/contrib/limma_3.66.0.tar.gz", "302", "GET", ua_r, "cloudfront", "a", 5),
+        ("/packages/3.22/bioc/src/contrib/limma_3.66.0.tar.gz", "302", "GET", ua_r + " on GitHub Actions", "cloudfront", "a", 5),
         ("/packages/3.22/bioc/src/contrib/limma_3.66.0.tar.gz", "200", "GET", ua_r, "cloudfront", "a", 6),
         # The same client, version and day, by another alias: one daily download. Then a new version: another.
         ("/packages/release/bioc/src/contrib/limma_3.66.0.tar.gz", "302", "GET", "libcurl/8.18.0", "cloudfront", "a", 6),
@@ -725,7 +725,7 @@ def self_check():
         replace_file(con, """SELECT DATE '2025-01-03' AS date, 'bioc' AS category, 'limma' AS package,
                                     '3.62.0' AS version, '3.20' AS bioc_version, 'z' AS client_id,
                                     'human_browser' AS client_class, 'other' AS client, 'cloudfront' AS era,
-                                    'v0' AS rule_version, 'v1' AS client_rule_version, 3 AS downloads, 1 AS daily""", extra)
+                                    'v0' AS rule_version, 'v2' AS client_rule_version, 3 AS downloads, 1 AS daily""", extra)
         universe = [("bioc", "limma"), ("bioc", "..%2F"), ("data-annotation", "org.Hs.eg.db")]
         load_repo_downloads(con, out, universe)
         write_aggregates(con, out)
@@ -736,12 +736,13 @@ def self_check():
         assert pm == [("bioc", "..%2F", 1, 1, 0, 1, 0, "cloudfront"),
                       ("bioc", "limma", 5, 2, 1, 4, 0, "cloudflare+cloudfront"),
                       ("data-annotation", "org.Hs.eg.db", 2, 2, 0, 0, 2, "cloudflare")], pm
-        tools = con.execute(f"""SELECT package, distinct_clients_r, daily_downloads_r, distinct_clients_curl,
-                                       daily_downloads_curl, client_rule_version
+        tools = con.execute(f"""SELECT package, distinct_clients_r, daily_downloads_r, distinct_clients_ci,
+                                       daily_downloads_ci, distinct_clients_curl, daily_downloads_curl, client_rule_version
                                 FROM '{out}/package_month.parquet' WHERE month = DATE '2026-02-01' ORDER BY ALL""").fetchall()
-        assert tools == [("..%2F", 1, 1, 0, 0, "v1"), ("limma", 1, 3, 0, 0, "v1"), ("org.Hs.eg.db", 0, 0, 1, 1, "v1")], tools
+        assert tools == [("..%2F", 1, 1, 0, 0, 0, 0, "v2"), ("limma", 1, 2, 1, 1, 0, 0, "v2"),
+                         ("org.Hs.eg.db", 0, 0, 0, 0, 1, 1, "v2")], tools
         assert current_rules(con, target)
-        for change in ("* EXCLUDE (client_rule_version)", "* REPLACE ('v0' AS client_rule_version)"):
+        for change in ("* EXCLUDE (client_rule_version)", "* REPLACE ('v1' AS client_rule_version)"):
             replace_file(con, f"SELECT {change} FROM '{target}'", out / "old.parquet")
             assert not current_rules(con, out / "old.parquet"), "a partition of older rules is rebuilt"
         write_stats(con, out)
@@ -773,7 +774,7 @@ def self_check():
         write_aggregates(con, out, pub)
         got = {n: con.execute(f"SELECT * EXCLUDE (source) FROM '{out}/{n}.parquet' WHERE source = 'published'").fetchall()
                for n in HISTORY}
-        none = (None,) * 13
+        none = (None,) * 15
         assert got == {"package_month": [(dt.date(2019, 12, 1), "bioc", "limma", 7, 5, *none)],
                        "category_month": [(dt.date(2019, 12, 1), "bioc", 20, 9, *none),
                                           (dt.date(2019, 12, 1), "data-annotation", 6, 4, *none)],
