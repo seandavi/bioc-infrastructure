@@ -1,6 +1,8 @@
 """The published download stats against the tree they are generated from: does
 bioconductor.org serve today's files, did the whole tree reach R2, and does this month's
-total agree with the traffic rollups, which count the same downloads separately (#117).
+total for all visitors agree with the traffic rollups, which count the same downloads
+separately (#117). The main tables count R users once a day (ADR 0024), which no rollup does,
+so they may only not exceed that total or be zero.
 
 Reads only: public GETs, an R2 listing, and local files."""
 
@@ -104,8 +106,13 @@ def _upload(tree: Path, r2: str, age_h: float, th: dict) -> Finding:
 
 def _rollup(tree: Path, path: str, as_of: date, generated_at: float, th: dict) -> Finding:
     fid = f"{NAME}/rollup/downloads"
-    published = sum(rules.parse_stats_tab(p.read_text())[as_of.year, as_of.month]
-                    for p in tree.glob(f"*/*_{as_of.year}_stats.tab"))
+    main = _month(tree.glob(f"*/*_{as_of.year}_stats.tab"), as_of)
+    everyone = [p for p in tree.glob("all-visitors/*_stats.tab") if not p.name.endswith("_pkg_stats.tab")]
+    # A tree without all-visitors/ is from before ADR 0024, when the main tables counted everyone.
+    published = _month(everyone, as_of) if everyone else main
+    if not 0 < main <= published:
+        return Finding(fid, NAME, Status.FAIL, f"generated stats: {main:,} downloads by R users this month, "
+                                               f"{published:,} by all visitors")
     try:
         behind = Path(path).stat().st_mtime < generated_at
         days, before, through = _rollup_sums(path, as_of)
@@ -113,7 +120,11 @@ def _rollup(tree: Path, path: str, as_of: date, generated_at: float, th: dict) -
         return Finding(fid, NAME, Status.ERROR, f"cannot read the rollup: {exc}")
     st, reason = rules.stats_rollup_status(published, days, before, through, behind, th)
     return Finding(fid, NAME, st, f"generated stats: {reason}",
-                   evidence={"published": published, "rollup_days": days, "rollup_before": before, "rollup_through": through})
+                   evidence={"published": published, "r_users": main, "rollup_days": days, "rollup_before": before, "rollup_through": through})
+
+
+def _month(tables, as_of: date) -> int:
+    return sum(rules.parse_stats_tab(p.read_text())[as_of.year, as_of.month] for p in tables)
 
 
 def _rollup_sums(path: str, as_of: date) -> tuple[int, int, int]:

@@ -113,6 +113,24 @@ def test_rollup(monkeypatch, tree, th, sums, rollup_age_h, want):
     assert download_stats._rollup(tree, str(rollup), NOW.date(), generated_at, th).status == want
 
 
+@pytest.mark.parametrize("r_users,everyone,want", [
+    (2, 5, Status.OK),    # only the total for all visitors has to agree with the rollup
+    (2, 2, Status.FAIL),  # 60% below it: the definition of the all-visitor numbers changed
+    (0, 5, Status.FAIL),  # R users no longer counted
+    (6, 5, Status.FAIL),
+])
+def test_rollup_compares_all_visitors(monkeypatch, tree, th, r_users, everyone, want):
+    write_tree(tree, {"bioc/bioc_2026_stats.tab": TAB.format(r_users), "all-visitors/bioc_stats.tab": TAB.format(everyone),
+                      "all-visitors/bioc_pkg_stats.tab": "Package\tYear\tMonth\tNb_of_distinct_IPs\tNb_of_downloads\n"
+                                                         f"limma\t2026\tDec\t1\t{everyone}"}, "2026-12-23", age_h=9)
+    rollup = tree.with_name("day.parquet")
+    rollup.write_text("")
+    os.utime(rollup, (NOW.timestamp() - 8 * 3600,) * 2)
+    monkeypatch.setattr(download_stats, "_rollup_sums", lambda path, as_of: (22, 4, 6))
+    generated_at = (tree / "DATA_AS_OF").stat().st_mtime
+    assert download_stats._rollup(tree, str(rollup), NOW.date(), generated_at, th).status == want
+
+
 def test_first_data_of_a_year_before_its_upload(site, tree):
     text = TAB.format(5) + "\n2027\tJan\t1\t1"
     write_tree(tree, {"bioc/bioc_stats.tab": text, "bioc/bioc_2027_stats.tab": text}, "2027-01-01", age_h=0.25)
