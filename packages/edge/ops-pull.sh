@@ -18,27 +18,38 @@ git fetch -q origin main
 old=$(git rev-parse HEAD) new=$(git rev-parse origin/main)
 [[ $old != "$new" ]] || exit 0
 
+# Not yet: try again at the next run. After a day of that, someone has to look.
+wait_for() {
+  echo "waiting at ${old:0:7} for ${new:0:7}: $1"
+  (($(date +%s) - $(git log -1 --format=%ct "$new") < 86400)) || { echo "for more than a day" >&2; exit 1; }
+  exit 0
+}
+
 # Runs of the push itself. A commit's scheduled runs (health, parity) judge the
 # live site, not the commit. seams.yml runs on every push, so no runs at all
-# means GitHub has not started them yet.
-runs=$(gh run list --commit "$new" --event push --limit 100 --json workflowName,status,conclusion)
-if jq -e 'length == 0 or any(.[]; .status != "completed")' <<< "$runs" > /dev/null; then
-  echo "waiting: CI on ${new:0:7} has not finished"
-  exit 0
-fi
-failed=$(jq -r '[.[] | select(.conclusion | IN("success", "skipped", "neutral") | not) | .workflowName] | join(", ")' <<< "$runs")
-if [[ -n $failed ]]; then
-  echo "staying at ${old:0:7}: CI on ${new:0:7} did not pass: $failed" >&2
-  exit 1
-fi
+# means GitHub has not started them. It creates a push's runs within seconds of
+# each other; the five minutes are so that a late one is not missed.
+runs=$(gh run list --commit "$new" --event push --limit 100 --json workflowName,status,conclusion,createdAt)
+verdict=$(jq -r '
+  if length == 0 then "CI has not started"
+  elif any(.[]; .status != "completed") then "CI has not finished"
+  elif any(.[]; .conclusion | IN("success", "skipped", "neutral") | not) then "failed"
+  elif any(.[]; now - (.createdAt | fromdate) < 300) then "CI started less than 5 minutes ago"
+  else "passed" end' <<< "$runs")
+case $verdict in
+  passed) ;;
+  failed) echo "staying at ${old:0:7}: CI on ${new:0:7} did not pass: $(jq -c 'map({workflowName, conclusion})' <<< "$runs")" >&2; exit 1 ;;
+  CI*) wait_for "$verdict" ;;
+  *) echo "no answer about CI on ${new:0:7}: $runs" >&2; exit 1 ;;
+esac
 
-# After the slow calls, so as little as possible can start in between.
-for u in $(systemctl --user list-units 'bioc-*.service' --state=active,activating,reloading,deactivating --plain --no-legend | awk '{print $1}'); do
+# After the slow calls, so as little as possible can start in between. One that
+# does keeps the script it opened: git replaces files, it does not rewrite them.
+units=$(systemctl --user list-units 'bioc-*.service' --state=active,activating,reloading,deactivating --plain --no-legend)
+for u in $(awk '{print $1}' <<< "$units"); do
   [[ $u != bioc-ops-pull.service ]] || continue
-  if [[ $(systemctl --user show -p WorkingDirectory --value "$u")/ == "$root"/* ]]; then
-    echo "waiting: $u is running"
-    exit 0
-  fi
+  dir=$(systemctl --user show -p WorkingDirectory --value "$u")
+  [[ $dir/ != "$root"/* ]] || wait_for "$u is running"
 done
 
 git merge -q --ff-only "$new"

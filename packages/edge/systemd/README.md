@@ -51,12 +51,14 @@ upstream docroot host over SSH with a key the unit can read without an agent.
 run ([#309](https://github.com/seandavi/bioc-infrastructure/issues/309)). `bioc-ops-pull` moves the
 clone once every workflow the merge started has passed, waits while a unit is running from the clone,
 and reloads systemd. It usually takes under an hour. If CI on the tip fails, the clone stays where it
-is and an issue titled `bioc-ops-pull.service is failing` is opened.
+is and an issue titled `bioc-ops-pull.service is failing` is opened; the same if it has waited for
+more than a day.
 
 - **By hand:** a new unit has to be linked and enabled as above. A new `.env` value or program has to
   be on the host before the merge that needs it.
 - **Now, not in 20 minutes:** `systemctl --user start bioc-ops-pull.service`.
-- **Hold the clone:** `systemctl --user stop bioc-ops-pull.timer`; `start` resumes. A reboot does too.
+- **Hold the clone:** `systemctl --user stop bioc-ops-pull.timer`, then check that the service
+  is not running. `start` resumes, and so does a reboot.
 - **Roll back:** revert on `main`.
 
 ## Verify

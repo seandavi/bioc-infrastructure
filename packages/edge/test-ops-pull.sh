@@ -37,12 +37,14 @@ check() { # check <label> <want exit> <moved|stays> [VAR=value]
   [[ $rc == "$want" && $(git -C "$t/ops" rev-parse HEAD) == "$before" ]] ||
     { echo "FAIL $label: exit $rc, want $want, $where"; cat "$t/out"; exit 1; }
 }
-run() { printf '{"workflowName":"%s","status":"%s","conclusion":"%s"}' "$@"; }
+run() { printf '{"workflowName":"%s","status":"%s","conclusion":"%s","createdAt":"%s"}' "$1" "$2" "$3" "${4:-2026-01-01T00:00:00Z}"; }
 
 TIP=none; export TIP
 check "up to date" 0 stays
 land 2
 echo "[]" > "$RUNS"; check "CI not started" 0 stays
+: > "$RUNS"; check "gh said nothing" 1 stays
+echo "[$(run seams completed success "$(date -u +%Y-%m-%dT%H:%M:%SZ)")]" > "$RUNS"; check "CI just started" 0 stays
 echo "[$(run seams completed success),$(run test in_progress "")]" > "$RUNS"; check "CI running" 0 stays
 echo "[$(run seams completed success),$(run test completed failure)]" > "$RUNS"; check "CI failed" 1 stays
 echo "[$(run seams completed success),$(run test completed cancelled)]" > "$RUNS"; check "CI cancelled" 1 stays
@@ -54,4 +56,8 @@ check "CI passed" 0 moved
 # A commit made in the clone is never merged over or thrown away.
 git -C "$t/ops" commit -q --allow-empty -m local; land 3
 check "diverged" 128 stays
+git -C "$t/ops" reset -q --hard HEAD~1
+GIT_COMMITTER_DATE="$(date -d '2 days ago')" land 4
+check "blocked for days" 1 stays BUSY=1
+echo "[]" > "$RUNS"; check "CI never started" 1 stays
 echo ok
