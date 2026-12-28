@@ -123,3 +123,5 @@ Daily and weekly checks that tolerate a few hours of slip may stay on `schedule`
 - 2026-12-21: [ADR 0021](0021-builders-push-finished-builds-the-registry-only-listens.md) amends this one. Every
   producer pushes; fetching from r-universe moves into an adapter outside the registry. Files up to
   100 MB are pushed through the Worker.
+- 2026-12-28: ADR 0021 was revised. No adapter outside the registry: a module in registry-next will collect r-universe's builds
+  from GitHub. Our own builders push, as before.

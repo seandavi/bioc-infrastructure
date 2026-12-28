@@ -1,4 +1,4 @@
-# 0021 — Builders push finished builds; the registry only listens
+# 0021 — Builders push finished builds, or the registry collects them; it never starts one
 
 - **Status:** Draft, in use. While it is a draft, this ADR is edited in place and each edit is
   dated under [Revisions](#revisions).
@@ -12,7 +12,7 @@
   [ADR 0018](0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md)
   (whose Linux binaries, for an assigned package) and
   [ADR 0020](0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.md)
-  (producers push; pulling moves into adapters)
+  (producers push; the registry collects the builds of one that cannot)
 
 How it all works, with diagrams: [How packages are built and delivered](https://seandavi.github.io/bioc-infrastructure/build-system/index.html).
 
@@ -37,7 +37,8 @@ and what users may install.
 | Responsible for | Noticing commits, building, delivering until it has a receipt | Checking identity and files, the gate, publishing |
 
 What crosses is a finished build: [build record v2](https://seandavi.github.io/bioc-infrastructure/build-record.html)
-(#288) and the files it names. The registry answers with a receipt. It does not know that a scheduler
+(#288), the files it names and its logs. A builder pushes it and gets a receipt. If a builder cannot push, the
+registry [collects its builds](#r-universes-builds-are-collected). The registry never starts a build. It does not know that a scheduler
 exists, and the scheduler never asks it what to build. If either is down, the other keeps working.
 
 ### The push
@@ -112,21 +113,52 @@ until [#365](https://github.com/seandavi/bioc-infrastructure/issues/365) defines
 retry can fix.
 A finished build without a receipt is reported as undelivered.
 
-### r-universe becomes an adapter
+### r-universe's builds are collected
 
-An adapter watches r-universe, turns its builds into records and pushes them like any builder. The
-registry's polling, observing and log capture move into it. This happens last, beside the current
-code until the results match.
+*Decided 2026-12-28 ([#297](https://github.com/seandavi/bioc-infrastructure/issues/297)). Not built yet: today the registry polls
+r-universe's API.*
+
+We cannot make r-universe push. So a module in registry-next will read its builds from GitHub Actions, in `r-universe/bioc` and
+`r-universe/bioc-release`.
+
+**The seam is a finished build: a v2 record, its files and its logs.** In front of it, a builder pushes, or has one module that
+answers two questions: which builds are new, reruns included, and what the record, files and logs of a build are. Behind it,
+storage, the gate, candidates, retention and history are the same for every builder. There, r-universe is only a builder's name
+and trust level.
+
+**GitHub has what we need.** Checked on 2026-12-25:
+
+- The verdicts in the names of the jobs' `Conclude:` steps equal those of r-universe's API for 2,656 of 2,656 jobs, in 310 runs.
+- The package files in GitHub's artifacts are the ones r-universe serves for 201 of 201 files, from 18 packages. The largest
+  packages were not checked.
+
+**A package's job cannot upload a false record this way.** That was the reason to remove the registry's first reader of GitHub
+Actions runs: it read `record.json` from a run's artifacts, and any job of the run can upload one. The module will never read a
+record from a run. It makes the record from what GitHub says about the run, its jobs and its artifacts, and only for the
+repositories and workflow on its allowlist. A verdict is still the package job's own claim, as for a pushed build.
+
+**It gets its own queue and its own GitHub App** (read-only, public repositories). A wave of rebuilds can take about 42,000 API
+calls. The two registries share one token today, with a limit of 5,000 calls an hour, and a wave must not starve the current one.
+
+**Order:**
+
+1. Our own builds and the shared code move behind the seam. Nothing changes in behavior.
+2. The module runs beside the polling and stores reports only: it publishes nothing.
+3. It replaces the polling and the log capture when both have agreed on builds, verdicts, files and gate decisions for two weeks
+   and one monthly wave of rebuilds.
+
+The files of monthly rebuilds are kept for now ([#453](https://github.com/seandavi/bioc-infrastructure/issues/453)).
 
 ## Consequences
 
-- The registry no longer reads builders' GitHub Actions runs. That way in had no identity check: a
-  package's job could upload a false record and have it stored before the real push. The registry
-  loses its r-universe code, log capture included, once the adapter is in place.
-- A registry that only listens cannot tell "no commits" from "the builder died". The health check
+- The registry no longer reads our own builders' GitHub Actions runs. That way in had no identity check: a
+  package's job could upload a false record and have it stored before the real push.
+- The registry keeps code for r-universe's conventions, such as its step names, and a change there can
+  break it. That code will be in one module. The polling and the log capture go once the module
+  replaces them.
+- For a builder that pushes, the registry cannot tell "no commits" from "the builder died". The health check
   has to compare what should be published with what is.
-- The registry trusts the adapter's account of r-universe's builds. Each record links to the
-  original run so that it can be checked.
+- Each record made from an r-universe run will link to that run, so that it can be checked.
 - Leaf packages, which no other Bioconductor package depends on, can move first: their
   dependencies still come from r-universe. Moving core packages needs a repository of the latest
   good builds, on the build side.
@@ -135,7 +167,6 @@ code until the results match.
 
 - Where the assignment of packages to builders lives. The manifest is the natural place; the trial
   uses a list in the registry's code, empty for now.
-- The adapter's credential, since a Worker has no Actions token.
 - Pushing logs and check output with the build, in place of capture.
 
 ## Revisions
@@ -150,3 +181,7 @@ code until the results match.
   Actions runs is removed.
 - 2026-12-22: link to the page that explains the system.
 - 2026-12-23: link to the page that describes build record v2.
+- 2026-12-28: a module in registry-next will collect r-universe's builds from GitHub, with its own GitHub App. This replaces
+  the adapter outside the registry, and its credential is no longer open. The registry never starts a build, but may collect
+  the builds of a builder that cannot push. The title said "the registry only listens"; the file name still does, so that links keep
+  working ([#297](https://github.com/seandavi/bioc-infrastructure/issues/297)).

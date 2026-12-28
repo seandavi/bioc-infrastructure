@@ -888,7 +888,7 @@ account's R2.
 
 **Nothing is deleted yet**, and there is no code that would: what is due is only [reported](#the-dry-run)
 ([#388](https://github.com/seandavi/bioc-infrastructure/issues/388)). The policy is
-[#385](https://github.com/seandavi/bioc-infrastructure/issues/385)'s, and `src/retention.ts` is its one
+[ADR 0022](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/adr/0022-records-are-permanent-only-bytes-expire-whoever-built-them.md)'s, and `src/retention.ts` is its one
 definition, a query per class that returns what is due, with key, bytes and reason:
 
 | Class | Query | Due |
@@ -900,13 +900,15 @@ Records, sources that were published and their `docs/`, check output and build e
 there is no query for them. Builders that `BUILDERS` (`src/record.ts`) gives the same `gh_repo_id` are one builder
 under two names, so a build from bioc-package-builder replaces one from bioc-builder-toy. What holds a file, and until when:
 
-- **A publication** holds its source forever, and its binaries until a newer publication of the package replaces it.
+- **A publication** holds its source forever, and each binary until a newer publication of the package replaces it.
+  On the version's R line, that publication must have a binary for the platform: until then the old one is
+  [still served](#repository-files).
 - **A pushed build** holds its files until a newer build of the same builder, package and Bioconductor version is
   stored with files. One that only waits for a dependency (`outcome` `waiting`, rule `deps`) also lets go when its
   version closes: when the next version is released (`bioc_versions.released`).
 - An unfinished build holds the files that have arrived, which only its record names.
 - **A build of r-universe's that waited** (`waiting_files`) holds its files as a pushed build does: until r-universe
-  shows another build in its place, or, while it only waits for a dependency, its version closes. It holds them from
+  shows another build in its place, or, while the gate holds it back, its version closes. It holds them from
   the moment `observe()` records it, by `wanted`, since a file can be in `cas/` before the build's own copy step runs.
   The foreign key to `cas_objects` is on `sha256`, set by that step, so it does not guard a file before then.
 
