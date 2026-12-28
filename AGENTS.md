@@ -5,7 +5,9 @@ The bioc-infrastructure platform: `packages/registry`, `packages/edge`, `package
 each package's own `AGENTS.md` or `README.md` covers that package. These rules apply everywhere.
 
 - **Work in a git worktree**, never in the main checkout, and never in the operations clone at
-  `/data/davsean/bioc-ops/bioc-infrastructure`, which production units run from.
+  `/data/davsean/bioc-ops/bioc-infrastructure`, which production units run from. That clone follows
+  `main` by itself, so **merging a change to `packages/edge` or `packages/traffic` scripts or units
+  puts it in production**, usually within the hour (`packages/edge/systemd/README.md`).
 - **Packages meet only through documented R2 keys and HTTP artifacts.** Don't import or name
   another package's source; `./check-seams.sh` must pass. A contract change updates the
   producer, the consumer and the contract's documentation in the same pull request.

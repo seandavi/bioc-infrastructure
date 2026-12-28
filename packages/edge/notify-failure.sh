@@ -24,13 +24,16 @@ inv=$(systemctl --user show -p InvocationID --value "$UNIT" 2>&1 || true)
 # Finished) are tagged USER_INVOCATION_ID instead. Need both, ORed with `+`.
 journal=$(journalctl --user "_SYSTEMD_INVOCATION_ID=$inv" + "USER_INVOCATION_ID=$inv" --no-pager 2>&1 || echo "(could not read journal for invocation $inv)")
 
-# sync.sh timestamps its own log/log.err/log.rclone/log.missing/log.differ.
-# Conflicts= on both services guarantees only one run's files are the
-# newest, so the 5 most recently modified are this run's.
+# sync.sh timestamps its own log/log.err/log.rclone/log.missing/log.differ. The
+# lock both services share guarantees only one run's files are the newest, so the
+# 5 most recently modified are this run's. Any other unit has no such logs.
 logdump=""
-for f in $(ls -t sync-*.log sync-*.log.err sync-*.log.rclone sync-*.log.missing sync-*.log.differ 2>/dev/null | head -5); do
-  logdump+=$'\n\n--- '"$f"$' ---\n'"$(cat "$f")"
-done
+if [[ $UNIT == bioc-sync.service || $UNIT == bioc-reconcile.service ]]; then
+  logdump=$'\n\n## on-disk logs from this run'
+  for f in $(ls -t sync-*.log sync-*.log.err sync-*.log.rclone sync-*.log.missing sync-*.log.differ 2>/dev/null | head -5); do
+    logdump+=$'\n\n--- '"$f"$' ---\n'"$(head -c 60000 "$f")"
+  done
+fi
 
 body="Automated failure report from systemd --user, $(date -u +%Y-%m-%dT%H:%M:%SZ).
 
@@ -42,9 +45,7 @@ $status
 ## journal for this run (InvocationID=$inv)
 \`\`\`
 $journal
-\`\`\`
-
-## on-disk logs from this run$logdump"
+\`\`\`$logdump"
 
 # Hard cap, not a courtesy trim: GitHub rejects bodies over 65536 chars outright.
 body=${body:0:60000}

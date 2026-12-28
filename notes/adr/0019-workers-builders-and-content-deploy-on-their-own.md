@@ -82,8 +82,9 @@ pull request and one build, which is the only exception.
   production from a laptop is for a rollback only.
 - **Builders publish from CI** after their checks pass, by writing their keys and then moving their
   pointer. CI writing to R2 is not a Worker deploy. Content follows its builder.
-- **The operations host follows `main`.** Each scheduled unit pulls `main` (fast-forward only)
-  before it starts, never during a run, and only a commit whose CI on `main` passed.
+- **The operations host follows `main`.** A timer moves the clone the scheduled units run from
+  (fast-forward only), not while one of them is running, and only to a commit whose CI on `main`
+  passed.
 - **Agents deploy without asking**, through these paths. The maintainer approves the things in the
   next list.
 
@@ -158,3 +159,5 @@ automatic.
 ## Revisions
 
 - 2026-12-15: first draft.
+- 2026-12-27: one timer updates the operations clone, instead of a pull before each unit starts. A
+  failed update then can't stop a scheduled job, and the CI condition is in one place (#309).

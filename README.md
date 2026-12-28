@@ -93,7 +93,7 @@ How the workflows fit together, and how to list them all, is in the
 | What | How |
 |---|---|
 | Registry and edge Workers | By hand, by the maintainer: `npx wrangler deploy` from `packages/registry` or `packages/edge/worker`. CI never deploys a Worker |
-| edge and traffic units on onclappc02 | They run from an operations clone of `main` at `/data/davsean/bioc-ops/bioc-infrastructure`, never from a development checkout. Deploy: `git -C /data/davsean/bioc-ops/bioc-infrastructure pull`, then restart the affected units |
+| edge and traffic units on onclappc02 | They run from an operations clone of `main` at `/data/davsean/bioc-ops/bioc-infrastructure`, never from a development checkout. Automatic: `bioc-ops-pull` moves the clone to `main` once its CI passed (`packages/edge/systemd/README.md`) |
 | Registry publisher | A GitHub Actions cron; its secrets are in the `registry` environment, available to `main` only |
 | Docs site | Automatic, on every push to `main` that touches `packages/docs` |
 

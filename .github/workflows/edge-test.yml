@@ -55,6 +55,10 @@ jobs:
       - name: sync replays a run that never uploaded
         run: ./test-sync.sh
 
+      # Which commits production jobs move to by themselves (#309).
+      - name: ops-pull, only a commit whose CI passed
+        run: ./test-ops-pull.sh
+
       # Stubs curl: no network, no token.
       - name: cache purge (retries, batching, every host and zone)
         run: ./test-cf-purge.sh

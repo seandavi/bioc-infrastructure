@@ -67,6 +67,7 @@ Details in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).
 
 The scripts run as systemd units on onclappc02, from the operations clone of `main` at
 `/data/davsean/bioc-ops/bioc-infrastructure`; their unit files are in [`systemd/`](systemd).
+**A merge to `main` deploys to them** by itself, once its CI passed.
 Each script has a `--self-check`; CI (`traffic / test`) runs them all, and `test-sql.sh`, which
 checks the SQL and the rollup recipes on made-up rows.
 

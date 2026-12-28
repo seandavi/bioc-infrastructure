@@ -1,11 +1,13 @@
 # Scheduling
 
-Two timers, deliberately shipped as a pair.
+Two timers for the mirror, deliberately shipped as a pair, and one that keeps the clone they run
+from up to date.
 
 | Unit | Cadence | What it does |
 |---|---|---|
 | `bioc-sync` | hourly | `RSYNC_SRC=... ./sync.sh` — pull the delta, push what moved, purge those URLs |
 | `bioc-reconcile` | weekly | `RECONCILE=1 ./sync.sh` — `rclone check --checksum`, report drift |
+| `bioc-ops-pull` | every 20 min | `./ops-pull.sh` — move the operations clone to the tip of `main`, once its CI passed |
 
 The two mirror jobs share a lock (`flock` on `$XDG_RUNTIME_DIR/bioc-mirror.lock`): the hourly sync skips its run with exit 0 if the reconcile holds it, and the reconcile waits up to 2 h for a running sync before starting. They used to declare `Conflicts=` on each other, which made systemd *kill* whichever was running when the other started; the multi-hour reconcile never survived the next hourly sync
 ([bioc-edge#5](https://github.com/seandavi/bioc-edge/issues/5), [#6](https://github.com/seandavi/bioc-edge/issues/6)).
@@ -31,11 +33,12 @@ hard-code that path. Each unit in `~/.config/systemd/user` is a symlink to its f
 
 ```sh
 O=/data/davsean/bioc-ops/bioc-infrastructure/packages/edge/systemd
-for u in bioc-sync.service bioc-sync.timer bioc-reconcile.service bioc-reconcile.timer bioc-notify@.service; do
+for u in bioc-sync.service bioc-sync.timer bioc-reconcile.service bioc-reconcile.timer bioc-notify@.service \
+         bioc-ops-pull.service bioc-ops-pull.timer; do
   ln -sfn "$O/$u" ~/.config/systemd/user/"$u"
 done
 systemctl --user daemon-reload
-systemctl --user enable --now bioc-sync.timer bioc-reconcile.timer
+systemctl --user enable --now bioc-sync.timer bioc-reconcile.timer bioc-ops-pull.timer
 loginctl enable-linger "$USER"     # timers must survive logout
 ```
 
@@ -44,9 +47,19 @@ so the sync would run only while someone is logged in. The units read
 `packages/edge/.env` in the ops clone (gitignored; `../make-env.sh` writes it), and reach the
 upstream docroot host over SSH with a key the unit can read without an agent.
 
-To deploy a change to these units or to `sync.sh`: merge to `main`, then
-`git -C /data/davsean/bioc-ops/bioc-infrastructure pull` and, for unit-file changes,
-`systemctl --user daemon-reload`.
+**Merging to `main` deploys** a change to these units, to `packages/traffic`'s, or to any script they
+run ([#309](https://github.com/seandavi/bioc-infrastructure/issues/309)). `bioc-ops-pull` moves the
+clone once every workflow the merge started has passed, waits while a unit is running from the clone,
+and reloads systemd. It usually takes under an hour. If CI on the tip fails, the clone stays where it
+is and an issue titled `bioc-ops-pull.service is failing` is opened; the same if it has waited for
+more than a day.
+
+- **By hand:** a new unit has to be linked and enabled as above. A new `.env` value or program has to
+  be on the host before the merge that needs it.
+- **Now, not in 20 minutes:** `systemctl --user start bioc-ops-pull.service`.
+- **Hold the clone:** `systemctl --user stop bioc-ops-pull.timer`, then check that the service
+  is not running. `start` resumes, and so does a reboot.
+- **Roll back:** revert on `main`.
 
 ## Verify
 
