@@ -56,7 +56,7 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    12 months plus an 'all' row whose distinct count is over the whole year (not a sum),
    years newest first, packages sorted case-insensitively. Download_score = floor(sum of
    monthly distinct clients over the 12 complete months before the last data month / 12).
-   A package's years in which nobody downloaded it are omitted, and so are scores of packages
+   A package's years without a request from anyone are omitted, and so are scores of packages
    nobody downloaded in those 12 months. "Nobody" is all visitors: a package or year with
    crawlers and no R users is there, with 0. stats-upload deletes nothing, so without its new
    file the old one, with the crawlers' numbers, would stay public.
@@ -512,7 +512,7 @@ def stats_page(title, back, intro, blocks, prefix, as_of):
 {NOTICE}    {intro}
     <p style="text-align: center">
         Number of package downloads from the Bioconductor software package
-        repository, year by year, from {years[0]} back to {years[-1]} (years in which nobody downloaded it are omitted):
+        repository, year by year, from {years[0]} back to {years[-1]} (years without a single request from anyone are omitted):
     </p>
 """]
     for y, rows in blocks.items():
