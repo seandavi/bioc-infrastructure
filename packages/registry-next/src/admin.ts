@@ -8,7 +8,7 @@ import { CHECKS_PER_TICK, DRAIN_SUBREQUESTS, LOGS_PER_TICK, SUBREQUESTS, SUBREQU
 import type { CaptureKind } from "./capture.ts";
 import { BUILDS_PER_TICK, BUILDS_RESERVE, preview, publishBuilds } from "./builds.ts";
 import { connect } from "./db.ts";
-import { dispatchBinaryCheck, dispatchChecksPublish } from "./dispatch.ts";
+import { dispatchBinaryCheck, dispatchChecksPublish, dispatchRenderDocs } from "./dispatch.ts";
 import type { DispatchResult } from "./dispatch.ts";
 import type { Env } from "./db.ts";
 import { PAGES_PER_TICK, checkStore, reportDue } from "./cleanup.ts";
@@ -21,6 +21,7 @@ import { migrate } from "./migrations.ts";
 import { UNIVERSES, observe, refresh } from "./observe.ts";
 import { poll } from "./poll.ts";
 import { ASSIGNMENTS } from "./record.ts";
+import { RENDERED, RENDERED_MAX, saveRendered } from "./rendered.ts";
 import { checkUnresolvable } from "./unresolvable.ts";
 import { normArch } from "./dcf.ts";
 import {
@@ -223,6 +224,28 @@ admin.post("/binary-checks", async (c) => {
   return c.json({ recorded: results.length, due: touched.map(([v, repo]) => `${v}/${repo}`) });
 });
 
+// What came of rendering one document of a source (rendered.ts). The body is the document when `status` is ok, with its
+// Content-Length, and why there is none when it is failed. scripts/render-docs-report.py checks and cleans it first.
+const RenderedCall = z.object({
+  sha256: z.string().regex(/^[0-9a-f]{64}$/), doc: z.enum(RENDERED), renderer: z.string().regex(/^[1-9]\d{0,5}$/).transform(Number),
+  status: z.enum(["ok", "failed", "none"]), length: z.string().regex(/^\d{1,9}$/, "Content-Length is required").transform(Number),
+}).refine((r) => r.status !== "none" || r.doc === "NEWS", "only NEWS can be none");
+admin.post("/rendered/:sha256/:doc", async (c) => {
+  const parsed = RenderedCall.safeParse({ ...c.req.query(), ...c.req.param(), length: c.req.header("content-length") });
+  if (!parsed.success)
+    return c.json({ error: parsed.error.issues.map((i) => `${i.path.join(".") || "call"}: ${i.message}`).join("; ") }, 400);
+  const { status, length, ...of } = parsed.data, max = status === "ok" ? RENDERED_MAX : 10_000;
+  if (length > max) return c.json({ error: `over ${max} bytes` }, 413);
+  // As the load checker's detail: the end, where an error says what failed.
+  const reason = status === "failed" ? (await c.req.text()).replaceAll("\0", "").slice(-2000) : "";
+  if (status === "ok" ? !length || !c.req.raw.body : status === "failed" && !reason.trim()) return c.json({ error: "the body is empty" }, 400);
+  const saved = await saveRendered(c.env.BUCKET, c.get("sql"),
+    status === "ok" ? { ...of, status, size: length, body: c.req.raw.body! } : status === "failed" ? { ...of, status, reason } : { ...of, status });
+  if (saved === "unknown") return c.json({ error: `no source package ${of.sha256}` }, 404);
+  if (saved === "older") return c.json({ error: "a newer renderer has sent this document" }, 409);
+  return c.json({ sha256: of.sha256, doc: of.doc, status });
+});
+
 // What the cron would decide about pushed builds were their packages assigned to their builder, and
 // why, writing nothing: ?id= (repeated or comma-separated), else the newest build of each package
 // and branch after `after`, `limit` of them. No more than a tick looks at.
@@ -323,6 +346,7 @@ export async function cron(base: Env, limit = 25): Promise<void> {
       r.status === "skipped" ? { ok: false, code: "no_token", counts: {} } : ok(r.counts);
     await step(sql, "dispatch/binary-check", () => dispatchBinaryCheck(base, sql, f), dispatched);
     await step(sql, "dispatch/checks-publish", () => dispatchChecksPublish(base, sql, f), dispatched);
+    await step(sql, "dispatch/render-docs", () => dispatchRenderDocs(base, sql, f), dispatched);
     const left = spare();
     const files = Math.min(FILES_PER_TICK, Math.floor(left / FILE_SUBREQUESTS)), budget = left - files * FILE_SUBREQUESTS;
     // Skipped (no token) or stopped on an error is not ok; out of subrequests is the budget working.

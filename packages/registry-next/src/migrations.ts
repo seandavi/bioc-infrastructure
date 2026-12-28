@@ -677,6 +677,24 @@ create table candidates (
 );
 `,
   },
+  {
+    id: "0030_rendered_documents",
+    sql: `
+-- What came of rendering a source package's documents (rendered.ts, #353), a row per document. renderer: the version of
+-- the renderer that tried last, so a higher one makes them again. reason: of a failure. bytes: of the object at
+-- rendered/{src_sha256}/{doc}; null when there is none. A failure keeps the one an earlier renderer made.
+create table rendered_documents (
+  src_sha256  text not null references package_versions,
+  doc         text not null check (doc in ('manual.pdf', 'citation.html', 'NEWS')),
+  renderer    int not null,
+  status      text not null check (status in ('ok', 'failed', 'none')),  -- none: the package has no NEWS
+  reason      text check ((reason is not null) = (status = 'failed')),
+  bytes       bigint,
+  rendered_at timestamptz not null default now(),
+  primary key (src_sha256, doc)
+);
+`,
+  },
 ];
 
 // Applies pending migrations in order, each with `sql` in a transaction of its own, under an advisory lock so

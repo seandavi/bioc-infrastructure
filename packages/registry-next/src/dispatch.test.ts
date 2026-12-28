@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { connect } from "./db.ts";
 import {
-  BINARY_CHECK, CHECKS_PUBLISH, MIN_GAP, SAFETY_NET, binaryCheckDue, checksPublishDue, dispatchBinaryCheck,
+  BINARY_CHECK, CHECKS_PUBLISH, MIN_GAP, SAFETY_NET, pendingDue, checksPublishDue, dispatchBinaryCheck,
   dispatchChecksPublish, dispatchWorkflow,
 } from "./dispatch.ts";
 import { markDue, publish, putCasObject, putPackageVersion, recordBinaryChecks, setBiocVersions } from "./store.ts";
@@ -12,11 +12,11 @@ import { testDb } from "./testdb.ts";
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 const ago = (ms: number) => new Date(NOW - ms);
 
-test("binaryCheckDue: binaries pending and no dispatch within MIN_GAP", () => {
-  assert.equal(binaryCheckDue(3, undefined, NOW), true, "never dispatched");
-  assert.equal(binaryCheckDue(0, undefined, NOW), false, "nothing pending");
-  assert.equal(binaryCheckDue(3, { at: ago(MIN_GAP - 1), revisions: {} }, NOW), false, "a run was dispatched recently");
-  assert.equal(binaryCheckDue(3, { at: ago(MIN_GAP), revisions: {} }, NOW), true);
+test("pendingDue: something pending and no dispatch within MIN_GAP", () => {
+  assert.equal(pendingDue(3, undefined, NOW), true, "never dispatched");
+  assert.equal(pendingDue(0, undefined, NOW), false, "nothing pending");
+  assert.equal(pendingDue(3, { at: ago(MIN_GAP - 1), revisions: {} }, NOW), false, "a run was dispatched recently");
+  assert.equal(pendingDue(3, { at: ago(MIN_GAP), revisions: {} }, NOW), true);
 });
 
 test("checksPublishDue: a live version's revision moved, or the safety net; never within MIN_GAP", () => {

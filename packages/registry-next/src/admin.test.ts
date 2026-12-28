@@ -233,7 +233,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   const steps = await db.sql`select step, ok, code, counts from cron_state order by step`;
   const by = Object.fromEntries(steps.map((s) => [s.step, s]));
   assert.deepEqual(Object.keys(by),
-    ["assignments", "builds", "candidates", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "observe/bioc", "observe/bioc-release", "poll/bioc",
+    ["assignments", "builds", "candidates", "capture", "copy", "dispatch/binary-check", "dispatch/checks-publish", "dispatch/render-docs", "observe/bioc", "observe/bioc-release", "poll/bioc",
       "poll/bioc-release", "refresh", "retention", "rewrites", "store-check", "unresolvable", "versions"]);
   assert.deepEqual([by.refresh.ok, by.refresh.code, by.refresh.counts], [false, "http_404", {}], "bioconductor.org was down");
   assert.deepEqual([by["poll/bioc"].ok, by["poll/bioc"].code], [false, "http_404"], "no bioc universe page in the fixtures");
@@ -247,7 +247,7 @@ test("cron: each step's outcome is in cron_state and the status.json GET /status
   assert.deepEqual([by.unresolvable.ok, by.unresolvable.counts], [true, { checked: 2 }]);
   assert.deepEqual([by.assignments.ok, by.assignments.counts], [true, { assigned: 0, changed: 0 }]);
   assert.deepEqual([by.rewrites.ok, by.rewrites.counts], [true, { due: 11, written: 11, failed: 0 }]);
-  for (const d of ["dispatch/binary-check", "dispatch/checks-publish"])
+  for (const d of ["dispatch/binary-check", "dispatch/checks-publish", "dispatch/render-docs"])
     assert.deepEqual([by[d].ok, by[d].code, by[d].counts], [false, "no_token", {}]);
   const obj = store.objects.get("status.json");
   assert.equal(obj?.httpMetadata.contentType, "application/json");

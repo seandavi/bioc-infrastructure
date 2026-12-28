@@ -8,6 +8,7 @@ import { normArch, rMinor } from "./dcf.ts";
 import { GATE_BAD, R_VER, verGt, versionGate } from "./gate.ts";
 import type { Desc, Origin, Published } from "./gate.ts";
 import { ASSIGNMENTS } from "./record.ts";
+import { renderedCounts, renderedOf } from "./rendered.ts";
 
 type Db = Sql | TransactionSql;
 
@@ -677,7 +678,8 @@ export async function packageDoc(sql: Db, bioc_version: string, pkg: string) {
       'reasons', reasons, 'decided_at', decided_at) order by decided_at desc, id desc), '[]') as decisions
     from (select * from gate_decisions where ${key} order by decided_at desc, id desc limit 20) d`;
   const repo = current?.repo ?? checks?.repo ?? history[0]?.repo;
-  return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions, checks: checks ?? null };
+  const rendered = current ? [...await renderedOf(sql, current.source.sha256)] : [];
+  return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions, checks: checks ?? null, rendered };
 }
 
 export async function casDoc(sql: Db, sha256: string) {
@@ -1021,6 +1023,7 @@ export async function statusSnapshot(sql: Db) {
     unresolved_failures: [...unresolved_failures],
     pushed_builds: { assigned: ASSIGNMENTS.length, builds: [...pushed] },
     waiting_copies: [...waiting_copies],
+    rendered: await renderedCounts(sql),
     retention: {
       due: due ? { at: due.finished_at, due: due.report.due } : null,
       store: compared ? { started_at: compared.started_at, finished_at: compared.finished_at, note: compared.report.note, listed: compared.report.listed,
