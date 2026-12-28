@@ -15,10 +15,10 @@ expand, migrate, contract (ADR 0019).
 
 | Bucket | What it holds | Who writes it | Who reads it |
 |---|---|---|---|
-| `bioc-site` | Everything production serves: the mirror of master, the frozen archive, production's site builds, download statistics, control files | the mirror sync, the statistics job and the nightly site data job, on the operations host; the site build CI, in GitHub Actions; the release-roll Workflow | the production Worker; the dev Worker, for releases up to 3.22 and a few shared keys |
+| `bioc-site` | Everything production serves: the mirror of master, the frozen archive, production's site builds, download statistics, control files | the mirror sync, the statistics job and the nightly site data job, on the operations host; the site build CI, in GitHub Actions (and bioc-website's, the fallback builder, for previews); the release-roll Workflow | the production Worker; the dev Worker, for releases up to 3.22 and a few shared keys |
 | `bioc-web` | What only dev serves: dev's site builds and the `/checks/` pages | the site build CI and the checks CI, with a key for this bucket only | the dev Worker |
-| `bioc-registry` | The new registry: package bytes, pointers, repository indexes, documents, logs | the registry-next Worker | registry-next; the dev Worker. Production gets Linux binaries from it through registry-next, over HTTP |
-| `bioc-prop` | The first registry's archive | the first registry's Worker (`packages/registry`) | the same Worker |
+| `bioc-registry` | The new registry: package bytes, pointers, repository indexes, documents, logs | the registry-next Worker; a scheduled GitHub Actions job, for `history/` | registry-next; the dev Worker. Production gets Linux binaries from it through registry-next, over HTTP |
+| `bioc-prop` | The first registry's archive | the first registry's Worker (`packages/registry`) and its scheduled GitHub Actions jobs | the same Worker |
 | `bioc-access-logs` | Access logs as Parquet, traffic rollups, a copy of published statistics | the traffic jobs on the operations host | analysis; nothing on the site |
 
 A package file's path to a user:
