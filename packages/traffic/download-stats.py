@@ -44,22 +44,30 @@ Three stages, all under --out (default /data/davsean/bioc-traffic-stats):
    do not add across categories); every other column NULL. Without --published's file
    they are left out.
 
-3. stats/ — the /packages/stats/ tree (ADR 0004 contract) from the fixed columns:
+3. stats/ — the /packages/stats/ tree (ADR 0004 contract). From 2020 on it counts R users
+   (client 'r', `daily` downloads; ADR 0024), before that all visitors, as published:
      <cat>/<pkg>/<pkg>_stats.tab, <cat>/<pkg>/<pkg>_<year>_stats.tab
      <cat>/<cat>_stats.tab, <cat>/<cat>_<year>_stats.tab  (live names: data-annotation_stats.tab)
      <cat>/<p>_pkg_stats.tab, <cat>/<p>_pkg_scores.tab    (<p>: bioc, annotation, experiment, workflows)
    Formats match the live files: tab-separated, no trailing newline, a year block is its
    12 months plus an 'all' row whose distinct count is over the whole year (not a sum),
-   years newest first, a package's years without downloads omitted, packages sorted
-   case-insensitively. Download_score = floor(sum of monthly distinct clients over the
-   12 complete months before the last data month / 12), for packages with any.
+   years newest first, packages sorted case-insensitively. Download_score = floor(sum of
+   monthly distinct clients over the 12 complete months before the last data month / 12).
+   A package's years in which nobody downloaded it are omitted, and so are scores of packages
+   nobody downloaded in those 12 months. "Nobody" is all visitors: a package or year with
+   crawlers and no R users is there, with 0. stats-upload deletes nothing, so without its new
+   file the old one, with the crawlers' numbers, would stay public.
+     all-visitors/<cat>_stats.tab, all-visitors/<p>_pkg_stats.tab, all-visitors/<p>_pkg_scores.tab
+   The same tables on the definition used until ADR 0024: every visitor, every request. They
+   are regenerated with the rest, not frozen: one scan gives both, there is no one-time copy to
+   lose, and the health report compares them with the traffic rollups.
    Years from 2020 come from the logs. Earlier years cannot be regenerated, so they are
    the published snapshot's rows as published (--published and the published_year.parquet
    beside it, tree 'stats'); without those files the tree starts at 2020.
 
 4. HTML pages (#28), generated from the stats/ tree itself, so they cannot disagree with the
    .tab files: stats/index.html, stats/<cat>.html (listing pages, the index's links),
-   stats/<cat>/index.html, stats/<cat>/<pkg>/index.html and stats/static/barchart.js
+   stats/<cat>/index.html, stats/<cat>/<pkg>/index.html, stats/all-visitors/index.html and stats/static/barchart.js
    (copied from static/). Master's design as it was (#28 decision), Chart.js pinned.
 
 Stages 2 and 3 count only (category, package) pairs a Bioconductor repository has listed:
@@ -77,6 +85,8 @@ OUT = pathlib.Path("/data/davsean/bioc-traffic-stats")
 SCRATCH = pathlib.Path(os.environ.get("TMPDIR", "/data/davsean/tmp"))   # /tmp is small on onclappc02
 PUBLISHED = pathlib.Path("/data/davsean/bioc-published-stats/published_month.parquet")
 JOIN = "2020-01-01"   # the first month of the logs; published numbers before it
+CHANGED = "December 2026"   # when the public numbers became R users only (ADR 0024); the pages say so
+ALL_VISITORS = "all-visitors"   # the directory in stats/ with the numbers for everyone
 CLOUDFRONT = pathlib.Path("/data/davsean/bioc-cf-parquet")
 CLOUDFLARE = pathlib.Path("/data/davsean/bioc-cloudflare-parquet")
 SQL = [HERE / "sql" / f for f in ("access.sql", "client_class.sql", "download_client.sql", "downloads.sql")]
@@ -303,12 +313,17 @@ def write_stats(con, out, published=None):
     """Rebuild <out>/stats beside the old tree, then swap it in."""
     t0 = time.time()
     as_of = con.execute("SELECT max(date) FROM repo_downloads").fetchone()[0]
-    # Everything the tree needs in one scan: per package and per category, per month and year.
-    rows = con.execute(f"""
-        SELECT category, package, year, month(month), count(DISTINCT client_id), sum(downloads)::BIGINT
-        FROM repo_downloads WHERE regexp_matches(package, '{PACKAGE_NAME}')
-        GROUP BY GROUPING SETS ((category, package, year, month), (category, package, year),
-                                (category, year, month), (category, year))""").fetchall()
+    # Per package and per category, per month and year: the R users' numbers, then everyone's.
+    # A year at a time: no distinct count spans two, and all at once spilled over 100 GB.
+    rows = []
+    for (y,) in con.execute("SELECT DISTINCT year FROM repo_downloads ORDER BY year").fetchall():
+        rows += con.execute(f"""
+            SELECT category, package, year, month(month),
+                   count(DISTINCT client_id) FILTER (client = 'r'), coalesce(sum(daily) FILTER (client = 'r'), 0)::BIGINT,
+                   count(DISTINCT client_id), sum(downloads)::BIGINT
+            FROM repo_downloads WHERE year = {y} AND regexp_matches(package, '{PACKAGE_NAME}')
+            GROUP BY GROUPING SETS ((category, package, year, month), (category, package, year),
+                                    (category, year, month), (category, year))""").fetchall()
     # The years before JOIN, as published: per package (or category, package NULL), months
     # and the year's 'all' row, whose distinct count does not come from the months.
     # Asked for and absent is fatal, not a skip: the upload would overwrite R2's full-history
@@ -319,19 +334,23 @@ def write_stats(con, out, published=None):
             raise SystemExit(f"no {published} or {pub_year}: refusing to write a tree without "
                              f"the years before {JOIN[:4]} (restore them, see published-normalise)")
         rows += con.execute(f"""
-            SELECT category, package, year, month, distinct_ips, downloads FROM read_parquet('{published}')
+            SELECT category, package, year, month, distinct_ips, downloads, distinct_ips, downloads FROM read_parquet('{published}')
             WHERE tree = 'stats' AND year < {JOIN[:4]}
               AND (package IS NULL OR regexp_matches(package, '{PACKAGE_NAME}'))
             UNION ALL
-            SELECT category, package, year, NULL, distinct_ips, downloads FROM read_parquet('{pub_year}')
+            SELECT category, package, year, NULL, distinct_ips, downloads, distinct_ips, downloads FROM read_parquet('{pub_year}')
             WHERE tree = 'stats' AND year < {JOIN[:4]}
               AND (package IS NULL OR regexp_matches(package, '{PACKAGE_NAME}'))""").fetchall()
-    months, years = {}, {}   # (category, package|None, year) -> {month: (ips, n)} / (ips, n)
-    for cat, pkg, y, m, ips, n in rows:
+    # (category, package|None, year) -> {month: counts} / counts; counts: (ips, n) of R users, then of everyone
+    months, years, none = {}, {}, ((0, 0), (0, 0))
+    for cat, pkg, y, m, r_ips, r_n, ips, n in rows:
         if m is None:
-            years[cat, pkg, y] = (ips, n)
+            years[cat, pkg, y] = ((r_ips, r_n), (ips, n))
         else:
-            months.setdefault((cat, pkg, y), {})[m] = (ips, n)
+            months.setdefault((cat, pkg, y), {})[m] = ((r_ips, r_n), (ips, n))
+
+    def block(who, *key):   # who: 0 R users, 1 everyone
+        return year_block(key[2], {m: c[who] for m, c in months.get(key, {}).items()}, years.get(key, none)[who])
 
     # The 12 complete months before as_of's month, as (year, month).
     now = as_of.year * 12 + as_of.month - 1
@@ -343,29 +362,33 @@ def write_stats(con, out, published=None):
         d = new / cat
         # A category's years run back to its own first (workflows: 2013), as published.
         first = min((y for c, _, y in [*years, *months] if c == cat), default=as_of.year)
-        all_years = []
-        for y in range(as_of.year, first - 1, -1):
-            block = year_block(y, months.get((cat, None, y), {}), years.get((cat, None, y), (0, 0)))
-            tab(d / f"{cat}_{y}_stats.tab", head, block)
-            all_years += block
-        tab(d / f"{cat}_stats.tab", head, all_years)
         pkgs = sorted({p for c, p, _ in years if c == cat and p is not None}, key=lambda p: (p.lower(), p))
-        pkg_rows, scores = [], []
-        for p in pkgs:
-            blocks = []
+        for who, combined in enumerate((d, new / ALL_VISITORS)):   # only R users get a file per package and year
+            all_years = []
             for y in range(as_of.year, first - 1, -1):
-                if (cat, p, y) not in years:
-                    continue
-                block = year_block(y, months.get((cat, p, y), {}), years[cat, p, y])
-                tab(d / p / f"{p}_{y}_stats.tab", head, block)
-                blocks += block
-            tab(d / p / f"{p}_stats.tab", head, blocks)
-            pkg_rows += [(p, *r) for r in blocks]
-            ips = sum(months.get((cat, p, y), {}).get(m, (0, 0))[0] for y, m in window)
-            if ips:
-                scores.append((p, ips // 12))
-        tab(d / f"{prefix}_pkg_stats.tab", ("Package", *head), pkg_rows)
-        tab(d / f"{prefix}_pkg_scores.tab", ("Package", "Download_score"), scores)
+                rows = block(who, cat, None, y)
+                if who == 0:
+                    tab(d / f"{cat}_{y}_stats.tab", head, rows)
+                all_years += rows
+            tab(combined / f"{cat}_stats.tab", head, all_years)
+            pkg_rows, scores = [], []
+            for p in pkgs:
+                blocks = []
+                for y in range(as_of.year, first - 1, -1):
+                    if (cat, p, y) not in years:
+                        continue
+                    rows = block(who, cat, p, y)
+                    if who == 0:
+                        tab(d / p / f"{p}_{y}_stats.tab", head, rows)
+                    blocks += rows
+                if who == 0:
+                    tab(d / p / f"{p}_stats.tab", head, blocks)
+                pkg_rows += [(p, *r) for r in blocks]
+                counts = [months.get((cat, p, y), {}).get(m, none) for y, m in window]
+                if any(everyone[0] for _, everyone in counts):
+                    scores.append((p, sum(c[who][0] for c in counts) // 12))
+            tab(combined / f"{prefix}_pkg_stats.tab", ("Package", *head), pkg_rows)
+            tab(combined / f"{prefix}_pkg_scores.tab", ("Package", "Download_score"), scores)
     n_files = sum(1 for _ in new.rglob("*.tab"))
     (new / "DATA_AS_OF").write_text(f"{as_of}\n")
     write_pages(new, out / "packages-index")   # before the swap: pages and .tab files land together
@@ -424,6 +447,17 @@ CSS_LISTING = CSS + """        .column-container {
             flex: 1;
         }
 """
+# On every page. No date but CHANGED, so the same inputs give the same bytes.
+NOTICE = f"""    <p style="border: solid black 1px; padding: 6px; max-width: 60em; margin-left: auto; margin-right: auto">
+        <b>Changed in {CHANGED}:</b> from January {JOIN[:4]} on, these numbers count downloads made by R only.
+        They no longer include browsers, crawlers, <code>curl</code> and automated builds that identify themselves. An
+        address that downloads the same version of a package several times in a day counts as one download.
+        <b>Years before {JOIN[:4]} count all visitors</b>, as published at the time.
+        Crawlers posing as browsers had made the old numbers far too high for most packages.
+        <a href="/packages/stats/{ALL_VISITORS}/">The numbers for all visitors</a> are still available.
+        <a href="https://seandavi.github.io/bioc-infrastructure/download-stats.html">What the numbers mean</a>
+    </p>
+"""
 CANVAS_FALLBACK = "Your browser may be too old as it does not support the html canvas element."
 
 
@@ -465,16 +499,16 @@ def stats_page(title, back, intro, blocks, prefix, as_of):
     <p style="text-align: center">
         <i>Data as of {as_of}</i>
     </p>
-    {intro}
+{NOTICE}    {intro}
     <p style="text-align: center">
         Number of package downloads from the Bioconductor software package
-        repository, year by year, from {years[0]} back to {years[-1]} (years with no downloads are omitted):
+        repository, year by year, from {years[0]} back to {years[-1]} (years in which nobody downloaded it are omitted):
     </p>
 """]
     for y, rows in blocks.items():
         h.append(f"""
         <hr />
-        <h2 style="text-align: center">{y}</h2>
+        <h2 style="text-align: center">{y}{'' if y >= int(JOIN[:4]) else ' (all visitors)'}</h2>
         <table width="90%" align="center">
             <tr>
                 <td style="text-align: center">
@@ -555,8 +589,9 @@ def listing_page(cat, scores, as_of):
     <P style="text-align: center;">
         <I>Data as of {as_of}.</I>
     </P>
-    <P>The number reported next to each package name is the <I>download score</I>, that is, the average number of
-        distinct IPs that "hit" the package each month for the last 12 months (not counting the current month).</P>
+{NOTICE}    <P>The number reported next to each package name is the <I>download score</I>, that is, the average number of
+        distinct IPs from which R downloaded the package each month for the last 12 months (not counting the current
+        month), rounded down.</P>
 """]
     top = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0].lower(), kv[0]))[:TOP.get(cat, 0)]
     if top:
@@ -633,6 +668,43 @@ def package_notice(cat, pkg, idx):
     return f"<b>{pkg}</b> home page:\n            {link('release')},\n            {link('devel')}."
 
 
+def all_visitors_page(as_of):
+    """all-visitors/index.html: what the numbers for everyone are, and the files."""
+    title = "Download stats for all visitors"
+    items = "".join(f"""        <li>Bioconductor {KIND[c][1]} packages:
+            <a href="{c}_stats.tab">{c}_stats.tab</a> (all packages combined),
+            <a href="{p}_pkg_stats.tab">{p}_pkg_stats.tab</a> (each package),
+            <a href="{p}_pkg_scores.tab">{p}_pkg_scores.tab</a> (download scores)</li>
+""" for c, (p, _) in CATEGORIES.items())
+    return f"""<!DOCTYPE html>
+<html>
+
+<head>
+    <title>{title}</title>
+    <style>
+{CSS}    </style>
+</head>
+
+<body>
+    <p><i><a href="/packages/stats/">Back to the download stats</a></i></p>
+    <h1>{title}</h1>
+    <p><i>Data as of {as_of}</i></p>
+    <p>Until {CHANGED}, the download stats counted every request for a package file, from anyone. They now
+        <a href="/packages/stats/">count downloads made by R only</a> from January {JOIN[:4]} on. These files go on
+        with the old way of counting, so that a number quoted earlier can be checked.</p>
+    <p><b>They are not numbers of users.</b> Since the end of 2025, crawlers posing as browsers make up most of the
+        distinct IPs. Nothing on this site is ranked by these numbers anymore.</p>
+    <ul>
+{items}    </ul>
+    <p>The files have the same columns as the ones they continue, and are updated once a day. Months since
+        {JOIN[:4]} are counted from the access logs, so a month can differ from what this site showed before
+        October 2026.</p>
+</body>
+
+</html>
+"""
+
+
 def write_pages(tree, idx=None, dest=None):
     """The stage 4 pages, from the .tab files of `tree`, into `dest` (default: tree). idx: packages-index/."""
     dest = dest or tree
@@ -659,6 +731,7 @@ def write_pages(tree, idx=None, dest=None):
             intro = f'<p style="text-align: center">\n        {notice}\n    </p>' if notice else ""
             put(f"{cat}/{d.name}/index.html", stats_page(f"Download stats for {'software' if cat == 'bioc' else kind} package {d.name}",
                                                           back, intro, year_blocks(d / f"{d.name}_stats.tab"), d.name, as_of_text))
+    put(f"{ALL_VISITORS}/index.html", all_visitors_page(as_of_text))
     # ponytail: the listing pages are rewritten whole each run; incremental only if the tree outgrows seconds.
     put("static/barchart.js", (HERE / "static" / "barchart.js").read_text())
     print(f"  pages: {n:,d} files, data as of {as_of}  {time.time() - t0:.0f}s", flush=True)
@@ -751,14 +824,21 @@ def self_check():
         assert not limma.endswith("\n")
         lines = limma.split("\n")
         assert lines[0] == "Year\tMonth\tNb_of_distinct_IPs\tNb_of_downloads"
-        assert lines[1:3] == ["2026\tJan\t0\t0", "2026\tFeb\t2\t5"], lines
-        assert lines[13] == "2026\tall\t2\t5" and lines[14] == "2025\tJan\t1\t3" and lines[26] == "2025\tall\t1\t3"
-        assert len(lines) == 27, "2026 and 2025 only; years without downloads omitted"
+        assert lines[1:3] == ["2026\tJan\t0\t0", "2026\tFeb\t1\t2"], "R users only, once a day"
+        assert lines[13] == "2026\tall\t1\t2" and lines[14] == "2025\tJan\t0\t0" and lines[26] == "2025\tall\t0\t0", lines
+        assert len(lines) == 27, "2026 and 2025, which had a browser only; years nobody downloaded it omitted"
+        everyone = out / "stats" / ALL_VISITORS
+        lines = [l for l in (everyone / "bioc_pkg_stats.tab").read_text().split("\n") if not l.endswith("\t0\t0")]
+        assert lines == ["Package\tYear\tMonth\tNb_of_distinct_IPs\tNb_of_downloads", "limma\t2026\tFeb\t2\t5",
+                         "limma\t2026\tall\t2\t5", "limma\t2025\tJan\t1\t3", "limma\t2025\tall\t1\t3"], lines
+        assert (everyone / "bioc_stats.tab").read_text().split("\n")[2] == "2026\tFeb\t2\t5"
+        assert sorted(f.name for f in everyone.glob("*.tab")) == sorted(
+            f"{n}.tab" for c, (p, _) in CATEGORIES.items() for n in (f"{c}_stats", f"{p}_pkg_stats", f"{p}_pkg_scores"))
         assert (s / "limma" / "limma_2025_stats.tab").exists() and not (s / "limma" / "limma_2024_stats.tab").exists()
         assert not any(s.glob("..*")), "invalid package names never become paths"
         # as_of is 2026-02-20: the window is 2025-02 .. 2026-01, which misses both limma months.
         assert (s / "bioc_pkg_scores.tab").read_text() == "Package\tDownload_score"
-        assert (s / "bioc_stats.tab").read_text().split("\n")[2] == "2026\tFeb\t2\t5"
+        assert (s / "bioc_stats.tab").read_text().split("\n")[2] == "2026\tFeb\t1\t2"
         assert (s / "bioc_pkg_stats.tab").read_text().split("\n")[1] == "limma\t2026\tJan\t0\t0"
         da = out / "stats" / "data-annotation"   # category totals take the directory name, as live
         assert (da / "data-annotation_stats.tab").exists() and (da / "data-annotation_2026_stats.tab").exists() and (da / "annotation_pkg_stats.tab").exists() and not (da / "annotation_stats.tab").exists()
@@ -801,6 +881,10 @@ def self_check():
             "each category back to its own first year"
         assert (s / "bioc_2019_stats.tab").read_text().split("\n")[-2:] == ["2019\tDec\t9\t20", "2019\tall\t8\t20"]
 
+        for f in ("bioc_stats.tab", "bioc_pkg_stats.tab"):   # before JOIN both count everyone, as published
+            old = [[l for l in (d / f).read_text().split("\n") if "\t2019\t" in "\t" + l] for d in (s, everyone)]
+            assert old[0] == old[1] and len(old[0]) == 13, f
+
         # Same inputs, same bytes: stats-upload sends only changed files, and a diff means a change (#133).
         def tree_bytes():
             return {p.relative_to(out): p.read_bytes() for p in (out / "stats").rglob("*") if p.is_file()}
@@ -816,7 +900,7 @@ def self_check():
         assert re.findall(r'<canvas id="(barchart_\d+)" class="barchart" width="720" height="400">', page) == \
             ["barchart_2026", "barchart_2025", "barchart_2019"], "one canvas per year with data"
         assert page.count("<td style=\"text-align: right\">") == 3 * 13 and "<td style=\"text-align: right\">Feb/2026</td>" in page
-        assert re.search(r"<td [^>]*#aaaaff[^>]*>\s*2\s*</td>\s*<td [^>]*#ddddff[^>]*>\s*5\s*</td>", page), "Feb 2026: 2 IPs, 5 downloads"
+        assert re.search(r"<td [^>]*#aaaaff[^>]*>\s*1\s*</td>\s*<td [^>]*#ddddff[^>]*>\s*2\s*</td>", page), "Feb 2026: 1 IP, 2 downloads"
         assert f"<i>Data as of {dt.date(2026, 2, 20):%a}. 20 Feb 2026</i>" in page, "the DATA_AS_OF line"
         assert re.findall(r'href="([^"/]+\.tab)"', page) == ["limma_2026_stats.tab", "limma_2025_stats.tab",
                                                               "limma_2019_stats.tab", "limma_stats.tab"]
@@ -833,6 +917,24 @@ def self_check():
         assert pop.count('<div class="column">') == 3 * 4 and 'href="data-annotation/A/"' in pop
         assert "<h2>All workflow packages</h2>" not in (t / "workflows.html").read_text()
         assert ">Back to the" in (t / "data-annotation" / "index.html").read_text()
+        assert ">2019 (all visitors)</h2>" in page and ">2025</h2>" in page
+        for f in t.rglob("*.html"):
+            assert f.parent == everyone or NOTICE in f.read_text(), f"{f} does not say what the numbers count"
+        links = re.findall(r'href="([^"/]+\.tab)"', (everyone / "index.html").read_text())
+        assert sorted(links) == sorted(f.name for f in everyone.glob("*.tab")), "the page links every file"
+
+        # Scores: January 2026, 30 addresses with R and 6 others for limma, 12 others for org.Hs.eg.db.
+        replace_file(con, """SELECT DATE '2026-01-03' AS date, category, package, '1.0' AS version, '3.22' AS bioc_version,
+                                    'j' || i AS client_id, 'human_browser' AS client_class, IF(i < r, 'r', 'other') AS client,
+                                    'cloudfront' AS era, 'v0' AS rule_version, 'v2' AS client_rule_version, 1 AS downloads, 1 AS daily
+                             FROM (VALUES ('bioc', 'limma', 30, 36), ('data-annotation', 'org.Hs.eg.db', 0, 12)) v(category, package, r, n),
+                                  range(36) t(i) WHERE i < n""", partition(out, 2026, 1))
+        write_stats(con, out, pub)
+        scores = {f: (t / f).read_text().split("\n")[1:] for f in (
+            "bioc/bioc_pkg_scores.tab", "data-annotation/annotation_pkg_scores.tab",
+            f"{ALL_VISITORS}/bioc_pkg_scores.tab", f"{ALL_VISITORS}/annotation_pkg_scores.tab")}
+        assert list(scores.values()) == [["limma\t2"], ["org.Hs.eg.db\t0"], ["limma\t3"], ["org.Hs.eg.db\t1"]], scores
+        assert "org.Hs.eg.db&nbsp;(0)" in (t / "data-annotation.html").read_text(), "a package without R users stays listed"
     print("self-check OK (downloads view = DOWNLOADS_SQL filter; aggregates; published history; stats tree format; same bytes when regenerated; pages)")
 
 
