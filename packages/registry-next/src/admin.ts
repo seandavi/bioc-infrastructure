@@ -225,10 +225,10 @@ admin.post("/binary-checks", async (c) => {
 });
 
 // What came of rendering one document of a source (rendered.ts). The body is the document when `status` is ok, with its
-// Content-Length, and why there is none when it is failed. scripts/render-docs-report.py checks and cleans it first.
+// Content-Length, and why there is none when it is failed or missed. scripts/render-docs-report.py checks and cleans it first.
 const RenderedCall = z.object({
   sha256: z.string().regex(/^[0-9a-f]{64}$/), doc: z.enum(RENDERED), renderer: z.string().regex(/^[1-9]\d{0,5}$/).transform(Number),
-  status: z.enum(["ok", "failed", "none"]), length: z.string().regex(/^\d{1,9}$/, "Content-Length is required").transform(Number),
+  status: z.enum(["ok", "failed", "none", "missed"]), length: z.string().regex(/^\d{1,9}$/, "Content-Length is required").transform(Number),
 }).refine((r) => r.status !== "none" || r.doc === "NEWS", "only NEWS can be none");
 admin.post("/rendered/:sha256/:doc", async (c) => {
   const parsed = RenderedCall.safeParse({ ...c.req.query(), ...c.req.param(), length: c.req.header("content-length") });
@@ -237,10 +237,10 @@ admin.post("/rendered/:sha256/:doc", async (c) => {
   const { status, length, ...of } = parsed.data, max = status === "ok" ? RENDERED_MAX : 10_000;
   if (length > max) return c.json({ error: `over ${max} bytes` }, 413);
   // As the load checker's detail: the end, where an error says what failed.
-  const reason = status === "failed" ? (await c.req.text()).replaceAll("\0", "").slice(-2000) : "";
-  if (status === "ok" ? !length || !c.req.raw.body : status === "failed" && !reason.trim()) return c.json({ error: "the body is empty" }, 400);
+  const why = status === "failed" || status === "missed", reason = why ? (await c.req.text()).replaceAll("\0", "").slice(-2000) : "";
+  if (status === "ok" ? !length || !c.req.raw.body : why && !reason.trim()) return c.json({ error: "the body is empty" }, 400);
   const saved = await saveRendered(c.env.BUCKET, c.get("sql"),
-    status === "ok" ? { ...of, status, size: length, body: c.req.raw.body! } : status === "failed" ? { ...of, status, reason } : { ...of, status });
+    status === "ok" ? { ...of, status, size: length, body: c.req.raw.body! } : why ? { ...of, status, reason } : { ...of, status });
   if (saved === "unknown") return c.json({ error: `no source package ${of.sha256}` }, 404);
   if (saved === "older") return c.json({ error: "a newer renderer has sent this document" }, 409);
   return c.json({ sha256: of.sha256, doc: of.doc, status });

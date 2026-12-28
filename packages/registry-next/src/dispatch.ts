@@ -5,7 +5,7 @@
 // overlap from running at once.
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
-import { pendingSources } from "./rendered.ts";
+import { pendingSourceCount } from "./rendered.ts";
 import { CHECK_DISTRO, biocVersion, pendingBinaryChecks } from "./store.ts";
 
 export const DISPATCH_REPO = "seandavi/bioc-infrastructure";
@@ -21,7 +21,7 @@ export const SAFETY_NET = 6 * HOUR;
 
 export type LastDispatch = { at: Date; revisions: Record<string, number> };
 
-export const pendingDue = (pending: number, last: LastDispatch | undefined, now: number): boolean =>
+export const binaryCheckDue = (pending: number, last: LastDispatch | undefined, now: number): boolean =>
   pending > 0 && (!last || now - +last.at >= MIN_GAP);
 
 // Due when a live version's revision differs from the one last dispatched for, or the safety net
@@ -88,7 +88,7 @@ export async function dispatchBinaryCheck(env: Pick<Env, "GITHUB_DISPATCH_TOKEN"
   const token = dispatchToken(env);
   if (!token) return { status: "skipped" };
   const { bioc_version, pending } = await pendingBinaryCount(sql);
-  if (!bioc_version || !pendingDue(pending, await lastDispatch(sql, BINARY_CHECK), now))
+  if (!bioc_version || !binaryCheckDue(pending, await lastDispatch(sql, BINARY_CHECK), now))
     return { status: "not_due", counts: { pending, dispatched: 0 } };
   await dispatchWorkflow(token, BINARY_CHECK, { bioc_version }, f);
   await recordDispatch(sql, BINARY_CHECK, now);
@@ -113,8 +113,10 @@ export async function dispatchRenderDocs(env: Pick<Env, "GITHUB_DISPATCH_TOKEN">
   now = Date.now()): Promise<DispatchResult> {
   const token = dispatchToken(env);
   if (!token) return { status: "skipped" };
-  const pending = (await pendingSources(sql, { limit: 100_000 })).length;
-  if (!pendingDue(pending, await lastDispatch(sql, RENDER_DOCS), now)) return { status: "not_due", counts: { pending, dispatched: 0 } };
+  const last = await lastDispatch(sql, RENDER_DOCS);
+  if (last && now - +last.at < MIN_GAP) return { status: "not_due", counts: { dispatched: 0 } };  // not counted for nothing
+  const pending = await pendingSourceCount(sql);
+  if (!pending) return { status: "not_due", counts: { pending, dispatched: 0 } };
   await dispatchWorkflow(token, RENDER_DOCS, {}, f);
   await recordDispatch(sql, RENDER_DOCS, now);
   return { status: "dispatched", counts: { pending, dispatched: 1 } };

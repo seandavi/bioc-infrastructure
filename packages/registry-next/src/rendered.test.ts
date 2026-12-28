@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { MIN_GAP, RENDER_DOCS, dispatchRenderDocs } from "./dispatch.ts";
 import app from "./index.ts";
-import { renderedCounts } from "./rendered.ts";
+import { RENDERER, renderedCounts, saveRendered } from "./rendered.ts";
 import { publish, putCasObject, putPackageVersion, setBiocVersions } from "./store.ts";
 import { testDb } from "./testdb.ts";
 import { testBucket } from "./testr2.ts";
@@ -27,6 +27,12 @@ const a = await put("a", "1.1", "3.24"), b = await put("b", "2.0", "3.25"), old 
 const both = await put("both", "1.0", "3.24", "data/annotation");
 await put("both", "1.0", "3.25", "data/annotation");
 
+// Its files are not served, so it can never be rendered.
+const bare = hex("bare");
+await putCasObject(db.sql, { sha256: bare, size_bytes: 7 });
+await putPackageVersion(db.sql, { src_sha256: bare, package: "bare", version: "1.0", description: { Package: "bare", Version: "1.0" } });
+await publish(db.sql, { bioc_version: "3.25", repo: "bioc", src_sha256: bare, origin: "r-universe", archs: [] });
+
 const pending = async (q: string) => {
   const res = await app.request(`/api/v1/rendered/pending?${q}`, {}, env);
   return [res.status, await res.json() as any] as const;
@@ -44,7 +50,8 @@ test("pending: the current sources, devel's first, each once", async () => {
   assert.deepEqual(await names("renderer=1&bioc_version=release"), ["3.24/a_1.1", "3.24/both_1.0"]);
   assert.deepEqual((await pending("renderer=1&bioc_version=3.23"))[1], { renderer: 1, sources: [{ package: "old", version: "1.0", bioc_version: "3.23",
     repo: "bioc", sha256: old, size_bytes: 7, path: "/packages/3.23/bioc/src/contrib/old_1.0.tar.gz" }] });
-  for (const bad of ["", "renderer=0", "renderer=x", "renderer=1&limit=501", "renderer=1&bioc_version=x"]) assert.equal((await pending(bad))[0], 400, bad);
+  assert.equal((await pending(""))[1].renderer, RENDERER);
+  for (const bad of ["renderer=0", "renderer=x", "renderer=1&limit=501", "renderer=1&bioc_version=x"]) assert.equal((await pending(bad))[0], 400, bad);
 });
 
 test("a call that is not a result is refused and changes nothing", async () => {
@@ -61,6 +68,7 @@ test("a call that is not a result is refused and changes nothing", async () => {
     [a, "manual.pdf", "renderer=1&status=failed", " \n", {}, 400],
     [a, "manual.pdf", "renderer=1&status=failed", "x".repeat(10_001), {}, 413],
     [a, "manual.pdf", "renderer=1&status=none", "", {}, 400],
+    [a, "manual.pdf", "renderer=1&status=missed", "", {}, 400],
     [hex("nothing"), "NEWS", "renderer=1&status=ok", "x", {}, 404],
   ] as [string, string, string, string, Record<string, string>, number][])
     assert.equal((await send(sha, doc, q, body, headers))[0], status, `${doc} ${q} ${body.slice(0, 9)}`);
@@ -95,7 +103,37 @@ test("a newer renderer makes everything again; what it cannot make stays as it w
   assert.ok(store.objects.has(`rendered/${a}/manual.pdf`));
   assert.equal((await send(a, "manual.pdf", "renderer=1&status=ok", "%PDF-old"))[0], 409);
   assert.equal(store.objects.get(`rendered/${a}/manual.pdf`)!.bytes.length, 5);
-  assert.equal((await renderedCounts(db.sql))[1].pending, 2, "the newest renderer has not tried the others");
+  // The registry's own renderer is still 1, as after a revert: what a newer one has done is done.
+  assert.equal((await renderedCounts(db.sql))[1].pending, 1);
+});
+
+test("a newer renderer's row stays when an older one's document was being stored as it came", async () => {
+  const sha = await put("race", "1.0", "3.23");
+  const row = { sha256: sha, doc: "NEWS" as const };
+  const slow = { ...store.bucket, put: async () => { await saveRendered(store.bucket, db.sql, { ...row, renderer: 2, status: "failed", reason: "newer" }); } };
+  assert.equal(await saveRendered(slow as unknown as R2Bucket, db.sql, { ...row, renderer: 1, status: "ok", size: 1, body: new Blob(["x"]).stream() }), "older");
+  const [r] = await db.sql`select renderer, status, reason from rendered_documents where src_sha256 = ${sha}`;
+  assert.deepEqual({ ...r }, { renderer: 2, status: "failed", reason: "newer" });
+});
+
+test("none: the NEWS an earlier renderer made is not served any more", async () => {
+  const sha = await put("news", "1.0", "3.23"), key = `rendered/${sha}/NEWS`;
+  await send(sha, "NEWS", "renderer=1&status=ok", "old");
+  assert.ok(store.objects.has(key));
+  assert.equal((await send(sha, "NEWS", "renderer=2&status=none"))[0], 200);
+  assert.ok(!store.objects.has(key));
+  const [r] = await db.sql`select status, bytes from rendered_documents where src_sha256 = ${sha}`;
+  assert.deepEqual({ ...r }, { status: "none", bytes: null });
+});
+
+test("a missed source makes way for the others, and is pending again a day later", async () => {
+  assert.deepEqual(await names("limit=1"), ["3.25/b_2.0"]);
+  for (const doc of ["manual.pdf", "citation.html", "NEWS"]) assert.equal((await send(b, doc, "renderer=1&status=missed", "HTTP 404"))[0], 200);
+  assert.deepEqual(await names("limit=1"), ["3.25/both_1.0"]);
+  assert.deepEqual((await renderedCounts(db.sql))[0], { bioc_version: "3.25", sources: 2, pending: 1,
+    documents: ["NEWS", "citation.html", "manual.pdf"].map((doc) => ({ doc, status: "missed", count: 1 })) });
+  await db.sql`update rendered_documents set rendered_at = now() - interval '25 hours' where src_sha256 = ${b}`;
+  assert.deepEqual(await names("limit=1"), ["3.25/b_2.0"]);
 });
 
 test("dispatchRenderDocs: while something is pending, at most once an hour", async () => {
@@ -106,10 +144,11 @@ test("dispatchRenderDocs: while something is pending, at most once an hour", asy
   }) as unknown as typeof fetch;
   const go = (at: number) => dispatchRenderDocs({ GITHUB_DISPATCH_TOKEN: "t" }, db.sql, f, at);
   assert.deepEqual(await dispatchRenderDocs({}, db.sql, f, now), { status: "skipped" });
-  assert.deepEqual(await go(now), { status: "dispatched", counts: { pending: 3, dispatched: 1 } });
-  assert.equal((await go(now + MIN_GAP - 1)).status, "not_due");
+  assert.deepEqual(await go(now), { status: "dispatched", counts: { pending: 2, dispatched: 1 } });
+  assert.deepEqual(await go(now + MIN_GAP - 1), { status: "not_due", counts: { dispatched: 0 } }, "nor counted");
   for (const sha of [a, b, both]) for (const doc of ["manual.pdf", "citation.html", "NEWS"])
-    assert.equal((await send(sha, doc, "renderer=2&status=ok", "x"))[0], 200);
+    assert.equal((await send(sha, doc, "renderer=1&status=ok", "x"))[0], sha === a && doc === "manual.pdf" ? 409 : 200);
+  // Though one document is of renderer 2, and the others are not: a renderer that was reverted dispatches nothing.
   assert.deepEqual(await go(now + MIN_GAP), { status: "not_due", counts: { pending: 0, dispatched: 0 } });
   assert.deepEqual(sent, [`${RENDER_DOCS} {"ref":"main","inputs":{}}`]);
 });

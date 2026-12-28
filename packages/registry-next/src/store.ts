@@ -604,6 +604,9 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
 // ponytail: one distro, the one r-universe and bioconductor_docker build on; a query parameter
 // when there is a second.
 export const CHECK_DISTRO = "resolute";
+// described() of dcf.ts, in SQL: the files of a package without a captured DESCRIPTION are not served.
+export const hasDescription = (sql: Db, description: ReturnType<Db>) => sql`exists (select 1 from jsonb_each_text(${description}) e
+  where e.key not in ('Package', 'Version') and e.value ~ '[^[:space:]]')`;
 export type PendingBinary = { package: string; version: string; repo: string; sha256: string; filename: string; desc: Desc };
 export async function pendingBinaryChecks(sql: Db, q: {
   bioc_version: string; r_minor: string; arch: string; distro: string; image: string;
@@ -618,8 +621,7 @@ export async function pendingBinaryChecks(sql: Db, q: {
       and a.os = 'linux' and a.r_minor = ${q.r_minor} and a.arch = ${q.arch} and a.distro = ${q.distro}
       and coalesce(v.description->>'NeedsCompilation', '') <> 'no'
       and coalesce(a."check", '') not in (select jsonb_array_elements_text(${sql.json([...GATE_BAD])}))
-      and exists (select 1 from jsonb_each_text(v.description) e
-        where e.key not in ('Package', 'Version') and e.value ~ '[^[:space:]]')
+      and ${hasDescription(sql, sql`v.description`)}
       and not exists (select 1 from binary_checks k where k.sha256 = a.sha256 and k.image = ${q.image})
     order by p.package`;
   return rows as unknown as PendingBinary[];

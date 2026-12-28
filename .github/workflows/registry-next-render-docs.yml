@@ -39,8 +39,8 @@ jobs:
   render:
     # No secrets here: package code runs in containers on this job's machine.
     runs-on: ubuntu-latest
-    # The script starts nothing new after 45 min; the last package can take 20 more, and the image up to 50.
-    timeout-minutes: 120
+    # The script starts nothing new after 45 min; the last package can take 50 more at worst, and the image up to 50.
+    timeout-minutes: 160
     env:
       IMAGE: bioc-render-docs
     steps:
@@ -77,6 +77,8 @@ jobs:
         with:
           path: ${{ github.workspace }}/image.tar.zst
           key: ${{ steps.cached.outputs.cache-primary-key }}
+      - name: make room on the disk
+        run: rm -f "$GITHUB_WORKSPACE/image.tar.zst"
       - name: render pending packages
         env:
           LIMIT: ${{ inputs.limit }}
