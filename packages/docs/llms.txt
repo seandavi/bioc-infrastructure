@@ -111,7 +111,7 @@ Each link below is Markdown; a site page's HTML is the same path with `.html`. T
 - [0018](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0018-linux-binaries-live-under-a-distro-arch-r-path-container-names-are-aliases.md): linux binaries live under a distro, architecture and R path; container names are aliases.
 - [0019](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0019-workers-builders-and-content-deploy-on-their-own.md): workers, builders and content deploy on their own, automatically.
 - [0020](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0020-bytes-bypass-the-worker-one-ingest-path-provenance-per-producer.md): bytes bypass the Worker; one ingest path; provenance per producer.
-- [0021](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md): builders push finished builds; the registry only listens.
+- [0021](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0021-builders-push-finished-builds-the-registry-only-listens.md): builders push finished builds, or the registry collects them; it never starts one.
 - [0022](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0022-records-are-permanent-only-bytes-expire-whoever-built-them.md): records are permanent; only bytes expire, by the same rules for every builder.
 - [0023](https://raw.githubusercontent.com/seandavi/bioc-infrastructure/main/notes/adr/0023-the-site-is-for-readers-the-rest-is-in-notes.md): the site is for developers and users; the rest is in notes.
 
