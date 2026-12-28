@@ -30,9 +30,14 @@ software packages, so the two series nearly meet. Downloads do not: before 2020,
 
 ## If you quoted other numbers
 
-Until December 2026 the statistics counted every request, from anyone, and crawlers that pose as browsers had made them far too high. The most
-popular packages changed little. **The median software package went from 705 distinct IPs a month to 10**. It did not lose
-users: most of the others were crawlers.
+Until December 2026 the statistics counted every request, from anyone, and crawlers that pose as browsers had made them far too high.
+
+- **Popular packages** kept their rank and about nine in ten of their distinct IPs. Their downloads fell by about a third or more, because
+  repeated downloads no longer count.
+- **Small packages** fell a lot: the median software package from 705 distinct IPs a month to 10. It did not lose users. Most of the others
+  were crawlers.
+
+What to do with a number from before:
 
 - **The old way of counting is still published**, for every package and month, and updated:
   [numbers for all visitors](https://bioconductor.org/packages/stats/all-visitors/). Use it to check a number that you quoted before, not for new

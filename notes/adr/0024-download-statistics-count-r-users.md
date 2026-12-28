@@ -58,10 +58,14 @@ requests separately. It is also more honest: a correction to the logs reaches bo
 
 ## Consequences
 
-- **Popular packages barely move.** 99 of the 100 software packages with the highest scores are still among the first 100.
+- **Popular packages keep their distinct IPs and their rank, and lose downloads.** The 100 highest-ranked software packages of
+  Bioconductor 3.24 are the same ones. For the 100 with the highest scores, distinct IPs in November 2026 fell by 8% (median) and
+  downloads by 37%, mostly because repeats no longer count.
 - **Small packages drop a lot.** 1,553 of 3,214 software packages, removed ones included, score below 10, and 603 score 0.
-  Packages with equal scores share a rank, so `Rank` says little at the bottom of the list.
-- **Numbers for 2020 to 2024 change too**, by about 7% in distinct IPs for software, and more in downloads.
+  So do 1,725 of 2,665 annotation packages, most of them removed: of the 929 in 3.24, 5 score 0.
+- **`Rank` changes most in the lower half.** The median software package in 3.24 moves 244 places of 2,489. Packages with equal
+  scores share a rank, so it says little at the bottom of the list.
+- **Numbers for 2020 to 2024 change too:** for software by 6 to 8% in distinct IPs, and by 30 to 40% in downloads.
 - **Installations with conda are no longer counted.** Bioconda's data packages download from us with plain `curl`, which can't be told from
   other scripts. In an average month of 2025 that was 15,716 addresses for annotation packages, against 72,213 with R.
 - **Still not counted, as before:** mirrors, r-universe, and most of conda. An address is still not a person.
