@@ -5,11 +5,13 @@
 // overlap from running at once.
 import type { Sql } from "postgres";
 import type { Env } from "./db.ts";
+import { pendingSourceCount } from "./rendered.ts";
 import { CHECK_DISTRO, biocVersion, pendingBinaryChecks } from "./store.ts";
 
 export const DISPATCH_REPO = "seandavi/bioc-infrastructure";
 export const BINARY_CHECK = "registry-next-binary-check.yml";
 export const CHECKS_PUBLISH = "checks-publish.yml";
+export const RENDER_DOCS = "registry-next-render-docs.yml";
 const HOUR = 3_600_000;
 // The schedules these replace were hourly.
 export const MIN_GAP = HOUR;
@@ -103,4 +105,19 @@ export async function dispatchChecksPublish(env: Pick<Env, "GITHUB_DISPATCH_TOKE
   await dispatchWorkflow(token, CHECKS_PUBLISH, {}, f);
   await recordDispatch(sql, CHECKS_PUBLISH, now, { ...last?.revisions, ...revisions });
   return { status: "dispatched", counts: { dispatched: 1 } };
+}
+
+// Documents to render (rendered.ts). The workflow asks what is pending itself: a batch, devel's before release's, so
+// an hourly run at most is also how a backfill goes.
+export async function dispatchRenderDocs(env: Pick<Env, "GITHUB_DISPATCH_TOKEN">, sql: Sql, f: typeof fetch,
+  now = Date.now()): Promise<DispatchResult> {
+  const token = dispatchToken(env);
+  if (!token) return { status: "skipped" };
+  const last = await lastDispatch(sql, RENDER_DOCS);
+  if (last && now - +last.at < MIN_GAP) return { status: "not_due", counts: { dispatched: 0 } };  // not counted for nothing
+  const pending = await pendingSourceCount(sql);
+  if (!pending) return { status: "not_due", counts: { pending, dispatched: 0 } };
+  await dispatchWorkflow(token, RENDER_DOCS, {}, f);
+  await recordDispatch(sql, RENDER_DOCS, now);
+  return { status: "dispatched", counts: { pending, dispatched: 1 } };
 }

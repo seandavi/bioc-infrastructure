@@ -1,13 +1,11 @@
 /**
  * A package's documents for the versions the registry publishes (dev only,
- * `SiteConfig.registry`): vignettes, NEWS, README, INSTALL and LICENSE, at the
- * paths bioconductor.org has them. registry-next keeps the documents of every
- * source tarball it publishes under `docs/{sha256 of the tarball}/`. Contract:
- * https://seandavi.github.io/bioc-infrastructure/bucket-keys.html#package-documents
- *
- * Not here, because they have to be rendered from the package
- * (seandavi/bioc-infrastructure#353): reference manuals, citation pages, and
- * the NEWS of a package that only has a NEWS.Rd.
+ * `SiteConfig.registry`): vignettes, NEWS, README, INSTALL and LICENSE, the
+ * reference manual and the citation, at the paths bioconductor.org has them.
+ * registry-next keeps the documents of every source tarball it publishes under
+ * `docs/{sha256 of the tarball}/`, and those rendered from it under
+ * `rendered/{the same}/` (seandavi/bioc-infrastructure#353). Contract:
+ * https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/bucket-keys.md#package-documents
  */
 import { listSource } from "./filestore.ts";
 import { contentType, isArchived } from "./keys.ts";
@@ -17,6 +15,8 @@ export interface DocsTarget {
   /** Below /packages/, at the numbered version: "3.24/bioc". */
   repo: string;
   pkg: string;
+  /** The rendered document that answers, before any file of the tarball. */
+  rendered?: string;
   /** Paths in the tarball that can answer, best first. */
   files: string[];
   /** Shown as text whatever the file is: NEWS.md at .../NEWS. */
@@ -24,7 +24,7 @@ export interface DocsTarget {
 }
 
 const DOC_PATH =
-  /^\/packages\/([^/]+)\/(bioc|data\/annotation|data\/experiment|workflows|books)\/(vignettes|news|readmes|install|licenses)\/([A-Za-z][A-Za-z0-9.]*)\/(.+)$/;
+  /^\/packages\/([^/]+)\/(bioc|data\/annotation|data\/experiment|workflows|books)\/(vignettes|news|readmes|install|licenses|manuals|citations)\/([A-Za-z][A-Za-z0-9.]*)\/(.+)$/;
 
 // The one name each directory has on bioconductor.org, and the files it can be.
 // NEWS.md before NEWS, as R's own news() looks.
@@ -44,17 +44,37 @@ export function docsTarget(path: string, vs: RegistryVersions): DocsTarget | nul
   if (rest.split("/").some((s) => !s || s === "." || s === "..")) return null;
   const v = asked === "release" || asked === "devel" ? vs[asked] : asked;
   if (!v || !Object.hasOwn(vs.versions, v) || isArchived(`packages/${v}/`)) return null;
+  const at = { repo: `${v}/${repo}`, pkg };
   if (kind === "vignettes") {
-    return rest.startsWith("inst/doc/") ? { repo: `${v}/${repo}`, pkg, files: [rest], text: false } : null;
+    return rest.startsWith("inst/doc/") ? { ...at, files: [rest], text: false } : null;
   }
+  if (kind === "manuals") return rest === `man/${pkg}.pdf` ? { ...at, rendered: "manual.pdf", files: [], text: false } : null;
+  if (kind === "citations") return rest === "citation.html" ? { ...at, rendered: "citation.html", files: [], text: false } : null;
   const files = Object.hasOwn(TEXTS, `${kind}/${rest}`) ? TEXTS[`${kind}/${rest}`] : null;
-  return files && { repo: `${v}/${repo}`, pkg, files, text: true };
+  // As bioconductor.org has it: plain text, whatever the package wrote it in.
+  return files && { ...at, ...(kind === "news" && { rendered: "NEWS" }), files, text: true };
 }
 
 /** The bucket keys that can answer a target, best first; none when the package has no source there. */
 export async function docsKeys(bucket: R2Bucket, t: DocsTarget): Promise<string[]> {
   const sha256 = await listSource(bucket, t.repo, t.pkg);
-  return sha256 ? t.files.map((f) => `docs/${sha256}/${f}`) : [];
+  if (!sha256) return [];
+  return [...(t.rendered ? [`rendered/${sha256}/${t.rendered}`] : []), ...t.files.map((f) => `docs/${sha256}/${f}`)];
+}
+
+/**
+ * What else to send with a rendered document. Its text is the package's. A
+ * citation is cleaned before it is stored, down to R's own markup, since a
+ * package page includes it; should that ever let something through, a browser
+ * that opens the citation itself still runs nothing of it and keeps it apart
+ * from this origin. (Not for the PDF: Chrome shows none in a sandbox.)
+ */
+export function renderedHeaders(key: string): Record<string, string> {
+  if (!key.startsWith("rendered/")) return {};
+  return {
+    "x-content-type-options": "nosniff",
+    ...(key.endsWith(".html") && { "content-security-policy": "default-src 'none'; sandbox" }),
+  };
 }
 
 /**

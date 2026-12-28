@@ -31,15 +31,19 @@ spec = importlib.util.spec_from_file_location("binary_check", pathlib.Path(__fil
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 
+# A change here or to the image that should show in documents that are there already needs a higher RENDERER in
+# src/rendered.ts (README, "Rendered documents").
 DOCS = ("manual.pdf", "citation.html", "NEWS")
-MAX_BYTES = 64 << 20  # of everything a container writes
+# Of everything a document's container writes. Package pages take no citation of 50,000 characters or more.
+MAX_BYTES = {"manual.pdf": 64 << 20, "citation.html": 64 << 10, "NEWS": 8 << 20}
 LOG_BYTES = 8000      # of a log, half from its start and half from its end
 DOC_SECONDS = 300     # to make a document
 SECONDS = 400         # for its container, which unpacks the package first
 NO_NEWS = 3           # the exit code that says so
 
 # r-universe adds to the source: extra/, and in DESCRIPTION, which the manual shows, the system libraries and where the
-# source is. The last becomes what Bioconductor's own builds write there. R's citation() needs it for the DOI.
+# source is. The last becomes what Bioconductor's own builds write there. R's citation() needs it for the DOI, and gives none
+# to a package whose Repository is another than Bioconductor, as r-universe's devel packages have it.
 RENDER_SH = r"""
 exec 3>&1 >/tmp/log 2>&1 </dev/null
 finish() {
@@ -49,13 +53,17 @@ finish() {
   exit "$1"
 }
 mkdir /tmp/src /tmp/out && cd /tmp/src || finish 1
-tar --no-same-owner --no-same-permissions -xzf /in.tar.gz || finish 1
+# Without the data, which can be gigabytes and no document needs.
+tar --no-same-owner --no-same-permissions --anchored --no-wildcards-match-slash --exclude='*/data' --exclude='*/inst/extdata' \
+  -xzf /in.tar.gz || finish 1
 dir=$(echo */DESCRIPTION) && dir=${dir%/DESCRIPTION}
 [ -f "$dir/DESCRIPTION" ] || { echo "not one directory with a DESCRIPTION"; finish 1; }
 rm -rf "$dir/extra"
 perl -0pi -e 's{^Config/pak/sysreqs:.*\n([ \t].*\n)*}{}m;
+              s{^Repository: https://[\w-]+\.r-universe\.dev/?\n}{}m;
               s{^RemoteUrl: https://github.com/bioc/}{git_url: https://git.bioconductor.org/packages/}m
-              && s{^RemoteRef:}{git_branch:}m && s{^RemoteSha: (.{7}).*}{git_last_commit: $1}m' "$dir/DESCRIPTION"
+              && s{^RemoteRef:}{git_branch:}m && s{^RemoteSha: (.{7}).*}{git_last_commit: $1}m;
+              s{^git_branch: HEAD$}{git_branch: devel}m' "$dir/DESCRIPTION"
 render() {
   timeout -k 10 "$DOC_SECONDS" "$@" 3>&-
   code=$?
@@ -159,22 +167,22 @@ def result(doc, code, output, seconds):
     if code == 0:
         why = malformed(doc, content) if complete else "the output is incomplete"
     else:
-        why = {"too large": f"the output is over {MAX_BYTES} bytes", "timeout": "timed out", 124: "timed out",
+        why = {"too large": f"the output is over {MAX_BYTES[doc]} bytes", "timeout": "timed out", 124: "timed out",
                137: "killed: out of time or memory"}.get(code, f"failed with exit code {code}")
     log = log[:LOG_BYTES].decode("utf-8", "replace") if complete else ""
     return {"ok": not why, "seconds": seconds, "log": f"{log}\n{why}".lstrip() if why else log}, content
 
 
-def main(tarball, out):
+def main(tarball, out, docker=None):
     tarball, out = pathlib.Path(tarball).resolve(strict=True), pathlib.Path(out)
     out.mkdir()
-    docker = Docker(os.environ.get("IMAGE") or "bioc-render-docs", out)
+    docker = docker or Docker(os.environ.get("IMAGE") or "bioc-render-docs", out)
     report = {}
     for doc in DOCS:
         start = time.monotonic()
         code, output = docker.run(["bash", "-c", RENDER_SH], [f"{tarball}:/in.tar.gz:ro"], {
             "doc": doc, "TEXT_R": TEXT_R, "DOC_SECONDS": str(DOC_SECONDS), "NO_NEWS": str(NO_NEWS),
-            "LOG_BYTES": str(LOG_BYTES)}, SECONDS, MAX_BYTES, stderr=None)
+            "LOG_BYTES": str(LOG_BYTES)}, SECONDS, MAX_BYTES[doc], stderr=None)
         if code == "not started":  # which says nothing about the package
             sys.exit(f"{tarball}: the container for {doc} did not start")
         report[doc], content = result(doc, code, output, round(time.monotonic() - start))

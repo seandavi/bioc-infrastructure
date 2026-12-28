@@ -8,6 +8,7 @@ import { normArch, rMinor } from "./dcf.ts";
 import { GATE_BAD, R_VER, verGt, versionGate } from "./gate.ts";
 import type { Desc, Origin, Published } from "./gate.ts";
 import { ASSIGNMENTS } from "./record.ts";
+import { renderedCounts, renderedOf } from "./rendered.ts";
 
 type Db = Sql | TransactionSql;
 
@@ -603,6 +604,9 @@ export async function recordDecisions(sql: Sql, rows: DecisionRow[]): Promise<nu
 // ponytail: one distro, the one r-universe and bioconductor_docker build on; a query parameter
 // when there is a second.
 export const CHECK_DISTRO = "resolute";
+// described() of dcf.ts, in SQL: the files of a package without a captured DESCRIPTION are not served.
+export const hasDescription = (sql: Db, description: ReturnType<Db>) => sql`exists (select 1 from jsonb_each_text(${description}) e
+  where e.key not in ('Package', 'Version') and e.value ~ '[^[:space:]]')`;
 export type PendingBinary = { package: string; version: string; repo: string; sha256: string; filename: string; desc: Desc };
 export async function pendingBinaryChecks(sql: Db, q: {
   bioc_version: string; r_minor: string; arch: string; distro: string; image: string;
@@ -617,8 +621,7 @@ export async function pendingBinaryChecks(sql: Db, q: {
       and a.os = 'linux' and a.r_minor = ${q.r_minor} and a.arch = ${q.arch} and a.distro = ${q.distro}
       and coalesce(v.description->>'NeedsCompilation', '') <> 'no'
       and coalesce(a."check", '') not in (select jsonb_array_elements_text(${sql.json([...GATE_BAD])}))
-      and exists (select 1 from jsonb_each_text(v.description) e
-        where e.key not in ('Package', 'Version') and e.value ~ '[^[:space:]]')
+      and ${hasDescription(sql, sql`v.description`)}
       and not exists (select 1 from binary_checks k where k.sha256 = a.sha256 and k.image = ${q.image})
     order by p.package`;
   return rows as unknown as PendingBinary[];
@@ -677,7 +680,8 @@ export async function packageDoc(sql: Db, bioc_version: string, pkg: string) {
       'reasons', reasons, 'decided_at', decided_at) order by decided_at desc, id desc), '[]') as decisions
     from (select * from gate_decisions where ${key} order by decided_at desc, id desc limit 20) d`;
   const repo = current?.repo ?? checks?.repo ?? history[0]?.repo;
-  return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions, checks: checks ?? null };
+  const rendered = current ? [...await renderedOf(sql, current.source.sha256)] : [];
+  return { bioc_version, repo, package: pkg, current: current ?? null, history, decisions, checks: checks ?? null, rendered };
 }
 
 export async function casDoc(sql: Db, sha256: string) {
@@ -1021,6 +1025,7 @@ export async function statusSnapshot(sql: Db) {
     unresolved_failures: [...unresolved_failures],
     pushed_builds: { assigned: ASSIGNMENTS.length, builds: [...pushed] },
     waiting_copies: [...waiting_copies],
+    rendered: await renderedCounts(sql),
     retention: {
       due: due ? { at: due.finished_at, due: due.report.due } : null,
       store: compared ? { started_at: compared.started_at, finished_at: compared.finished_at, note: compared.report.note, listed: compared.report.listed,

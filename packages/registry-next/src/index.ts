@@ -20,6 +20,7 @@ import {
   CHECK_DISTRO, IMAGE_BY_DIGEST, REPOS, biocVersion, biocViewsVocab, casDoc, changedSince, isObservation, jobDoc, knownExternal, observationsSince,
   packageDoc, pendingBinaryChecks, published, repoRows,
 } from "./store.ts";
+import { RENDERED, RENDERER, pendingSources } from "./rendered.ts";
 import { unresolvable } from "./unresolvable.ts";
 import { candidateFiles, candidates, rebuilds } from "./candidates.ts";
 
@@ -168,6 +169,7 @@ app.doc("/openapi.json", {
     "  refresh, size, sha256 and stability of each.",
     "- **Health:** `/status`. **Gate:** `POST /gate` simulates the policy: would such candidates propagate, and why not.",
     "- **Linux binaries:** `/api/v1/binary-checks/pending`, the compiled binaries still to be load-checked in an image (ADR 0018).",
+    "- **Rendered documents:** `/api/v1/rendered/pending`, the source packages whose manual, citation and NEWS are still to be made.",
     "",
     "`{version}` is `3.24`, `release`, `devel` or `RELEASE_3_24`. `repo` is a filter: `bioc`, `data/annotation`,",
     "`data/experiment`, `workflows` or `books`. Install packages from bioconductor.org, with BiocManager.",
@@ -622,6 +624,35 @@ reads(createRoute({
   return c.json({ bioc_version: v.bioc_version, r_minor: v.r_minor, arch: q.arch, image: q.image, binaries }, 200);
 });
 
+// ---------- rendered documents (#353) ----------
+
+reads(createRoute({
+  method: "get", path: "/api/v1/rendered/pending",
+  summary: "Source packages whose manual, citation and NEWS a renderer has still to make",
+  description: "For the workflow that renders them. The current sources of devel and then of the release, or of one version, whose documents this version of the renderer, or a newer one, has not all tried.",
+  request: { query: z.object({
+    renderer: z.string().regex(/^[1-9]\d{0,5}$/).optional().openapi({ description: "A version of the renderer; the registry's own by default", example: "1" }),
+    bioc_version: VERSION.optional(),
+    limit: z.string().regex(/^\d{1,3}$/).default("100").refine((v) => Number(v) >= 1 && Number(v) <= 500, "limit must be 1..500")
+      .openapi({ description: "1..500", example: "100" }),
+  }) },
+  responses: {
+    200: json(z.object({ renderer: z.number(), sources: z.array(z.object({
+      package: z.string(), version: z.string(), bioc_version: z.string(), repo: z.string(), sha256: z.string(), size_bytes: z.number(),
+      path: z.string().openapi({ description: "Where to download it, relative to this Worker", example: "/packages/3.25/bioc/src/contrib/limma_4.1.3.tar.gz" }),
+    })) }), "At most limit sources, each once"),
+    400: json(Err, "A malformed parameter"),
+    404: json(Err, "A role no version holds"),
+  },
+}), async (c) => {
+  const q = c.req.valid("query"), sql = c.get("sql"), renderer = Number(q.renderer ?? RENDERER);
+  const v = q.bioc_version === undefined ? undefined : await resolve(sql, q.bioc_version);
+  if (v && !v.bioc_version) return c.json({ error: "not found" }, 404);
+  const sources = (await pendingSources(sql, { renderer, bioc_version: v?.bioc_version, limit: Number(q.limit) }))
+    .map((s) => ({ ...s, path: `/packages/${s.bioc_version}/${s.repo}/src/contrib/${s.package}_${s.version}.tar.gz` }));
+  return c.json({ renderer, sources }, 200);
+});
+
 // ---------- captured build output ----------
 
 // What capture.ts copied from GitHub and builders pushed (push.ts), from BUCKET only. A job id is unique
@@ -847,6 +878,12 @@ const Status = z.object({
     files_failing: z.number().openapi({ description: "not copied yet, and the last attempt failed; tried again" }),
     bytes_copied: z.number(),
   })).openapi({ description: "r-universe's builds that the gate holds back, per version, and how much of them is copied here" }),
+  rendered: z.array(z.object({
+    bioc_version: z.string(), sources: z.number().openapi({ description: "current source packages, those without a captured DESCRIPTION left out" }),
+    pending: z.number().openapi({ description: "of those, not yet tried for every document by the renderer; one that was missed is pending again after a day" }),
+    documents: z.array(z.object({ doc: z.enum(RENDERED), status: z.enum(["ok", "failed", "none", "missed"]), count: z.number() }))
+      .openapi({ description: "the last try of each document. none: the package has no NEWS. missed: it could not be fetched or started" }),
+  })).openapi({ description: "manuals, citations and NEWS rendered from the source packages of devel and the release; GET /api/v1/packages/{bioc_version}/{package} has a failure's reason" }),
   retention: z.object({
     due: z.object({ at: TS, due: z.array(z.object({
       class: z.enum(["files", "logs"]), builder: z.string(), objects: z.number(), bytes: z.number(),

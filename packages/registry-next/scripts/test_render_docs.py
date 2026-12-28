@@ -81,7 +81,7 @@ class WhatAContainerSays(unittest.TestCase):
             ("NEWS", 1, b"said\0", "said\nfailed with exit code 1"),
             ("NEWS", 124, b"slow\0", "slow\ntimed out"),
             ("NEWS", "timeout", b"", "timed out"),
-            ("NEWS", "too large", b"", f"the output is over {render.MAX_BYTES} bytes"),
+            ("NEWS", "too large", b"", f"the output is over {render.MAX_BYTES['NEWS']} bytes"),
             # Only NEWS may be absent, and then nothing comes with it.
             ("NEWS", render.NO_NEWS, b"", "failed with exit code 3"),
             ("NEWS", render.NO_NEWS, b"\0news", "failed with exit code 3"),
@@ -102,7 +102,8 @@ class WhatAContainerSays(unittest.TestCase):
 
     def test_each_document_has_its_own_container(self):
         run, failed = self.main((0, b"\0" + self.PDF), (0, b"\0cite"), (render.NO_NEWS, b"\0"))
-        self.assertEqual([c.args[2]["doc"] for c in run.call_args_list], list(render.DOCS))
+        self.assertEqual([(c.args[2]["doc"], c.args[4]) for c in run.call_args_list],
+                         [("manual.pdf", 64 << 20), ("citation.html", 64 << 10), ("NEWS", 8 << 20)])
         self.assertIsNone(failed)
         self.assertEqual(sorted(p.name for p in (self.tmp / "out").iterdir()), ["citation.html", "manual.pdf", "render.json"])
 
@@ -144,6 +145,15 @@ class APackage(unittest.TestCase):
         self.assertEqual(sorted(out), ["NEWS", "citation.html", "manual.pdf", "render.json"])
         self.assertIn(b"10.18129/B9.bioc.probe", out["citation.html"])  # from git_url, which RemoteUrl became
         self.assertIn(b"First.", out["NEWS"])
+
+    @mock.patch.object(render, "DOCS", ("citation.html",))
+    def test_a_devel_package_of_r_universe_is_one_of_bioconductor(self):
+        description = self.FILES["probe/DESCRIPTION"].replace(b"Bioconductor 3.24", b"https://bioc.r-universe.dev").replace(b"Ref: devel", b"Ref: HEAD")
+        code = b'bibentry("Misc", title = paste(meta$git_branch, meta$Repository), author = "A", year = 2026)\n'
+        for files, said in [({}, b"10.18129/B9.bioc.probe"), ({"probe/inst/CITATION": code}, b"devel")]:
+            out = self.run_one({**self.FILES, "probe/DESCRIPTION": description, **files})
+            self.assertIn(said, out["citation.html"])
+            self.assertNotIn(b"r-universe", out["citation.html"])
 
     def test_one_that_fails_leaves_the_others_and_says_why(self):
         # Neither a network nor a place outside /tmp to write to.

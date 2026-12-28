@@ -54,7 +54,7 @@ import {
   ROBOTS_DISALLOW_ALL,
   type Redirects,
 } from "./src/keys.ts";
-import { docType, docsKeys, docsTarget, unwantedScript } from "./src/docs.ts";
+import { docType, docsKeys, docsTarget, renderedHeaders, unwantedScript } from "./src/docs.ts";
 import { byteRange, registryTarget, serveRegistry, type RegistryTarget } from "./src/registry.ts";
 import redirects from "./src/redirects.json" with { type: "json" };
 import linuxBinaries from "./src/linux-binaries.json" with { type: "json" };
@@ -1465,17 +1465,24 @@ test("docsTarget: the paths bioconductor.org has, for the versions the registry 
     { repo: "3.24/bioc", pkg: "limma", files: ["inst/doc/intro.html"], text: false });
   assert.equal(docsTarget("/packages/release/data/experiment/vignettes/x.y/inst/doc/fig/a.png", VS)?.repo, "3.24/data/experiment");
   assert.deepEqual(docsTarget("/packages/devel/bioc/news/limma/NEWS", VS),
-    { repo: "3.25/bioc", pkg: "limma", files: ["NEWS.md", "inst/NEWS.md", "NEWS", "inst/NEWS"], text: true });
+    { repo: "3.25/bioc", pkg: "limma", rendered: "NEWS", files: ["NEWS.md", "inst/NEWS.md", "NEWS", "inst/NEWS"], text: true });
   assert.deepEqual(docsTarget("/packages/3.24/bioc/licenses/limma/LICENCE", VS)?.files[0], "LICENCE");
+  assert.deepEqual(docsTarget("/packages/release/bioc/manuals/limma/man/limma.pdf", VS),
+    { repo: "3.24/bioc", pkg: "limma", rendered: "manual.pdf", files: [], text: false });
+  assert.deepEqual(docsTarget("/packages/3.25/data/annotation/citations/org.Hs.eg.db/citation.html", VS),
+    { repo: "3.25/data/annotation", pkg: "org.Hs.eg.db", rendered: "citation.html", files: [], text: false });
   for (const p of [
     "/packages/3.22/bioc/vignettes/limma/inst/doc/intro.html",   // the frozen archive
+    "/packages/3.22/bioc/manuals/limma/man/limma.pdf",
     "/packages/9.99/bioc/vignettes/limma/inst/doc/intro.html",
     "/packages/3.24/bioc/vignettes/limma/inst/doc/../../DESCRIPTION",
     "/packages/3.24/bioc/vignettes/limma/inst/doc/",
     "/packages/3.24/bioc/vignettes/limma/build/vignette.rds",
     "/packages/3.24/bioc/news/limma/NEWS.Rd",
     "/packages/3.24/bioc/news/limma/constructor",
-    "/packages/3.24/bioc/manuals/limma/man/limma.pdf",           // rendered, not stored (#353)
+    "/packages/3.24/bioc/manuals/limma/man/edgeR.pdf",
+    "/packages/3.24/bioc/manuals/limma/limma.pdf",
+    "/packages/3.24/bioc/citations/limma/render.json",
     "/packages/3.24/bioc/html/limma.html",
   ]) assert.equal(docsTarget(p, VS), null, p);
 });
@@ -1491,8 +1498,19 @@ test("docsKeys: by the package's current source, the newest when two are there; 
   } } as unknown as R2Bucket;
   const keys = (pkg: string) => docsKeys(bucket, docsTarget(`/packages/3.24/bioc/licenses/${pkg}/LICENSE`, VS)!);
   assert.deepEqual(await keys("limma"), [`docs/${B}/LICENSE`, `docs/${B}/LICENSE.md`, `docs/${B}/LICENCE`]);
+  const of = (path: string) => docsKeys(bucket, docsTarget(`/packages/3.24/bioc/${path}`, VS)!);
+  assert.deepEqual(await of("manuals/limma/man/limma.pdf"), [`rendered/${B}/manual.pdf`]);
+  assert.deepEqual(await of("citations/limma/citation.html"), [`rendered/${B}/citation.html`]);
+  assert.deepEqual((await of("news/limma/NEWS")).slice(0, 2), [`rendered/${B}/NEWS`, `docs/${B}/NEWS.md`]);
   assert.deepEqual(await keys("limmaG"), []);
   assert.deepEqual(await keys("bad"), []);
+});
+
+test("renderedHeaders: a citation opened by itself runs nothing; files of the tarball are sent as before", () => {
+  const nosniff = { "x-content-type-options": "nosniff" };
+  assert.deepEqual(renderedHeaders("rendered/ab/citation.html"), { ...nosniff, "content-security-policy": "default-src 'none'; sandbox" });
+  assert.deepEqual(renderedHeaders("rendered/ab/manual.pdf"), nosniff);
+  assert.deepEqual(renderedHeaders("docs/ab/inst/doc/intro.html"), {});
 });
 
 test("unwantedScript: r-universe's own script, its analytics and polyfill.io, by host", () => {

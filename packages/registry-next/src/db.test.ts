@@ -115,6 +115,7 @@ test("every public route that reads the database is retried, and leaves no sessi
     ["/v1/builds/1-1"], ["/api/v1/packages/devel/limma"], ["/api/v1/changes/devel"], ["/api/v1/metadata/devel/packages.json"],
     ["/api/v1/metadata/devel/tree.json"], [`/api/v1/cas/${"0".repeat(64)}`], ["/api/v1/jobs/1"],
     [`/api/v1/binary-checks/pending?bioc_version=devel&arch=x86_64&image=bioconductor/bioconductor_docker@sha256:${"0".repeat(64)}`],
+    ["/api/v1/rendered/pending?renderer=1&bioc_version=devel"],
     ["/packages/3.25/bioc/src/contrib/Archive/limma/limma_1.0.0.tar.gz"],
     ["/gate", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ bioc_version: "devel", repo: "bioc", candidates: [{ package: "a", version: "1.0.0", jobs: [] }] }) }],
   ];

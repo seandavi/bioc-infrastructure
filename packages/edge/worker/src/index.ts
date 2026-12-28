@@ -45,7 +45,7 @@ import {
   type Routes,
   type SiteConfig,
 } from "./keys.ts";
-import { docType, docsKeys, docsTarget, unwantedScript } from "./docs.ts";
+import { docType, docsKeys, docsTarget, renderedHeaders, unwantedScript } from "./docs.ts";
 import { REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
@@ -532,6 +532,7 @@ async function registryDoc(req: Request, env: Env, ctx: ExecutionContext, path: 
   if (key) {
     res.headers.set("cache-control", "public, max-age=300");
     res.headers.set("content-type", t.text ? "text/plain; charset=utf-8" : docType(path, res.headers.get("content-type")));
+    for (const [k, v] of Object.entries(renderedHeaders(key))) res.headers.set(k, v);
     if (html) {
       res.headers.delete("content-length");
       res.headers.delete("accept-ranges");
