@@ -31,9 +31,9 @@ Measured 2026-12-28 from the access logs with the rules in `packages/traffic/sql
 
 ## Decision
 
-1. **The public statistics count R users only**, from January 2020, where the logs start. That is what R's installers send
-   (`install.packages`, BiocManager, pak, renv). Browsers, `curl` and builds that say they are automated are not counted.
-2. **A download counts once per address, package, version and day.**
+1. **The public statistics count R users only**, from January 2020, where the logs start. That means requests identified as R by what its
+   installers send (`install.packages`, BiocManager, pak, renv). Browsers, `curl`, `wget` and builds that say they are automated are not counted.
+2. **A download counts once per address, package, version and day,** within a repository category (software, annotation, experiment, workflows).
 3. **Everything switches together:** the pages, the download scores that `Rank` comes from, and the existing `.tab` files,
    with the same names and columns. Scripts keep working and get the new numbers.
 4. **Before 2020 nothing changes.** Only the published totals exist, for all visitors. Every page says so.
@@ -69,6 +69,10 @@ requests separately. It is also more honest: a correction to the logs reaches bo
 - **Installations with conda are no longer counted.** Bioconda's data packages download from us with plain `curl`, which can't be told from
   other scripts. In an average month of 2025 that was 15,716 addresses for annotation packages, against 72,213 with R.
 - **Still not counted, as before:** mirrors, r-universe, and most of conda. An address is still not a person.
+- **`Rank` follows later than the files.** The site takes the scores at its next data refresh, nightly at 06:00 UTC and so before the
+  statistics. How to run it by hand: [the data snapshot](../ops/astro-site-build.md#the-data-snapshot).
+- **Old names answer with the new numbers.** 38 category totals under other names, such as `data-annotation/annotation_2020_stats.tab`,
+  were in R2 and no longer generated. They are generated again, since nothing deletes files there.
 - A new version of the rules changes published history. It needs a note on the pages, as this change does.
 
 ## What would reverse it

@@ -6,16 +6,17 @@ For maintainers who quote the numbers at [bioconductor.org/packages/stats](https
 
 ## What is counted
 
-From January 2020 on, the numbers count **downloads made by R**:
+From January 2020 on, the numbers count **requests identified as R**:
 
-- **A download** is a package file, source or binary, fetched by R: with `install.packages()`, BiocManager, pak or renv, for example. If one
-  address fetches the same version of a package several times in a day, that is one download.
-- **Distinct IPs** is the number of different network addresses that R downloaded from. It is counted anew for each month and for the whole
+- **A download** is a request for a package file, source or binary, that says it comes from R: `install.packages()`, BiocManager, pak and renv
+  do, for example. If one address asks for the same version of a package several times in a day, that is one download. The four kinds of
+  package (software, annotation, experiment, workflow) are counted separately.
+- **Distinct IPs** is the number of different network addresses with such a request. It is counted anew for each month and for the whole
   year, so the months do not add up to the year.
 - **The download score** of a package is its average number of distinct IPs a month, over the last 12 complete months, rounded down. The
   `Rank` on a package's page comes from it.
 
-Not counted: browsers, crawlers, `curl`, and automated builds that say what they are, such as R on GitHub Actions. Web pages, vignettes and the indexes that R reads never were.
+Not counted: browsers, crawlers, `curl` and `wget` (also when R is set to use them), and automated builds that say what they are, such as R on GitHub Actions. Web pages, vignettes and the indexes that R reads never were.
 
 **Before 2020 the numbers count all visitors**, because only the published totals are left. Until 2024 R was about 93% of the distinct IPs for
 software packages, so the two series nearly meet. Downloads do not: before 2020, every request was one.
@@ -42,7 +43,7 @@ What to do with a number from before:
 - **The old way of counting is still published**, for every package and month, and updated:
   [numbers for all visitors](https://bioconductor.org/packages/stats/all-visitors/). Use it to check a number that you quoted before, not for new
   ones.
-- **For a grant report**, say which numbers you use: "distinct IP addresses that downloaded the package with R". Do not compare them with
+- **For a grant report**, say which numbers you use: "distinct IP addresses that requested the package with R". Do not compare them with
   numbers for all visitors, in one figure for example, unless you say which is which.
 - **June 2026** was too low by about a quarter until October 2026, also for all visitors, when the statistics were counted again from the
   logs.

@@ -112,6 +112,10 @@ data for each version the build renders (`data/3.23`, `data/3.24` and, since 202
   `ADD_RELEASE=<v> ops/refresh-packages.sh` adds a version (3.25 was added that way on
   2026-11-24); retiring one is still done by hand
   ([Release runbook](release-runbook.md)).
+- **`Rank` is part of the package data**, so it follows the download statistics (09:30 UTC, live once `bioc-download-stats` has uploaded
+  them) only at the next nightly refresh. To bring it forward, as after the switch to R users
+  ([ADR 0024](../adr/0024-download-statistics-count-r-users.md)), check that `bioc-download-stats` finished, then run
+  `systemctl --user start bioc-site-packages.service` on the operations host. It does what the nightly run does, builds included.
 - **Prose** in the snapshot (`data/site`, `public/`) is refreshed by `bioc-site-refresh` every
   20 minutes when `devel` moves. Only bioc-website's fallback build reads it.
 
