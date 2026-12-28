@@ -9,6 +9,33 @@ This page writes both sides down, for each bucket. A change to any key here chan
 producer, the Worker and this page in the same pull request, in the order
 expand, migrate, contract (ADR 0019).
 
+## The buckets at a glance
+
+*Checked 2026-12-27.*
+
+| Bucket | What it holds | Who writes it | Who reads it |
+|---|---|---|---|
+| `bioc-site` | Everything production serves: the mirror of master, the frozen archive, production's site builds, download statistics, control files | the mirror sync, the statistics job and the nightly site data job, on the operations host; the site build CI, in GitHub Actions; the release-roll Workflow | the production Worker; the dev Worker, for releases up to 3.22 and a few shared keys |
+| `bioc-web` | What only dev serves: dev's site builds and the `/checks/` pages | the site build CI and the checks CI, with a key for this bucket only | the dev Worker |
+| `bioc-registry` | The new registry: package bytes, pointers, repository indexes, documents, logs | the registry-next Worker | registry-next; the dev Worker. Production gets Linux binaries from it through registry-next, over HTTP |
+| `bioc-prop` | The first registry's archive | the first registry's Worker (`packages/registry`) | the same Worker |
+| `bioc-access-logs` | Access logs as Parquet, traffic rollups, a copy of published statistics | the traffic jobs on the operations host | analysis; nothing on the site |
+
+A package file's path to a user:
+
+- **Production:** master → hourly sync → `bioc-site` → Worker.
+- **Dev:** a build → registry-next's gate → `bioc-registry` → Worker.
+
+A web page's path to a user:
+
+- **Production:** the `astro` branch → GitHub Actions → `site/<id>/` in `bioc-site`, then the
+  `site/latest` pointer → Worker.
+- **Dev:** the same, into `bioc-web`, with the `site/dev` pointer.
+
+So in production, packages and web pages share a bucket, and the key the site build CI holds for it can
+also write and delete packages. Dev keeps them apart.
+[#70](https://github.com/seandavi/bioc-infrastructure/issues/70) is about doing the same in production.
+
 ## Two deployments, one Worker
 
 The same code in `packages/edge/worker` runs as two Workers. They differ by configuration only:
@@ -17,7 +44,7 @@ buckets.
 
 | | Production (`bioc-site`) | Dev (`bioc-site-dev`, `wrangler deploy --env dev`) |
 |---|---|---|
-| Hosts | bioconductor.org, www, next, bioc-dev.cancerdatasci.org | its workers.dev address; dev.bioconductor.org once that DNS record exists |
+| Hosts | bioconductor.org, www, next, bioc-dev.cancerdatasci.org | dev.bioconductor.org and its workers.dev address |
 | Builders' keys (binding `SITE`) | `bioc-site` | `bioc-web` |
 | Mirror and archive (binding `ARCHIVE`) | `bioc-site` | `bioc-site`, read only |
 | Registry's repositories (binding `REGISTRY`) | not bound: Linux binaries proxy to registry-next | `bioc-registry`, read only: [package-file pointers](#package-file-pointers) |
@@ -35,8 +62,7 @@ a key is read from is decided by the key itself (`inSiteBucket`): `site/`, `chec
 
 `bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
 block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes it from
-`CHECKS_BUCKET`. The bucket doesn't exist yet: creating it is the maintainer's
-(ADR 0019, "What still needs the maintainer").
+`CHECKS_BUCKET`. It was created on 2026-12-15.
 
 ## `bioc-web`: the dev bucket
 
