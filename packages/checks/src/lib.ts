@@ -59,13 +59,15 @@ export function sourceVersions(text: string): Map<string, string> {
   return out;
 }
 
-// A VIEWS index as package -> maintainer, line breaks folded. Addresses read "name at host", as on
-// bioconductor.org's package pages.
+// A Maintainer field on one line, its address as "name at host", as on bioconductor.org's package pages.
+export const maintainerText = (field: string) => field.trim().replace(/\s+/g, " ").replaceAll("@", " at ");
+
+// A VIEWS index as package -> maintainer.
 export function maintainers(text: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const stanza of text.split(/\r?\n\s*\r?\n/)) {
     const name = /^Package: *(\S+)/m.exec(stanza)?.[1], who = /^Maintainer:(.*(?:\r?\n[ \t].*)*)/m.exec(stanza)?.[1];
-    if (name && who) out.set(name, who.trim().replace(/\s+/g, " ").replaceAll("@", " at "));
+    if (name && who) out.set(name, maintainerText(who));
   }
   return out;
 }
