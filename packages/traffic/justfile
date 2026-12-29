@@ -217,6 +217,7 @@ published := env("BIOC_PUBLISHED", "/data/davsean/bioc-published-stats")
 # The published /packages/stats/ files as a source (#24). A one-time snapshot: to re-snapshot,
 # run published-crawl (today's date, a new raw/<date>/), published-upload <date>,
 # published-normalise, then `just stats` picks the history up.
+# From 2020 on the live tree now counts R users (ADR 0024), so published-compare needs the snapshot of 2026-10-01.
 # Land /packages/stats/ and /packages/oldstats/ raw, gzipped, resumable: just published-crawl [--date D]
 published-crawl *args:
     ./published-stats-mirror.py crawl {{args}}

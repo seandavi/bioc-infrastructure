@@ -1,6 +1,8 @@
 """The published download stats against the tree they are generated from: does
 bioconductor.org serve today's files, did the whole tree reach R2, and does this month's
-total agree with the traffic rollups, which count the same downloads separately (#117).
+total for all visitors agree with the traffic rollups, which count the same downloads
+separately (#117). The main tables count R users once a day (ADR 0024), which no rollup does,
+so they may only not exceed that total or be zero.
 
 Reads only: public GETs, an R2 listing, and local files."""
 
@@ -20,6 +22,10 @@ from .endpoints import _probe
 
 NAME = "download_stats"
 UPLOADED_SUFFIXES = {".tab", ".html", ".js"}  # stats-upload's include list; DATA_AS_OF stays local
+# The all-visitor tables (ADR 0024), all required once a tree has their directory.
+ALL_VISITOR_TOTALS = [f"{c}_stats.tab" for c in ("bioc", "data-annotation", "data-experiment", "workflows")]
+ALL_VISITOR_FILES = ["index.html", *ALL_VISITOR_TOTALS] + [
+    f"{p}_{kind}.tab" for p in ("bioc", "annotation", "experiment", "workflows") for kind in ("pkg_stats", "pkg_scores")]
 ROLLUP_SQL = """
 SELECT count(DISTINCT t) FILTER (t < $as_of),
        coalesce(sum(downloads) FILTER (t < $as_of), 0), coalesce(sum(downloads), 0)
@@ -104,8 +110,18 @@ def _upload(tree: Path, r2: str, age_h: float, th: dict) -> Finding:
 
 def _rollup(tree: Path, path: str, as_of: date, generated_at: float, th: dict) -> Finding:
     fid = f"{NAME}/rollup/downloads"
-    published = sum(rules.parse_stats_tab(p.read_text())[as_of.year, as_of.month]
-                    for p in tree.glob(f"*/*_{as_of.year}_stats.tab"))
+    # By directory name only: data-annotation/annotation_<year>_stats.tab is data-annotation_<year>_stats.tab again.
+    main = _month([p for p in tree.glob(f"*/*_{as_of.year}_stats.tab") if p.name.startswith(f"{p.parent.name}_")], as_of)
+    everyone = tree / "all-visitors"
+    if everyone.is_dir():
+        if missing := [f for f in ALL_VISITOR_FILES if not (everyone / f).is_file()]:
+            return Finding(fid, NAME, Status.FAIL, f"generated stats: all-visitors/ lacks {', '.join(missing)}")
+        published = _month([everyone / f for f in ALL_VISITOR_TOTALS], as_of)
+    else:  # a tree from before ADR 0024, when the main tables counted everyone
+        published = main
+    if not 0 < main <= published:
+        return Finding(fid, NAME, Status.FAIL, f"generated stats: {main:,} downloads by R users this month, "
+                                               f"{published:,} by all visitors")
     try:
         behind = Path(path).stat().st_mtime < generated_at
         days, before, through = _rollup_sums(path, as_of)
@@ -113,7 +129,11 @@ def _rollup(tree: Path, path: str, as_of: date, generated_at: float, th: dict) -
         return Finding(fid, NAME, Status.ERROR, f"cannot read the rollup: {exc}")
     st, reason = rules.stats_rollup_status(published, days, before, through, behind, th)
     return Finding(fid, NAME, st, f"generated stats: {reason}",
-                   evidence={"published": published, "rollup_days": days, "rollup_before": before, "rollup_through": through})
+                   evidence={"published": published, "r_users": main, "rollup_days": days, "rollup_before": before, "rollup_through": through})
+
+
+def _month(tables, as_of: date) -> int:
+    return sum(rules.parse_stats_tab(p.read_text())[as_of.year, as_of.month] for p in tables)
 
 
 def _rollup_sums(path: str, as_of: date) -> tuple[int, int, int]:

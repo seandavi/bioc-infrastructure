@@ -2,6 +2,8 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-04
+- **Amended by:** [ADR 0024](0024-download-statistics-count-r-users.md) (2026-12-28): the output contract keeps its paths and
+  formats, but from 2020 on the numbers count R users only
 
 ## Context
 

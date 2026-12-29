@@ -146,6 +146,9 @@ def test_stats_month_status_boundaries(cur, want, th):
 
 def test_stats_month_status_edges(th):
     assert rules.stats_month_status({}, date(2026, 10, 2), th)[0] == OK  # too early
+    # 2026-01-03 after two holidays: 0.43 of December's pace, with nothing wrong.
+    assert rules.stats_month_status({(2025, 12): 3100, (2026, 1): 86}, date(2026, 1, 3), th)[0] == OK
+    assert rules.stats_month_status({(2025, 12): 3100, (2026, 1): 86}, date(2026, 1, 6), th)[0] == FAIL
     assert rules.stats_month_status({(2026, 10): 5}, date(2026, 10, 9), th)[0] == FAIL  # no last month
     assert rules.stats_month_status({(2025, 12): 0, (2026, 1): 5}, date(2026, 1, 9), th)[0] == INFO
     # January compares with last year's December.
@@ -235,7 +238,7 @@ def test_stats_served_status_names_the_first_difference(th):
 
 @pytest.mark.parametrize("generated,missing,stale,extra,age,want", [
     (100, 0, 0, 0, 9, OK), (100, 1, 0, 0, 1.9, INFO), (100, 1, 0, 0, 2, FAIL), (100, 0, 1, 0, 2, FAIL),
-    (100, 0, 0, 99, 9, OK), (100, 0, 0, 100, 9, WARN), (100, 1, 0, 100, 1.9, WARN), (100, 1, 0, 100, 2, FAIL),
+    (100, 0, 0, 1, 9, WARN), (100, 1, 0, 1, 1.9, WARN), (100, 1, 0, 1, 2, FAIL),
     (0, 0, 0, 0, 9, FAIL),
 ])
 def test_stats_upload_status(generated, missing, stale, extra, age, want, th):
