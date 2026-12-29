@@ -95,10 +95,10 @@ seen
 | `_ops/release-roll/…` | the release-roll Workflow ([ADR 0007](../adr/0007-cloudflare-workflows-for-the-release-roll-guard.md)) | written, not served | no |
 
 The mirror keys are the live mirror: `sync.sh` keeps them in step with master, and production
-falls back to them only while master exists. ADR 0017 copies releases up to 3.22 once into a
-read-only archive location; until that copy exists, dev reads those releases in place from the
-mirror's keys. Moving them is a key change like any other: the Worker learns the new location
-first, then the copy runs, then the Worker drops the old one.
+falls back to them only while master exists. Releases up to 3.22 are frozen in place, under the same
+keys: since 2026-12-28 the sync leaves them out, and bucket locks refuse to overwrite or delete them
+(`packages/edge/archive-locks.json`,
+[runbook](operations.md#frozen-archive)). Both Workers read them there.
 
 <a id="package-file-pointers"></a>
 

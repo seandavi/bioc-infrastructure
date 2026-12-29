@@ -103,6 +103,7 @@ Two things fall out of this that were not visible from the HTTP crawl:
   already disallows `/checkResults/` so nothing is de-indexed, but maintainers do follow
   these links. Widening scope is a one-line edit to `rsync-filter` if that proves wrong.
 
+  **Frozen 2026-12-28 (#263):** releases ≤3.22 are no longer pulled at all, and are locked in R2.
   **Revisited 2026-08-07 (ADR 0006):** it proved wrong. Releases ≤3.22 are decided archival —
   inert since 2025, nothing left to regenerate — so the churn/cost argument above no longer
   applies to them; only 3.23/3.24 still churn nightly. `rsync-filter` now mirrors `checkResults/`
@@ -502,7 +503,7 @@ Weekly is the intent. It is the expensive full comparison — just not the hourl
 bucket-wide `rclone sync` would delete whichever of them it was not told to spare, so the script
 that ran it, `finish-load.sh`, was removed
 ([#412](https://github.com/seandavi/bioc-infrastructure/issues/412)). To put back objects the bucket
-is missing, `RECONCILE=1 ./sync.sh` lists them and prints an `rclone copy` command, which never
+is missing, `RECONCILE=1 ./sync.sh` lists them and names the script that uploads them, `repair-drift.sh`, which never
 deletes. The rest of this section is the reasoning at the time.
 
 The delta path computes what changed *since the last pull*. On an empty or stale bucket

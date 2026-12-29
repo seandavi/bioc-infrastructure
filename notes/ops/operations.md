@@ -220,9 +220,50 @@ mirror has already lost the files.
 Don't delete the `sync-*.log` files or `sync.uploaded` meanwhile: they are how later runs know what
 is being held.
 
-Releases up to 3.22, `course-packages/` and `help/course-materials/` are never deleted, whatever upstream does: the `P`
+`course-packages/` and `help/course-materials/` are never deleted, whatever upstream does: the `P`
 rules in `packages/edge/rsync-filter`. To remove one of those files, delete it by hand from both the
 mirror and R2.
+
+<a id="frozen-archive"></a>
+
+### Change a file of a release up to 3.22
+
+Don't, except to take down something that must not be served. These releases are closed
+([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)). Since 2026-12-28 the sync leaves them out
+(`packages/edge/rsync-filter`), and R2 refuses to overwrite or delete them for anyone: bucket locks on `bioc-site`, listed in
+`packages/edge/archive-locks.json` ([#263](https://github.com/seandavi/bioc-infrastructure/issues/263)). New files can still be added
+under those prefixes; nothing should.
+
+To take a file down, with the maintainer's approval:
+
+1. Find its keys in R2. There may be two: `packages/<v>/…`, and `archive.bioconductor.org/packages/<v>/…`, where the packages
+   of most of these releases are.
+2. For each key, find the rule whose prefix covers it in `archive-locks.json` (`archive-osn` for the second kind), and remove it:
+   `npx wrangler r2 bucket lock remove bioc-site --id <id>`
+3. Delete the file from the mirror and every key from R2. Purge every key with `cf_purge_keys`: the edge caches a file under the
+   key it came from, for up to a year. Check that the URL is a 404.
+4. Put all the rules back, and check that they are there:
+   `npx wrangler r2 bucket lock set bioc-site --file archive-locks.json`, then
+   `npx wrangler r2 bucket lock list bioc-site`
+
+`lock set` replaces every rule of the bucket, so a lock on anything else in `bioc-site` belongs in that file too.
+
+<a id="drift"></a>
+
+### The weekly check finds drift
+
+`bioc-reconcile` fails when more than 100 files in R2 differ from the mirror or are missing
+([#477](https://github.com/seandavi/bioc-infrastructure/issues/477)). `sync-<time>.log.differ` and `.missing`, in the unit's
+directory, list them. To upload them from the mirror, purge them and compare again:
+
+```sh
+cd /data/davsean/bioc-ops/bioc-infrastructure/packages/edge
+(set -a; . ./.env; set +a; flock "$XDG_RUNTIME_DIR/bioc-mirror.lock" ./repair-drift.sh sync-<time>.log)
+systemctl --user reset-failed bioc-reconcile.service
+```
+
+It deletes nothing. Close the issue that `bioc-notify` opened once the last line says 0 differences.
+A release up to 3.22 in the list is not drift to repair but damage: find out what changed first.
 
 <a id="change-dns"></a>
 

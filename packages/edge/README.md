@@ -180,6 +180,7 @@ Measured, not projected.
 | **[MIRRORS.md](MIRRORS.md)** | Runbook for mirror operators |
 | `worker/` | The Worker. `node --test worker/test.ts`, no build step |
 | `sync.sh` | Mirror → R2 + purge. `RSYNC_SRC=…` for the delta path, `RECONCILE=1` for drift |
+| `repair-drift.sh` | Uploads and purges what the weekly reconcile found missing or different |
 | `rsync-filter` | **What the mirror includes.** The scope decision, in one file |
 | `gen-manifest.sh` | Publishes `/api/v1/manifest/` |
 | `cutover-diff.sh` | Diffs bioc-dev against production |
