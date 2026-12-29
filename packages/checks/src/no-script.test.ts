@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
-import { withParams } from "./lib.ts";
+import { byMaintainer, withParams } from "./lib.ts";
 
 const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -24,7 +24,7 @@ test("the filter script turns the totals into buttons that filter the table", ()
     addEventListener(type: string, f: () => void) { if (type === "click") this.click = f; },
     replaceWith(other: unknown) { totals = [other as El]; } });
   type El = ReturnType<typeof element>;
-  const rows = [element("tr", { t: "blocked", n: "a4" }), element("tr", { t: "", n: "affy" })];
+  const rows = [element("tr", { t: "blocked", n: "a4", m: "Ann <ann at x.org>" }), element("tr", { t: "", n: "affy", m: "" })];
   let totals: El[] = [element("div", { pick: "blocked" })];
   const byId: Record<string, El> = {};
   const document = {
@@ -34,8 +34,8 @@ test("the filter script turns the totals into buttons that filter the table", ()
   };
   const script = stripTypeScriptTypes(source("./pages/[branch]/[repo]/index.astro").match(/<script>([^]*)<\/script>/)![1])
     .replace(/^\s*import .*$/gm, "").replaceAll("import.meta.env.BASE_URL", '"/"');
-  new Function("document", "location", "history", "withParams", script)(
-    document, { search: "", pathname: "/", hash: "" }, { replaceState() {} }, withParams);
+  new Function("document", "location", "history", "byMaintainer", "withParams", script)(
+    document, { search: "", pathname: "/", hash: "" }, { replaceState() {} }, byMaintainer, withParams);
   assert.equal(totals[0].tag, "button");
   assert.deepEqual(rows.map((r) => r.hidden), [false, false]);
   totals[0].click();

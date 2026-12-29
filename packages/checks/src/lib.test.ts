@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkSections, depsDiff, firstFailure, jobName, landingPage, legacyReport, note, onGatingR, onSite, problems, searchPackages, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, withParams, worst } from "./lib.ts";
+import { byMaintainer, checkSections, depsDiff, firstFailure, jobName, landingPage, legacyReport, maintainers, note, onGatingR, onSite, problems, searchPackages, shortConfig, siblingGroups, sortConfigs, sourceVersions, standing, statusLine, tags, withParams, worst } from "./lib.ts";
 import type { Job, Pkg } from "./lib.ts";
 
 const job = (config: string, check: string, o: Partial<Job> = {}): Job =>
@@ -178,4 +178,12 @@ test("checkSections reads verdicts on the header line or alone below it, worst f
 test("depsDiff puts changed versions first, and changes nothing without a previous pass", () => {
   assert.deepEqual(depsDiff({ b: "2", a: "1" }, { a: "1", b: "1" }).map((d) => [d.name, d.changed]), [["b", true], ["a", false]]);
   assert.deepEqual(depsDiff({ a: "1" }, null), [{ name: "a", v: "1", prev: null, changed: false }]);
+});
+
+test("maintainers: folded lines, and found by name or address, with @ or not", () => {
+  const m = maintainers("Package: a4\nMaintainer: Ann Lee\n        <Ann@x.org>\nURL: https://a.org\n\nPackage: b\nTitle: B\n");
+  assert.deepEqual([...m], [["a4", "Ann Lee <Ann at x.org>"]]);
+  for (const q of ["", "ann lee", "ANN@X.org", "ann@", "@x.org", "ann at x"]) assert.ok(byMaintainer(m.get("a4")!, q), q);
+  assert.ok(!byMaintainer(m.get("a4")!, "bob@x.org"));
+  assert.ok(!byMaintainer("", "ann"));
 });

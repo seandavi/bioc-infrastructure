@@ -59,6 +59,21 @@ export function sourceVersions(text: string): Map<string, string> {
   return out;
 }
 
+// A VIEWS index as package -> maintainer, line breaks folded. Addresses read "name at host", as on
+// bioconductor.org's package pages.
+export function maintainers(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const stanza of text.split(/\r?\n\s*\r?\n/)) {
+    const name = /^Package: *(\S+)/m.exec(stanza)?.[1], who = /^Maintainer:(.*(?:\r?\n[ \t].*)*)/m.exec(stanza)?.[1];
+    if (name && who) out.set(name, who.trim().replace(/\s+/g, " ").replaceAll("@", " at "));
+  }
+  return out;
+}
+
+// Whether a maintainer's name or address contains the text, whatever its case, "@" typed or not.
+export const byMaintainer = (maintainer: string, text: string) =>
+  maintainer.toLowerCase().includes(text.trim().toLowerCase().replace(/\s*@\s*/g, " at ").trimEnd());
+
 // Where bioconductor.org lists a package among one version's repositories: null when it lists it
 // nowhere, undefined when that is not known because an index is missing. The registry can file a
 // package under another repository than bioconductor.org does, so its own is only looked at first.
