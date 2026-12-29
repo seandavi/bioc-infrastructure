@@ -220,9 +220,40 @@ mirror has already lost the files.
 Don't delete the `sync-*.log` files or `sync.uploaded` meanwhile: they are how later runs know what
 is being held.
 
-Releases up to 3.22, `course-packages/` and `help/course-materials/` are never deleted, whatever upstream does: the `P`
+`course-packages/` and `help/course-materials/` are never deleted, whatever upstream does: the `P`
 rules in `packages/edge/rsync-filter`. To remove one of those files, delete it by hand from both the
 mirror and R2.
+
+<a id="frozen-archive"></a>
+
+### Change a file of a release up to 3.22
+
+Don't, except to take down something that must not be served. These releases are closed
+([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)). Since 2026-12-28 the sync leaves them out
+(`packages/edge/rsync-filter`), and R2 refuses to overwrite or delete them for anyone: bucket locks on `bioc-site`, listed in
+`packages/edge/archive-locks.json` ([#263](https://github.com/seandavi/bioc-infrastructure/issues/263)). New files can still be added
+under those prefixes; nothing should.
+
+To take a file down, with the maintainer's approval:
+
+1. Note the id of the rule that covers it in `archive-locks.json`, and remove that one rule:
+   `npx wrangler r2 bucket lock remove bioc-site --id <id>`
+2. Delete the file from the mirror and from R2, and purge it. A release may have a second copy under `archive.bioconductor.org/`.
+3. Put all the rules back, and check that they are there:
+   `npx wrangler r2 bucket lock set bioc-site --file packages/edge/archive-locks.json`, then
+   `npx wrangler r2 bucket lock list bioc-site`
+
+`lock set` replaces every rule of the bucket, so a lock on anything else in `bioc-site` belongs in that file too.
+
+<a id="drift"></a>
+
+### The weekly check finds drift
+
+`bioc-reconcile` fails when more than 100 files in R2 differ from the mirror or are missing
+([#477](https://github.com/seandavi/bioc-infrastructure/issues/477)). Its log names two lists, `sync-<time>.log.differ` and
+`.missing`, and prints a command that uploads them and never deletes. Then purge the same keys with `cf_purge_keys`
+(`packages/edge/cf-purge.sh`), at most 10,000 at a time, since more than that purges the whole zone.
+A release up to 3.22 in the list is not drift to repair but damage: find out what changed first.
 
 <a id="change-dns"></a>
 

@@ -6,6 +6,9 @@
   registry can hold the metadata of releases 1.8 to 3.22, imported from their `VIEWS` files rather
   than the `packages.json` and `DESCRIPTION` files named below, in tables of its own. The archive's
   files and the serving rule are unchanged.
+- **Amended:** 2026-12-28 ([#263](https://github.com/seandavi/bioc-infrastructure/issues/263)): the files are frozen in place, not
+  copied. They stay under the mirror's keys in `bioc-site`; the sync leaves them out, and bucket locks refuse to overwrite or
+  delete them.
 - **Revisits:** [ADR 0016](0016-the-standalone-site-is-the-astro-branch-fed-by-the-registry.md)
   (where old releases' bytes live); applies
   [ADR 0006](0006-old-releases-and-their-checkresults-are-archival.md)

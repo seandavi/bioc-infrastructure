@@ -103,6 +103,7 @@ Two things fall out of this that were not visible from the HTTP crawl:
   already disallows `/checkResults/` so nothing is de-indexed, but maintainers do follow
   these links. Widening scope is a one-line edit to `rsync-filter` if that proves wrong.
 
+  **Frozen 2026-12-28 (#263):** releases ≤3.22 are no longer pulled at all, and are locked in R2.
   **Revisited 2026-08-07 (ADR 0006):** it proved wrong. Releases ≤3.22 are decided archival —
   inert since 2025, nothing left to regenerate — so the churn/cost argument above no longer
   applies to them; only 3.23/3.24 still churn nightly. `rsync-filter` now mirrors `checkResults/`

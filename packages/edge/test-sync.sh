@@ -22,6 +22,8 @@ cat > "$t/bin/rclone" <<'STUB'
 cmd=$1 from="" plain=""
 while (($#)); do
   case $1 in
+    --missing-on-dst) : > "$2" ;;
+    --differ) seq "${DRIFT:-0}" > "$2" ;;
     --files-from) from=$2 ;;
     --header-upload) [[ $2 != *text/plain* ]] || plain=1 ;;
   esac
@@ -126,17 +128,40 @@ if run; then echo "FAIL a dangling packages/release must fail the run"; exit 1; 
 expect "dangling release link" rcat
 rm "$t/src/packages/release"; ln -s 3.24 "$t/src/packages/release"
 
-# 7. Losing the frozen archive deletes nothing; a live release still follows upstream.
+# 7. The frozen archive is out of the sync (#263): upstream's changes, additions and losses there reach neither the
+#    mirror nor R2. Course materials are pulled, and never deleted. A live release follows upstream.
 frozen=(packages/{1.9,2.14,3.0,3.9,3.10,3.19,3.22}/x/PACKAGES checkResults/{1.9,2.14,3.0,3.19,3.22}/x.html
-  help/course-materials/2013/x.pdf packages/json/3.22/x.json books/3.{12,22}/x.html course-packages/x.zip)
+  packages/json/{2.5,3.22}/x.json books/3.{12,22}/x.html)
+kept=(help/course-materials/2013/x.pdf course-packages/x.zip)
 live=(packages/{3.23,3.24,3.30}/x/PACKAGES checkResults/{3.23,3.30}/x.html help/x.html books/3.23/x.html packages/json/3.24/x.json)
-for k in "${frozen[@]}" "${live[@]}"; do mkdir -p "$t/src/${k%/*}"; echo x > "$t/src/$k"; done
+for k in "${frozen[@]}"; do mkdir -p "$t/mirror/${k%/*}"; echo old > "$t/mirror/$k"; done
+for k in "${frozen[@]}" "${kept[@]}" "${live[@]}"; do mkdir -p "$t/src/${k%/*}"; echo changed > "$t/src/$k"; done
+echo new > "$t/src/packages/3.22/new.txt"
 run
-for k in "${frozen[@]}" "${live[@]}"; do rm "$t/src/$k"; done
+expect "changes upstream" copy "${kept[@]}" "${live[@]}"
+expect "changes upstream" delete
+for k in "${frozen[@]}" "${kept[@]}" "${live[@]}" packages/3.22/new.txt; do rm "$t/src/$k"; done
 find "$t/src" -mindepth 1 -type d -empty -delete
 mkdir -p "$t/src/packages/3.24" "$t/src/packages/3.25" # the version links must lead somewhere
 run
-expect "lost archive" delete "${live[@]}"
-for k in "${frozen[@]}"; do [[ -f $t/mirror/$k ]] || { echo "FAIL the mirror lost $k"; exit 1; }; done
+expect "losses upstream" delete "${live[@]}"
+for k in "${frozen[@]}"; do [[ $(cat "$t/mirror/$k") == old ]] || { echo "FAIL the mirror's $k changed"; exit 1; }; done
+for k in "${kept[@]}"; do [[ -f $t/mirror/$k ]] || { echo "FAIL the mirror lost $k"; exit 1; }; done
+
+# 8. A reconcile that finds more than a little drift fails, so that someone is told (#477).
+drift() { DRIFT=$1 run RECONCILE=1 RECONCILE_MAX=2; }
+drift 2 || { echo "FAIL a little drift is not a failure"; cat "$t/stdout"; exit 1; }
+if drift 3; then echo "FAIL drift must fail the reconcile"; exit 1; fi
+grep -q 'differs from the mirror in 3 files' "$t/stdout" || { echo "FAIL the reconcile should say how much"; cat "$t/stdout"; exit 1; }
+
+# 9. Every prefix the filter freezes is locked in R2, and no live one is.
+python3 - "$here/archive-locks.json" "${frozen[@]}" -- "${kept[@]}" "${live[@]}" packages/stats/x packages/3.23/x site/x <<'PY'
+import json, sys
+locks = [r["prefix"] for r in json.load(open(sys.argv[1]))["rules"] if r["enabled"]]
+i = sys.argv.index("--")
+locked = lambda k: any(k.startswith(p) for p in locks)
+bad = [k for k in sys.argv[2:i] if not locked(k)] + [k for k in sys.argv[i + 1:] if locked(k)]
+sys.exit(f"FAIL archive-locks.json is wrong about {bad}" if bad else 0)
+PY
 
 echo "ok"

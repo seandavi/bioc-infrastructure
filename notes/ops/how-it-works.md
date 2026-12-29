@@ -163,7 +163,7 @@ The sync (`bioc-sync`, bioc-edge) runs hourly with up to 10 minutes of random de
 onclappc02 from the operations clone of `main`
 (`/data/davsean/bioc-ops/bioc-infrastructure/packages/edge`). Each run:
 
-1. rsyncs master's docroot into `/data/davsean/bioc-cloudflare/mirror`; <!-- docs-check: ok -->
+1. rsyncs master's docroot into `/data/davsean/bioc-cloudflare/mirror`, without the releases up to 3.22, which are frozen; <!-- docs-check: ok -->
 2. uploads the changed files to R2 and publishes the symlink map;
 3. regenerates the [manifest](https://seandavi.github.io/bioc-infrastructure/mirror-how-to.html);
 4. purges the changed objects from the edge cache on all four hosts.
