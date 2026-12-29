@@ -460,7 +460,7 @@ CSS_LISTING = CSS + """        .column-container {
 # On every page. No date but CHANGED, so the same inputs give the same bytes.
 NOTICE = f"""    <p style="border: solid black 1px; padding: 6px; max-width: 60em; margin-left: auto; margin-right: auto">
         <b>Changed in {CHANGED}:</b> from January {JOIN[:4]} on, these numbers count only requests identified as R.
-        They no longer include browsers, crawlers, <code>curl</code> and automated builds that identify themselves. An
+        They no longer include browsers, crawlers, <code>curl</code> (which Bioconda uses for data packages) and automated builds that identify themselves. An
         address that asks for the same version of a package several times in a day counts as one download.
         <b>Years before {JOIN[:4]} count all visitors</b>, as published at the time.
         Crawlers posing as browsers had made the old numbers far too high for most packages.
