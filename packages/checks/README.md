@@ -7,7 +7,7 @@ static Astro site served from its own Worker, apart from the bioconductor.org bu
 | Page | Path | From |
 |---|---|---|
 | Package search over every branch and repository, and the list of repositories | `/` | every `checks.json`; the search reads `packages.json`, below, in the browser |
-| Repository report: counts, per-platform verdicts, every package × config, with filters kept in the address (`?f=never&q=affy`) | `/{branch}/{repo}/` (`bioc`, `data-annotation`, `data-experiment`, `workflows`, `books`) | `packages/{version}/{repo}/checks.json` |
+| Repository report: counts, per-platform verdicts, every package × config, with filters kept in the address (`?f=never&q=affy&m=name@host`, where `m` is the maintainer's name or email) | `/{branch}/{repo}/` (`bioc`, `data-annotation`, `data-experiment`, `workflows`, `books`) | `packages/{version}/{repo}/checks.json`; maintainers from the registry's `VIEWS` and its newest r-universe snapshot (`/v1/observations`) |
 | Package: why the gate turned the version down and the failed job to open first, what bioconductor.org has and its page there, what the registry published, the gate's decision, the check matrix | `/{branch}/package/{pkg}/` | the same `checks.json`, and bioconductor.org's source `PACKAGES` |
 | One build job: check output by section, build environment against the last passing job, log | `/job/?id={job}` | `/api/v1/jobs/{job}`, `/checks/{job}`, `/builds/{job}`, read in the browser |
 
