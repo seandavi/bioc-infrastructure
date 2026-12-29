@@ -76,7 +76,7 @@ if [[ -n ${RECONCILE:-} ]]; then
   rclone check "$DEST" "r2:$BUCKET" --checksum --checkers 32 \
     --missing-on-dst "$log.missing" --differ "$log.differ" || true
   echo "drift: $(wc -l < "$log.missing") missing on R2, $(wc -l < "$log.differ") differing"
-  echo "re-upload with: rclone copy $DEST r2:$BUCKET --checksum --files-from <(cat $log.missing $log.differ) --no-traverse, then purge them"
+  echo "repair with: flock \$XDG_RUNTIME_DIR/bioc-mirror.lock ./repair-drift.sh $log"
   # A failure, so that bioc-notify files an issue: 22,000 stale files were found
   # and listed two weeks in a row, and nobody was told (#477). A few can be left
   # by a run that failed just before; the next one uploads them.

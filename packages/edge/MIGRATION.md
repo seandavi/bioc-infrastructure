@@ -503,7 +503,7 @@ Weekly is the intent. It is the expensive full comparison — just not the hourl
 bucket-wide `rclone sync` would delete whichever of them it was not told to spare, so the script
 that ran it, `finish-load.sh`, was removed
 ([#412](https://github.com/seandavi/bioc-infrastructure/issues/412)). To put back objects the bucket
-is missing, `RECONCILE=1 ./sync.sh` lists them and prints an `rclone copy` command, which never
+is missing, `RECONCILE=1 ./sync.sh` lists them and names the script that uploads them, `repair-drift.sh`, which never
 deletes. The rest of this section is the reasoning at the time.
 
 The delta path computes what changed *since the last pull*. On an empty or stale bucket

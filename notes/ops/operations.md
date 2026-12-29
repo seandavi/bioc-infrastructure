@@ -236,11 +236,14 @@ under those prefixes; nothing should.
 
 To take a file down, with the maintainer's approval:
 
-1. Note the id of the rule that covers it in `archive-locks.json`, and remove that one rule:
+1. Find its keys in R2. There may be two: `packages/<v>/…`, and `archive.bioconductor.org/packages/<v>/…`, where the packages
+   of most of these releases are.
+2. For each key, find the rule whose prefix covers it in `archive-locks.json` (`archive-osn` for the second kind), and remove it:
    `npx wrangler r2 bucket lock remove bioc-site --id <id>`
-2. Delete the file from the mirror and from R2, and purge it. A release may have a second copy under `archive.bioconductor.org/`.
-3. Put all the rules back, and check that they are there:
-   `npx wrangler r2 bucket lock set bioc-site --file packages/edge/archive-locks.json`, then
+3. Delete the file from the mirror and every key from R2. Purge every key with `cf_purge_keys`: the edge caches a file under the
+   key it came from, for up to a year. Check that the URL is a 404.
+4. Put all the rules back, and check that they are there:
+   `npx wrangler r2 bucket lock set bioc-site --file archive-locks.json`, then
    `npx wrangler r2 bucket lock list bioc-site`
 
 `lock set` replaces every rule of the bucket, so a lock on anything else in `bioc-site` belongs in that file too.
@@ -250,9 +253,16 @@ To take a file down, with the maintainer's approval:
 ### The weekly check finds drift
 
 `bioc-reconcile` fails when more than 100 files in R2 differ from the mirror or are missing
-([#477](https://github.com/seandavi/bioc-infrastructure/issues/477)). Its log names two lists, `sync-<time>.log.differ` and
-`.missing`, and prints a command that uploads them and never deletes. Then purge the same keys with `cf_purge_keys`
-(`packages/edge/cf-purge.sh`), at most 10,000 at a time, since more than that purges the whole zone.
+([#477](https://github.com/seandavi/bioc-infrastructure/issues/477)). `sync-<time>.log.differ` and `.missing`, in the unit's
+directory, list them. To upload them from the mirror, purge them and compare again:
+
+```sh
+cd /data/davsean/bioc-ops/bioc-infrastructure/packages/edge
+(set -a; . ./.env; set +a; flock "$XDG_RUNTIME_DIR/bioc-mirror.lock" ./repair-drift.sh sync-<time>.log)
+systemctl --user reset-failed bioc-reconcile.service
+```
+
+It deletes nothing. Close the issue that `bioc-notify` opened once the last line says 0 differences.
 A release up to 3.22 in the list is not drift to repair but damage: find out what changed first.
 
 <a id="change-dns"></a>

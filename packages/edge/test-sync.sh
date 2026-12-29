@@ -13,7 +13,7 @@ t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/bin" "$t/src" "$t/work" "$t/out"
 
 # sync.sh finds its helpers next to itself, so run a copy beside a stub manifest.
-cp "$here/sync.sh" "$here/cf-purge.sh" "$here/rsync-filter" "$t/work/"
+cp "$here/sync.sh" "$here/repair-drift.sh" "$here/cf-purge.sh" "$here/rsync-filter" "$t/work/"
 printf '#!/bin/sh\n' > "$t/work/gen-manifest.sh"
 
 # Records which keys sync.sh asks rclone to copy and delete; moves nothing.
@@ -145,6 +145,9 @@ find "$t/src" -mindepth 1 -type d -empty -delete
 mkdir -p "$t/src/packages/3.24" "$t/src/packages/3.25" # the version links must lead somewhere
 run
 expect "losses upstream" delete "${live[@]}"
+ln -s 3.24 "$t/src/packages/3.22"; echo gone > "$t/src/packages/3.9"; mkdir -p "$t/src/books"; ln -s nowhere "$t/src/books/3.12"
+run
+expect "a link or a file in place of a release" delete
 for k in "${frozen[@]}"; do [[ $(cat "$t/mirror/$k") == old ]] || { echo "FAIL the mirror's $k changed"; exit 1; }; done
 for k in "${kept[@]}"; do [[ -f $t/mirror/$k ]] || { echo "FAIL the mirror lost $k"; exit 1; }; done
 
@@ -153,6 +156,15 @@ drift() { DRIFT=$1 run RECONCILE=1 RECONCILE_MAX=2; }
 drift 2 || { echo "FAIL a little drift is not a failure"; cat "$t/stdout"; exit 1; }
 if drift 3; then echo "FAIL drift must fail the reconcile"; exit 1; fi
 grep -q 'differs from the mirror in 3 files' "$t/stdout" || { echo "FAIL the reconcile should say how much"; cat "$t/stdout"; exit 1; }
+
+#    repair-drift.sh uploads what such a list names and the mirror has, and deletes nothing.
+rm -f "$t/out/"*; echo x > "$t/mirror/NEWS"; echo x > "$t/mirror/drifted.html"
+printf 'NEWS\ngone.html\n' > "$t/work/sync-1.log.missing"; echo drifted.html > "$t/work/sync-1.log.differ"
+(cd "$t/work" && env PATH="$t/bin:$PATH" OUT="$t/out" CLOUDFLARE_API_TOKEN=test DEST="$t/mirror" ./repair-drift.sh sync-1.log) > "$t/stdout" 2>&1 ||
+  { echo "FAIL repair-drift.sh"; cat "$t/stdout"; exit 1; }
+expect "repair" copy NEWS drifted.html
+expect "repair" plain NEWS
+expect "repair" delete
 
 # 9. Every prefix the filter freezes is locked in R2, and no live one is.
 python3 - "$here/archive-locks.json" "${frozen[@]}" -- "${kept[@]}" "${live[@]}" packages/stats/x packages/3.23/x site/x <<'PY'

@@ -15,21 +15,23 @@
 # first, and the symlinks among them from _symlinks.json: sync.sh publishes the
 # map of the links it finds in the mirror.
 #
+# No trailing slash: with one, only a directory is excluded, and if upstream put a
+# link or a file in its place, rsync would delete the mirror's directory for it.
 # First in this file, because `+ /checkResults/***` below would match earlier.
-- /packages/[12].*/
-- /packages/3.[0-9]/
-- /packages/3.1[0-9]/
-- /packages/3.2[0-2]/
-- /checkResults/[12].*/
-- /checkResults/3.[0-9]/
-- /checkResults/3.1[0-9]/
-- /checkResults/3.2[0-2]/
-- /packages/json/[12].*/
-- /packages/json/3.[0-9]/
-- /packages/json/3.1[0-9]/
-- /packages/json/3.2[0-2]/
-- /books/3.1[0-9]/
-- /books/3.2[0-2]/
+- /packages/[12].*
+- /packages/3.[0-9]
+- /packages/3.1[0-9]
+- /packages/3.2[0-2]
+- /checkResults/[12].*
+- /checkResults/3.[0-9]
+- /checkResults/3.1[0-9]
+- /checkResults/3.2[0-2]
+- /packages/json/[12].*
+- /packages/json/3.[0-9]
+- /packages/json/3.1[0-9]
+- /packages/json/3.2[0-2]
+- /books/3.1[0-9]
+- /books/3.2[0-2]
 
 # --- course materials: never deleted ------------------------------------------
 #
