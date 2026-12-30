@@ -30,7 +30,8 @@ A web page's path to a user:
 
 - **Production:** the `astro` branch → GitHub Actions → `site/<id>/` in `bioc-site`, then the
   `site/latest` pointer → Worker.
-- **Dev:** the same, into `bioc-web`, with the `site/dev` pointer.
+- **Dev:** the same, into `bioc-web`, with the `site/dev` pointer, for the package pages. The content
+  pages come from [the content Worker](#content-worker) first.
 
 So in production, packages and web pages share a bucket, and the key the site build CI holds for it can
 also write and delete packages. Dev keeps them apart.
@@ -49,6 +50,7 @@ buckets.
 | Mirror and archive (binding `ARCHIVE`) | `bioc-site` | `bioc-site`, read only |
 | Registry's repositories (binding `REGISTRY`) | not bound: Linux binaries proxy to registry-next | `bioc-registry`, read only: [package-file pointers](#package-file-pointers) |
 | Build pointer | `site/latest` | `site/dev` |
+| Content pages (binding `CONTENT`) | not bound: from the build | the [content Worker](#content-worker) `bioc-content-dev` |
 | Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
 | Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)) |
 | `/checks/` | a mirror path like any other | the `checks/` keys |
@@ -59,6 +61,34 @@ buckets.
 Production binds one bucket as `BUCKET`; `SITE` and `ARCHIVE` both fall back to it. Which binding
 a key is read from is decided by the key itself (`inSiteBucket`): `site/`, `checks/` and
 `_routes.json` from `SITE`, everything else from `ARCHIVE`.
+
+<a id="content-worker"></a>
+
+## The content Worker (dev)
+
+`bioc-content-dev` is an assets-only Worker that holds the content build (Astro,
+`build.format: 'file'`). The dev Worker reaches it through the service binding `CONTENT`.
+
+The **package build**, the full build at `site/<id>/`, owns `/packages/`, `/next/`, `/pagefind/`,
+`/help/search`, `/developers/help_wanted`, `/developers/new_packages` and `/sitemap*.xml`.
+`/checks/`, the registry's files, download statistics, previews, redirects and `/robots.txt` are
+handled as before. Every other path is asked of `CONTENT` first, ahead of the edge cache
+(`contentPath` in `src/keys.ts`):
+
+- `x/index.html` is asked as `x/` and `x.html` as `x`, the forms it answers with 200. The method,
+  `If-None-Match`, `If-Modified-Since` and `Range` are passed on; it ignores `Range`.
+- A 200, 206 or 304 is the response, with this Worker's `Cache-Control` and content type rules and
+  `x-bioc-build: content`.
+- Anything else, or an error, falls through to the package build. That is still a full build, so a page
+  deleted from the content stays visible on dev until the package build stops making content pages.
+- `/bioc-version` and `/bioc-devel-version` stay with the package build, whose copies
+  `/packages/release/` and `/packages/devel/` follow.
+
+Pinning a build in `_routes.json` does not roll back content pages. For those, deploy an earlier version
+of `bioc-content-dev`.
+
+Its responses are never put in the edge cache, and a 404 for a path it was asked for is not cached
+either: for about 30 seconds after it deploys, requests get a mix of the old and new version.
 
 `bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
 block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes it from
@@ -74,7 +104,7 @@ block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes 
 | `_routes.json` | the maintainer, to pin a build | Optional. `{"build": "<id>", "prefixes": ["/"]}` pins a build, the rollback. `"build": "latest"` follows `site/dev`. Read at most once a minute per isolate. |
 | `checks/…` | `packages/checks/publish.sh` | Served at `/checks/…`, mapped onto `checks/` as a path is onto a build. Overwritten in place on every publish (`rclone sync`), so never put in the edge cache: `Cache-Control: public, max-age=300, s-maxage=3600`. |
 
-Nothing else in this bucket is read. A request that matches no build key, is not an archived
+Nothing else in this bucket is read. A request that the content Worker does not answer and that matches no build key, is not an archived
 release and is not a registry repository file (from `bioc-registry`, below) is a 404 that can be
 seen
 ([ADR 0016](../adr/0016-the-standalone-site-is-the-astro-branch-fed-by-the-registry.md)).

@@ -26,6 +26,8 @@ import {
   requestKeys,
   probeKeys,
   checksKeys,
+  contentPath,
+  contentResponse,
   siteConfig,
   inSiteBucket,
   withNoindex,
@@ -78,6 +80,8 @@ interface Env {
   NOTIFY_URL?: string;
   /** registry-next's bucket, read only (dev: SiteConfig.registry). */
   REGISTRY?: R2Bucket;
+  /** The assets-only Worker holding the content build (dev: contentPath). */
+  CONTENT?: Fetcher;
 }
 
 /** The binding a key is read from: see inSiteBucket. Production has only BUCKET. */
@@ -373,6 +377,17 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     return book;
   }
 
+  // Content pages come from their own Worker, ahead of the edge cache: a copy
+  // there of the package build's page would shadow them.
+  const asked = env.CONTENT ? contentPath(path) : null;
+  if (asked) {
+    const res = await fromContent(req, env.CONTENT!, url.origin + asked, path);
+    if (res) {
+      log(env, ctx, req, res.status, "CONTENT", res, t0);
+      return res;
+    }
+  }
+
   // Bindings bypass the edge HTTP cache entirely, so without this every
   // request is a billed Class B op against R2. Range requests skip the
   // cache to keep the 206 path simple.
@@ -414,7 +429,8 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   }
   // After the positive lookup, so a real file cached since always wins.
   const negUrl = cacheUrl(url.origin, notFoundCacheKey(path, sha));
-  if (!ranged) {
+  // Not for a path the content Worker was asked for: the page may be new there.
+  if (!ranged && !asked) {
     const miss = await cache.match(negUrl);
     if (miss) {
       log(env, ctx, req, 404, "HIT", miss, t0);
@@ -444,14 +460,34 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     ctx.waitUntil(cache.put(cacheUrl(url.origin, key), slash ? res : res.clone()));
   }
   if (slash) return slashRedirect(env, ctx, req, url, t0);
-  // A final 404: nothing matched, no listing, no package redirect.
+  // A final 404: nothing matched, no listing, no package redirect. Not kept for
+  // a path the content Worker was asked for: its miss may last only as long as
+  // its deployment takes to reach every location.
   if (!key && res.status === 404 && req.method === "GET" && !ranged) {
     res = new Response(res.body, res);
-    res.headers.set("cache-control", `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
-    ctx.waitUntil(cache.put(negUrl, res.clone()));
+    res.headers.set("cache-control", asked ? "no-store" : `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
+    if (!asked) ctx.waitUntil(cache.put(negUrl, res.clone()));
   }
   log(env, ctx, req, res.status, ranged ? "RANGE" : "MISS", res, t0, size ?? null);
   return res;
+}
+
+/** The content Worker's answer for `url`, or null to serve the path from the buckets. */
+async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | null> {
+  const headers = new Headers();
+  for (const h of ["if-none-match", "if-modified-since", "range"]) {
+    const v = req.headers.get(h);
+    if (v !== null) headers.set(h, v);
+  }
+  try {
+    // manual: a followed 307 would answer a slashless directory URL in place.
+    const up = await content.fetch(url, { method: req.method, headers, redirect: "manual" });
+    const res = contentResponse(path, up);
+    if (!res) await up.body?.cancel();
+    return res;
+  } catch {
+    return null;
+  }
 }
 
 /**

@@ -22,9 +22,10 @@
 # The site build.
 200	text/html	/
 200	text/html	/packages/release/bioc/html/BiocGenerics.html
-200	application/yaml	/config.yaml
 200	text/plain	/bioc-version
 200	text/plain	/bioc-devel-version
+# The content build (bioc-content-dev), or the site build behind it.
+200	text/html	/about/
 # Redirects: the table, a slashless directory, a package short URL.
 301	/help/	/docs/
 302	/checks/	/checks

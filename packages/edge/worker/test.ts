@@ -50,6 +50,8 @@ import {
   requestKeys,
   probeKeys,
   checksKeys,
+  contentPath,
+  contentResponse,
   withNoindex,
   ROBOTS_DISALLOW_ALL,
   type Redirects,
@@ -366,7 +368,7 @@ test("raw-results/ and its builder directories list, in production and dev (issu
 });
 
 /** The Worker itself, over a fake R2 bucket and edge cache. Node lacks `cloudflare:workers` and wants an attribute on JSON imports. */
-async function workerOver(objects: Record<string, string>) {
+async function workerOver(objects: Record<string, string>, bindings: Record<string, unknown> = {}) {
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export class WorkflowEntrypoint {}", shortCircuit: true };
@@ -379,7 +381,13 @@ async function workerOver(objects: Record<string, string>) {
 
   const lists: string[] = [];
   const BUCKET = {
-    get: async (key: string) => (key in objects ? { text: async () => objects[key], json: async () => JSON.parse(objects[key]) } : null),
+    get: async (key: string) =>
+      key in objects
+        ? {
+            text: async () => objects[key], json: async () => JSON.parse(objects[key]),
+            body: objects[key], size: objects[key].length, httpEtag: '"r2"', uploaded: new Date(0), writeHttpMetadata() {},
+          }
+        : null,
     head: async () => null,
     list: async ({ prefix }: { prefix: string }) => {
       lists.push(prefix);
@@ -396,7 +404,7 @@ async function workerOver(objects: Record<string, string>) {
   const send = async (path: string, init?: RequestInit) => {
     const pending: Promise<unknown>[] = [];
     const ctx = { waitUntil: (p: Promise<unknown>) => void pending.push(p) } as unknown as ExecutionContext;
-    const res = await worker.fetch(new Request(`https://bioconductor.org${path}`, init), { BUCKET } as never, ctx);
+    const res = await worker.fetch(new Request(`https://bioconductor.org${path}`, init), { BUCKET, ...bindings } as never, ctx);
     await Promise.all(pending);
     return res;
   };
@@ -434,6 +442,101 @@ test("the Worker corrects a cached .dcf's type, and a slashless listing fills th
   assert.equal(page.status, 200);
   assert.match(await page.text(), /checksrc-out\.txt/);
   assert.deepEqual(lists, [`${dir}nebbiolo2/`], "one LIST, for the first request");
+});
+
+test("contentPath: the address the assets Worker answers 200, or null for the package build's paths", () => {
+  for (const [path, asked] of [
+    ["/", "/"],
+    ["/index.html", "/"],
+    ["/about/", "/about/"],
+    ["/about/index.html", "/about/"],
+    ["/about", "/about"],
+    ["/x/foo.html", "/x/foo"],
+    ["/x/foo", "/x/foo"],
+    ["/config.yaml", "/config.yaml"],
+    ["/help/", "/help/"],
+    ["/help/searching/", "/help/searching/"],
+    ["/nextflow/", "/nextflow/"],
+    ["/checkResults/", "/checkResults/"],
+    // Encoded per segment, the assets Worker's canonical form.
+    ["/a b/c?#%41.png", "/a%20b/c%3F%23%2541.png"],
+  ]) assert.equal(contentPath(path), asked, path);
+  for (const path of [
+    "/packages", "/packages/", "/packages/release/bioc/html/limma.html", "/next", "/next/", "/next.html",
+    "/pagefind/pagefind.js", "/help/search", "/help/search/", "/help/search.html", "/help/search/index.html",
+    "/developers/help_wanted/", "/developers/new_packages.html", "/developers/new_packages/x",
+    "/sitemap.xml", "/sitemap-0.xml", "/sitemap-index.xml", "/robots.txt",
+    "/bioc-version", "/bioc-devel-version",
+    "/x/../packages/limma", "/./about/", "/about/...html", "/about/..html", "/about/.html",
+  ]) assert.equal(contentPath(path), null, path);
+});
+
+test("contentResponse: only 200, 206 and 304, with our cache rule and type", async () => {
+  for (const status of [301, 302, 307, 404, 412, 416, 500]) assert.equal(contentResponse("/about/", new Response(null, { status })), null, `${status}`);
+  const upstream = "public, max-age=0, must-revalidate";
+  const page = contentResponse("/about/", new Response("page", { headers: { "content-type": "text/html", etag: '"c"', "cache-control": upstream } }))!;
+  assert.equal(page.status, 200);
+  assert.equal(await page.text(), "page");
+  assert.equal(page.headers.get("cache-control"), "public, max-age=300, s-maxage=31536000");
+  assert.equal(page.headers.get("content-type"), "text/html");
+  assert.equal(page.headers.get("etag"), '"c"');
+  assert.equal(page.headers.get("x-bioc-build"), "content");
+  // The assets Worker names no type for an extensionless file.
+  const version = contentResponse("/bioc-version", new Response(new Blob(["3.24"])))!;
+  assert.equal(version.headers.get("content-type"), "text/plain; charset=utf-8");
+  assert.equal(contentResponse("/bioc-version", new Response(null, { status: 304 }))!.headers.get("content-type"), null);
+  assert.equal(contentResponse("/x.svg", new Response("s", { status: 206 }))!.status, 206);
+});
+
+test("the Worker asks CONTENT before the buckets, and never caches its answer or its miss", async (t) => {
+  t.mock.method(console, "log", () => {}); // the access log
+  const asked: string[] = [];
+  let answer: () => Response = () => new Response("content", { headers: { "content-type": "text/html" } });
+  const CONTENT = {
+    fetch: async (url: string, init: RequestInit) => {
+      assert.equal(init.redirect, "manual");
+      asked.push(`${init.method} ${new URL(url).pathname} ${new Headers(init.headers).get("range") ?? ""}`.trim());
+      return answer();
+    },
+  };
+  const objects = { "site/dev": "abc123", "site/abc123/about/index.html": "build" };
+  const { send, cache } = await workerOver(objects, { SITE_ENV: "dev", CONTENT });
+  const put = t.mock.method(cache, "put");
+
+  const page = await send("/about/index.html", { headers: { range: "bytes=0-1" } });
+  assert.equal(await page.text(), "content");
+  assert.equal(page.headers.get("x-bioc-build"), "content");
+  assert.equal(page.headers.get("x-robots-tag"), "noindex");
+  assert.deepEqual(asked, ["GET /about/ bytes=0-1"]);
+  await send("/about/");
+  assert.equal(put.mock.callCount(), 0, "a CONTENT answer is not put in the edge cache");
+
+  // A miss there, a redirect there or a failure there: the build, as before.
+  for (const miss of [
+    () => new Response(null, { status: 404 }),
+    () => new Response(null, { status: 307, headers: { location: "/about/" } }),
+    (): Response => { throw new Error("unreachable"); },
+  ]) {
+    answer = miss;
+    const slash = await send("/about", { method: "HEAD" });
+    assert.equal(slash.status, 302);
+    assert.equal(slash.headers.get("location"), "/about/");
+  }
+  answer = () => new Response(null, { status: 404 });
+  const gone = await send("/new-page/");
+  assert.equal(gone.status, 404);
+  assert.equal(gone.headers.get("cache-control"), "no-store");
+  // A 404 cached before the content Worker was asked must not hide its miss either.
+  const match = t.mock.method(cache, "match", async (u: string) => (String(u).includes("_404/") ? new Response("old", { status: 404 }) : undefined));
+  assert.notEqual(await (await send("/new-page/")).text(), "old");
+  match.mock.restore();
+  assert.equal(put.mock.callCount(), 0, "nor is a 404 for a path it was asked for");
+
+  // The package build's paths are not asked, and their 404s are cached as before.
+  asked.length = 0;
+  assert.equal((await send("/next/nothing/")).status, 404);
+  assert.deepEqual(asked, []);
+  assert.equal(put.mock.callCount(), 1);
 });
 
 test("renderIndex links absolutely and sorts", () => {

@@ -880,6 +880,43 @@ export function checksKeys(path: string): string[] | null {
   return m ? buildKeys(m[1] ?? "", "checks/") : null;
 }
 
+/** Directories the package build owns, not the content Worker (issue #478), each with its slashless form. */
+const PACKAGE_BUILD = ["/packages", "/next", "/pagefind", "/help/search", "/developers/help_wanted", "/developers/new_packages"];
+
+/**
+ * What to ask the content Worker (the CONTENT binding) for, or null when the
+ * path is not its. Encoded, and in the form an assets-only Worker answers with
+ * 200 rather than 307: `x/index.html` is `x/`, `x.html` is `x`. The content
+ * build's sitemap lacks the package pages, so sitemaps stay with the package
+ * build too.
+ */
+export function contentPath(path: string): string | null {
+  // As buildKeys: dot segments are only probes, and the URL we build would collapse them.
+  // Checked after the rewrite too: `...html` would become one, and `.html` a directory.
+  const p = path.replace(/\/index\.html$/, "/").replace(/\.html$/, "");
+  if (path.endsWith("/.html") || [path, p].some((x) => x.split("/").some((s) => s === "." || s === ".."))) return null;
+  // The version files must agree with /packages/release/ and devel/, which follow the package build's (liveLinks).
+  if (p === "/robots.txt" || VERSION_FILES.has(p.slice(1)) || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
+  if (PACKAGE_BUILD.some((d) => p === d || p.startsWith(`${d}/`))) return null;
+  return p.split("/").map(encodeURIComponent).join("/");
+}
+
+/**
+ * The content Worker's answer as ours, or null to serve the path from the
+ * buckets: a miss, a redirect or an error there. Never for the edge cache: for
+ * about 30 s a deployment answers from a mix of the old and new version.
+ */
+export function contentResponse(path: string, res: Response): Response | null {
+  if (res.status !== 200 && res.status !== 206 && res.status !== 304) return null;
+  const out = new Response(res.body, res);
+  const key = path.slice(1);
+  // A 304 names no type, and a guess would replace the one the client has stored.
+  if (res.status !== 304) out.headers.set("content-type", servedType(key, res.headers.get("content-type")));
+  out.headers.set("cache-control", cacheControl(key));
+  out.headers.set("x-bioc-build", "content");
+  return out;
+}
+
 /** robots.txt for a deployment that must not be indexed. */
 export const ROBOTS_DISALLOW_ALL = "User-agent: *\nDisallow: /\n";
 
