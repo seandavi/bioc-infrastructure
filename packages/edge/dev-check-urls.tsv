@@ -24,9 +24,8 @@
 200	text/html	/packages/release/bioc/html/BiocGenerics.html
 200	text/plain	/bioc-version
 200	text/plain	/bioc-devel-version
-# The content build (bioc-content-dev). The site build stores this file as application/yaml, so
-# text/yaml shows that the content Worker answered.
-200	text/yaml	/config.yaml
+# The content build (bioc-content-dev), or the site build behind it.
+200	text/html	/about/
 # Redirects: the table, a slashless directory, a package short URL.
 301	/help/	/docs/
 302	/checks/	/checks

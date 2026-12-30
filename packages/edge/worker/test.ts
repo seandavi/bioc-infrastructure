@@ -454,7 +454,6 @@ test("contentPath: the address the assets Worker answers 200, or null for the pa
     ["/x/foo.html", "/x/foo"],
     ["/x/foo", "/x/foo"],
     ["/config.yaml", "/config.yaml"],
-    ["/bioc-version", "/bioc-version"],
     ["/help/", "/help/"],
     ["/help/searching/", "/help/searching/"],
     ["/nextflow/", "/nextflow/"],
@@ -467,7 +466,8 @@ test("contentPath: the address the assets Worker answers 200, or null for the pa
     "/pagefind/pagefind.js", "/help/search", "/help/search/", "/help/search.html", "/help/search/index.html",
     "/developers/help_wanted/", "/developers/new_packages.html", "/developers/new_packages/x",
     "/sitemap.xml", "/sitemap-0.xml", "/sitemap-index.xml", "/robots.txt",
-    "/x/../packages/limma", "/./about/",
+    "/bioc-version", "/bioc-devel-version",
+    "/x/../packages/limma", "/./about/", "/about/...html", "/about/..html", "/about/.html",
   ]) assert.equal(contentPath(path), null, path);
 });
 
@@ -525,7 +525,11 @@ test("the Worker asks CONTENT before the buckets, and never caches its answer or
   answer = () => new Response(null, { status: 404 });
   const gone = await send("/new-page/");
   assert.equal(gone.status, 404);
-  assert.equal(gone.headers.get("cache-control"), null);
+  assert.equal(gone.headers.get("cache-control"), "no-store");
+  // A 404 cached before the content Worker was asked must not hide its miss either.
+  const match = t.mock.method(cache, "match", async (u: string) => (String(u).includes("_404/") ? new Response("old", { status: 404 }) : undefined));
+  assert.notEqual(await (await send("/new-page/")).text(), "old");
+  match.mock.restore();
   assert.equal(put.mock.callCount(), 0, "nor is a 404 for a path it was asked for");
 
   // The package build's paths are not asked, and their 404s are cached as before.

@@ -892,10 +892,11 @@ const PACKAGE_BUILD = ["/packages", "/next", "/pagefind", "/help/search", "/deve
  */
 export function contentPath(path: string): string | null {
   // As buildKeys: dot segments are only probes, and the URL we build would collapse them.
-  const segs = path.split("/");
-  if (segs.some((s) => s === "." || s === "..")) return null;
+  // Checked after the rewrite too: `...html` would become one, and `.html` a directory.
   const p = path.replace(/\/index\.html$/, "/").replace(/\.html$/, "");
-  if (p === "/robots.txt" || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
+  if (path.endsWith("/.html") || [path, p].some((x) => x.split("/").some((s) => s === "." || s === ".."))) return null;
+  // The version files must agree with /packages/release/ and devel/, which follow the package build's (liveLinks).
+  if (p === "/robots.txt" || VERSION_FILES.has(p.slice(1)) || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
   if (PACKAGE_BUILD.some((d) => p === d || p.startsWith(`${d}/`))) return null;
   return p.split("/").map(encodeURIComponent).join("/");
 }

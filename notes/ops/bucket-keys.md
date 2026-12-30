@@ -31,7 +31,7 @@ A web page's path to a user:
 - **Production:** the `astro` branch → GitHub Actions → `site/<id>/` in `bioc-site`, then the
   `site/latest` pointer → Worker.
 - **Dev:** the same, into `bioc-web`, with the `site/dev` pointer, for the package pages. The content
-  pages come from [the content Worker](#content-worker), not from a bucket.
+  pages come from [the content Worker](#content-worker) first.
 
 So in production, packages and web pages share a bucket, and the key the site build CI holds for it can
 also write and delete packages. Dev keeps them apart.
@@ -79,7 +79,13 @@ handled as before. Every other path is asked of `CONTENT` first, ahead of the ed
   `If-None-Match`, `If-Modified-Since` and `Range` are passed on; it ignores `Range`.
 - A 200, 206 or 304 is the response, with this Worker's `Cache-Control` and content type rules and
   `x-bioc-build: content`.
-- Anything else, or an error, falls through to the package build.
+- Anything else, or an error, falls through to the package build. That is still a full build, so a page
+  deleted from the content stays visible on dev until the package build stops making content pages.
+- `/bioc-version` and `/bioc-devel-version` stay with the package build, whose copies
+  `/packages/release/` and `/packages/devel/` follow.
+
+Pinning a build in `_routes.json` does not roll back content pages. For those, deploy an earlier version
+of `bioc-content-dev`.
 
 Its responses are never put in the edge cache, and a 404 for a path it was asked for is not cached
 either: for about 30 seconds after it deploys, requests get a mix of the old and new version.
@@ -93,7 +99,7 @@ block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes 
 | Key | Written by | What the Worker does with it |
 |---|---|---|
 | `site/<id>/…` | the site build CI (`astro` branch of seandavi/bioconductor.org), once per build | Serves it. A URL path maps to `site/<id>/<path>.html`, then `site/<id>/<path>/index.html` (Astro `build.format: 'file'`); a path with an extension maps to itself. A build prefix is never rewritten. |
-| `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. Served at `/bioc-version` and `/bioc-devel-version` as `text/plain` when the content Worker has no copy of its own; production serves the mirror's copies there instead. |
+| `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. Served at `/bioc-version` and `/bioc-devel-version` as `text/plain`; production serves the mirror's copies there instead. |
 | `site/dev` | the site build CI, after every key of the build is written | Text: one build id; surrounding whitespace is ignored. The build that `"build": "latest"` serves. Read at most once a minute per isolate. |
 | `_routes.json` | the maintainer, to pin a build | Optional. `{"build": "<id>", "prefixes": ["/"]}` pins a build, the rollback. `"build": "latest"` follows `site/dev`. Read at most once a minute per isolate. |
 | `checks/…` | `packages/checks/publish.sh` | Served at `/checks/…`, mapped onto `checks/` as a path is onto a build. Overwritten in place on every publish (`rclone sync`), so never put in the edge cache: `Cache-Control: public, max-age=300, s-maxage=3600`. |
