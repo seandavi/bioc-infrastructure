@@ -4,6 +4,9 @@ The bioc-infrastructure platform: `packages/registry`, `packages/edge`, `package
 `packages/health` and the documentation site `packages/docs`. `README.md` maps the repository;
 each package's own `AGENTS.md` or `README.md` covers that package. These rules apply everywhere.
 
+- **Checks:** `just check` at the root runs the commands of every package's test workflow, and
+  `just <package>` runs one (`just install` once). The shell tests need Linux; the `justfile` header
+  lists the tools.
 - **Work in a git worktree**, never in the main checkout, and never in the operations clone at
   `/data/davsean/bioc-ops/bioc-infrastructure`, which production units run from. That clone follows
   `main` by itself, so **merging a change to `packages/edge` or `packages/traffic` scripts or units
