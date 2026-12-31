@@ -98,7 +98,11 @@
       ],
       // The content build, an assets-only Worker (issue #478). Content pages are
       // asked of it first (contentPath in src/keys.ts).
-      "services": [{ "binding": "CONTENT", "service": "bioc-content-dev" }],
+      "services": [
+        { "binding": "CONTENT", "service": "bioc-content-dev" },
+        // The checks pages, at /checks/ (packages/checks).
+        { "binding": "CHECKS", "service": "bioc-checks" }
+      ],
       "analytics_engine_datasets": [{ "binding": "LOGS", "dataset": "bioc_site_dev_requests_v1" }],
       "vars": { "SITE_ENV": "dev", "NOT_FOUND_KEY": "help/404/index.html" }
     }

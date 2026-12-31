@@ -1,5 +1,4 @@
 ---
-import { builtAt } from "../data.ts";
 import { SITE } from "../lib.ts";
 // live: the page reads its data in the browser, so the time of the build says nothing about it.
 interface Props { title: string; branch?: string; live?: boolean }
@@ -18,12 +17,17 @@ const base = import.meta.env.BASE_URL;
   <header class="top">
     <a class="brand" href={base}>bioc <span>/checks</span></a>
     {branch && <nav><a href={`${base}${branch}/bioc/`}>Software</a><a href={`${base}${branch}/data-experiment/`}>Experiment data</a><a href={`${base}${branch}/data-annotation/`}>Annotation</a><a href={`${base}${branch}/workflows/`}>Workflows</a><a href={`${base}${branch}/books/`}>Books</a></nav>}
-    <span class="pilot">pilot · {live ? "live from the registry" : `report refreshed ${builtAt.slice(0, 16).replace("T", " ")} UTC`}</span>
+    <span class="pilot">pilot · {live ? "live from the registry" : <a id="built" href={`${base}built.txt`}>when refreshed</a>}</span>
   </header>
   <main><slot /></main>
   <footer>Data: bioc-registry-next <code>checks.json</code> and <code>/api/v1/jobs</code>. Builds by r-universe. Older releases, GPU and long tests: <a href={`${SITE}/checkResults/`}>legacy build reports</a>.</footer>
 </body>
 </html>
+<script>
+  // Kept out of the HTML: a time in it would change, and upload, every page on every build.
+  const built = document.getElementById("built");
+  if (built) fetch(`${import.meta.env.BASE_URL}built.txt`).then(async (r) => { if (r.ok) built.textContent = `report refreshed ${(await r.text()).trim()}`; }).catch(() => {});
+</script>
 <style is:global>
   :root {
     --bg: #FAFAF7; --fg: #15171C; --muted: #6B6E68; --line: #E2E2DC; --card: #fff;

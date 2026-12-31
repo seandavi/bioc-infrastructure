@@ -25,7 +25,8 @@ import {
   buildKeys,
   requestKeys,
   probeKeys,
-  checksKeys,
+  isChecksPath,
+  checksResponse,
   contentPath,
   contentResponse,
   siteConfig,
@@ -80,6 +81,8 @@ interface Env {
   NOTIFY_URL?: string;
   /** registry-next's bucket, read only (dev: SiteConfig.registry). */
   REGISTRY?: R2Bucket;
+  /** The assets-only Worker holding the checks pages (dev). */
+  CHECKS?: Fetcher;
   /** The assets-only Worker holding the content build (dev: contentPath). */
   CONTENT?: Fetcher;
 }
@@ -259,15 +262,11 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   }
   if (linux) return linuxBinary(req, env, ctx, linux, t0);
 
-  // The checks pages (packages/checks publishes them under checks/). Rewritten
-  // in place on every publish and never purged, so kept out of the edge cache
-  // with a TTL, as for stats.
-  const ck = cfg.checks ? checksKeys(path) : null;
-  if (ck) {
-    const { res, key, size } = await fromR2(req, env, ck);
-    if (needsSlash(path, key)) return slashRedirect(env, ctx, req, url, t0);
-    if (key) res.headers.set("cache-control", "public, max-age=300, s-maxage=3600");
-    log(env, ctx, req, res.status, "MISS", res, t0, size ?? null);
+  // The checks pages (packages/checks), from their own Worker at the same path.
+  // Never in the edge cache: a deployment there does not purge it.
+  if (env.CHECKS && isChecksPath(path)) {
+    const res = checksResponse(await env.CHECKS.fetch(url.href, assetsInit(req)).catch(() => new Response("Bad Gateway", { status: 502 })));
+    log(env, ctx, req, res.status, "CHECKS", res, t0);
     return res;
   }
 
@@ -472,16 +471,21 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   return res;
 }
 
-/** The content Worker's answer for `url`, or null to serve the path from the buckets. */
-async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | null> {
+/** What to pass on of a request to an assets-only Worker. */
+function assetsInit(req: Request): RequestInit {
   const headers = new Headers();
   for (const h of ["if-none-match", "if-modified-since", "range"]) {
     const v = req.headers.get(h);
     if (v !== null) headers.set(h, v);
   }
+  // manual: a followed 307 would answer a slashless directory URL in place.
+  return { method: req.method, headers, redirect: "manual" };
+}
+
+/** The content Worker's answer for `url`, or null to serve the path from the buckets. */
+async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | null> {
   try {
-    // manual: a followed 307 would answer a slashless directory URL in place.
-    const up = await content.fetch(url, { method: req.method, headers, redirect: "manual" });
+    const up = await content.fetch(url, assetsInit(req));
     const res = contentResponse(path, up);
     if (!res) await up.body?.cancel();
     return res;

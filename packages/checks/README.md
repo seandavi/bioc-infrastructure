@@ -2,7 +2,8 @@
 
 Build and check result pages for Bioconductor, built from registry-next's data
 ([#242](https://github.com/seandavi/bioc-infrastructure/issues/242)). **Status: pilot.** It is a
-static Astro site served from its own Worker, apart from the bioconductor.org build.
+static Astro site served from its own Worker, apart from the bioconductor.org build. Paths below are
+under `/checks`.
 
 | Page | Path | From |
 |---|---|---|
@@ -39,44 +40,33 @@ fails the build, and the pages published before it stay up.
 | `src/lib.test.ts` | `node:test` for `lib.ts` |
 | `src/index-page.test.ts` | `node:test` for the front page's search script, run against a stub of the page |
 | `src/no-script.test.ts` | `node:test`: no page has a control that needs a script to work, and the filter script turns the totals into buttons |
-| `publish.sh`, `check-base.sh` | build for `/checks/` and publish to a site bucket ([below](#publishing-to-the-site-bucket)) |
+| `build.sh`, `check-base.sh` | the build for one path, and the check that no link escapes it ([below](#deploying)) |
 
 ## Development
 
 ```bash
 npm ci
-npm test            # lib.ts, the page scripts, publish.sh; no network
+npm test            # lib.ts and the page scripts; no network
 npm run build       # fetches checks.json for release and devel: ~7,000 pages in ~10 s
-npx astro preview
+npx wrangler dev
 ```
 
 ## Deploying
 
-Manual, by the maintainer, as every Worker here: `npm run build && npx wrangler deploy`
-(Worker `bioc-checks`, static assets only). The pages show the data as of the build, which the
-header states; rebuild to refresh. ponytail: no scheduled rebuild yet. Add one, or rebuild on
-registry events, when the pages have readers.
+Cloudflare Workers Builds deploys the `bioc-checks` Worker, which holds only these files: on a merge to
+`main` that changes this folder, and when registry-next dispatches `checks-publish.yml` (a release or
+devel revision moved, at most hourly, and at least every 6 hours;
+[#327](https://github.com/seandavi/bioc-infrastructure/issues/327)). A branch that changes this folder
+gets a preview at `https://<branch>-bioc-checks.seandavi.workers.dev/checks/`.
 
-## Publishing to the site bucket
+dev.bioconductor.org serves the pages at `/checks/`, through a service binding.
 
-The dev environment of bioconductor.org serves these pages at `/checks/`, from the `checks/` keys
-of its bucket ([bucket key contract](https://github.com/seandavi/bioc-infrastructure/blob/main/notes/ops/bucket-keys.md)).
+**The path is one setting.** `CHECKS_BASE` (default `/checks`) is the path in every link and the folder
+in `dist/`. `build.sh` fails if a link escapes it. To serve the pages somewhere else, change it there,
+and `isChecksPath` in `packages/edge/worker/src/keys.ts`, `BUILT` in the workflow and the package pages'
+links (`checksUrl` in the site repository).
 
-```bash
-CHECKS_BUCKET=bioc-web ./publish.sh     # or: npm run publish:checks
-```
-
-`publish.sh` builds with `CHECKS_BASE=/checks` (Astro `base`; every link goes through
-`import.meta.env.BASE_URL`), runs `check-base.sh` to fail on any link that escapes `/checks/`,
-then `rclone sync --checksum dist/ <remote>:$CHECKS_BUCKET/checks/`. The prefix is overwritten
-in place, and pages the build no longer has are deleted. It refuses to run when `CHECKS_BUCKET`
-is unset or is `bioc-site`, production's bucket. Without `CHECKS_BASE` the build is the one the
-`bioc-checks` Worker serves at `/`, unchanged.
-
-CI publishes it when registry-next dispatches the workflow (a release or devel revision moved, at
-most hourly, and at least every 6 hours; [#327](https://github.com/seandavi/bioc-infrastructure/issues/327)),
-and on every change under `packages/checks/` (`.github/workflows/checks-publish.yml`). The credential is the `R2_WEB_*` secrets: an R2 token
-with object read and write on `bioc-web` only, nothing else. Pages show the data as of the
-build, which the header states.
+**Keep the time out of the pages.** Only files that changed are uploaded, so anything that differs on
+every build belongs in a file of its own, as the build time does (`built.txt`). Write dates, not "3 days ago".
 
 [Apache License 2.0](LICENSE)

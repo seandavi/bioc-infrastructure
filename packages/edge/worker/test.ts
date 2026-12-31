@@ -49,7 +49,7 @@ import {
   isArchived,
   requestKeys,
   probeKeys,
-  checksKeys,
+  isChecksPath,
   contentPath,
   contentResponse,
   withNoindex,
@@ -1283,7 +1283,6 @@ test("production config: the pointer, mirror fallback and indexing it always had
   assert.equal(prod.routes, null); // no _routes.json still means nothing flipped
   assert.equal(prod.mirrorFallback, true);
   assert.equal(prod.noindex, false);
-  assert.equal(prod.checks, false);
   assert.equal(prod.registry, false); // the registry's bucket is not bound in production
   assert.throws(() => siteConfig("prdo"), /unknown SITE_ENV/);
   assert.throws(() => siteConfig("constructor"), /unknown SITE_ENV/);
@@ -1382,26 +1381,47 @@ test("dev config: releases up to 3.22 resolve from the archive (ADR 0017)", () =
 });
 
 test("builders' keys come from SITE, the mirror and archive from ARCHIVE", () => {
-  for (const k of ["site/dev", "site/latest", "site/abc123/index.html", "_routes.json", "checks/index.html"])
+  for (const k of ["site/dev", "site/latest", "site/abc123/index.html", "_routes.json"])
     assert.equal(inSiteBucket(k), true, k);
   for (const k of ["_symlinks.json", "help/404/index.html", "packages/3.18/bioc/", "packages/stats/index.html",
     "archive.bioconductor.org/packages/3.0/", "preview/pr-1/index.html", "sites/x", "checkResults/3.22/"])
     assert.equal(inSiteBucket(k), false, k);
 });
 
-test("/checks/ maps onto the checks/ keys, directory pages first", () => {
-  assert.deepEqual(checksKeys("/checks/"), ["checks/index.html"]);
-  // Slashless: index.html is a candidate, so needsSlash redirects it.
-  assert.deepEqual(checksKeys("/checks"), ["checks/index.html"]);
-  assert.equal(needsSlash("/checks", "checks/index.html"), true);
-  assert.deepEqual(checksKeys("/checks/devel/bioc/"), ["checks/devel/bioc/index.html", "checks/devel/bioc.html"]);
-  assert.deepEqual(checksKeys("/checks/devel/package/limma"), [
-    "checks/devel/package/limma.html", "checks/devel/package/limma/index.html",
-  ]);
-  assert.deepEqual(checksKeys("/checks/_astro/index.abc.css"), ["checks/_astro/index.abc.css"]);
-  assert.equal(checksKeys("/checks/../_routes.json"), null);
-  assert.equal(checksKeys("/checkResults/"), null);
-  assert.equal(checksKeys("/checksum"), null);
+test("the checks pages come from the CHECKS Worker; without it their paths are ordinary ones", async (t) => {
+  t.mock.method(console, "log", () => {});
+  for (const p of ["/checks", "/checks/", "/checks/devel/package/limma/"]) assert.equal(isChecksPath(p), true, p);
+  for (const p of ["/checkResults/", "/checksum", "/help/checks/"]) assert.equal(isChecksPath(p), false, p);
+
+  const asked: string[] = [];
+  const answers: Record<string, () => Response> = {
+    "/checks/": () => new Response("front", { headers: { "content-type": "text/html" } }),
+    "/checks/job": () => new Response(null, { status: 307, headers: { location: "/checks/job/?id=5" } }),
+  };
+  const CHECKS = { fetch: async (u: string) => {
+    const { pathname, search } = new URL(u);
+    asked.push(pathname + search);
+    return answers[pathname]?.() ?? new Response("their 404", { status: 404 });
+  } };
+  const { send, cache } = await workerOver({}, { SITE_ENV: "dev", CHECKS });
+  const put = t.mock.method(cache, "put");
+  const front = await send("/checks/");
+  assert.equal(await front.text(), "front");
+  assert.equal(front.headers.get("cache-control"), "public, max-age=300");
+  assert.equal(front.headers.get("x-robots-tag"), "noindex");
+  const slash = await send("/checks/job?id=5");
+  assert.deepEqual([slash.status, slash.headers.get("location")], [307, "/checks/job/?id=5"]);
+  const gone = await send("/checks/nope/");
+  assert.deepEqual([gone.status, gone.headers.get("cache-control")], [404, "no-store"]);
+  assert.deepEqual(asked, ["/checks/", "/checks/job?id=5", "/checks/nope/"]);
+  answers["/checks/"] = () => { throw new Error("unreachable"); };
+  const down = await send("/checks/");
+  assert.deepEqual([down.status, down.headers.get("cache-control")], [502, "no-store"]);
+  assert.equal(put.mock.callCount(), 0);
+
+  // Production: no binding.
+  const prod = await workerOver({ "checks/index.html": "mirror" });
+  assert.equal(await (await prod.send("/checks/")).text(), "mirror");
 });
 
 test("dev is not indexed: X-Robots-Tag on any response, robots.txt disallows all", async () => {

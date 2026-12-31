@@ -3,7 +3,7 @@ import Base from "../../../layouts/Base.astro";
 import { targets } from "../../../data.ts";
 import Info from "../../../components/Info.astro";
 import Key from "../../../components/Key.astro";
-import { HELP, RULE_HELP, REPO_TITLE, ago, cls, jobName, landingPage, legacyReport, note, onSite, parseConfig, problems, slug, standing, upstream } from "../../../lib.ts";
+import { HELP, RULE_HELP, REPO_TITLE, cls, jobName, landingPage, legacyReport, note, onSite, parseConfig, problems, slug, standing, upstream } from "../../../lib.ts";
 import type { Pkg } from "../../../lib.ts";
 
 // Package names are unique across a version's repositories, so the path needs no repository.
@@ -55,7 +55,7 @@ const base = import.meta.env.BASE_URL;
     <h2>{headline}</h2>
     {problems(p).map((x) => <p>{x.text} {x.job ? <a class="go" href={`${base}job/?id=${x.job}`}>{x.link} →</a> : <a href="#gate">Every rule it applied</a>}</p>)}
     <p>{usersGet}</p>
-    {p.published && <p>The new registry published {p.published.version} {ago(p.published.published_at)} ({p.published.published_at.slice(0, 10)}).</p>}
+    {p.published && <p>The new registry published {p.published.version} on {p.published.published_at.slice(0, 10)}.</p>}
     {!p.jobs.length && <p>There are no current build results for Bioconductor {version}.</p>}
   </section>
 

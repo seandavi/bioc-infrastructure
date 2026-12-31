@@ -16,7 +16,7 @@ expand, migrate, contract (ADR 0019).
 | Bucket | What it holds | Who writes it | Who reads it |
 |---|---|---|---|
 | `bioc-site` | Everything production serves: the mirror of master, the frozen archive, production's site builds, download statistics, control files | the mirror sync, the statistics job and the nightly site data job, on the operations host; the site build CI, in GitHub Actions (and bioc-website's, the fallback builder, for previews); the release-roll Workflow | the production Worker; the dev Worker, for releases up to 3.22 and a few shared keys |
-| `bioc-web` | What only dev serves: dev's site builds and the `/checks/` pages | the site build CI and the checks CI, with a key for this bucket only | the dev Worker |
+| `bioc-web` | What only dev serves: dev's site builds | the site build CI, with a key for this bucket only | the dev Worker |
 | `bioc-registry` | The new registry: package bytes, pointers, repository indexes, documents (the tarballs' own and rendered ones), logs | the registry-next Worker; a scheduled GitHub Actions job, for `history/` | registry-next; the dev Worker. Production gets Linux binaries from it through registry-next, over HTTP |
 | `bioc-prop` | The first registry's archive | the first registry's Worker (`packages/registry`) and its scheduled GitHub Actions jobs | the same Worker |
 | `bioc-access-logs` | Access logs as Parquet, traffic rollups, a copy of published statistics | the traffic jobs on the operations host | analysis; nothing on the site |
@@ -53,13 +53,13 @@ buckets.
 | Content pages (binding `CONTENT`) | not bound: from the build | the [content Worker](#content-worker) `bioc-content-dev` |
 | Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
 | Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)) |
-| `/checks/` | a mirror path like any other | the `checks/` keys |
+| `/checks/` (binding `CHECKS`) | a mirror path like any other | the `bioc-checks` Worker, at the same path |
 | Indexing | normal | `X-Robots-Tag: noindex` on every response; `/robots.txt` disallows everything |
 | Analytics Engine dataset | `bioc_site_requests_v3` | `bioc_site_dev_requests_v1` |
 | Release-roll guard, Logpush | yes | no |
 
 Production binds one bucket as `BUCKET`; `SITE` and `ARCHIVE` both fall back to it. Which binding
-a key is read from is decided by the key itself (`inSiteBucket`): `site/`, `checks/` and
+a key is read from is decided by the key itself (`inSiteBucket`): `site/` and
 `_routes.json` from `SITE`, everything else from `ARCHIVE`.
 
 <a id="content-worker"></a>
@@ -91,8 +91,7 @@ Its responses are never put in the edge cache, and a 404 for a path it was asked
 either: for about 30 seconds after it deploys, requests get a mix of the old and new version.
 
 `bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
-block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes it from
-`CHECKS_BUCKET`. It was created on 2026-12-15.
+block of `packages/edge/worker/wrangler.jsonc`. It was created on 2026-12-15.
 
 ## `bioc-web`: the dev bucket
 
@@ -102,7 +101,6 @@ block of `packages/edge/worker/wrangler.jsonc`; the checks publish script takes 
 | `site/<id>/bioc-version`, `site/<id>/bioc-devel-version` | the same build | `/packages/release/` and `/packages/devel/` point at these versions. Served at `/bioc-version` and `/bioc-devel-version` as `text/plain`; production serves the mirror's copies there instead. |
 | `site/dev` | the site build CI, after every key of the build is written | Text: one build id; surrounding whitespace is ignored. The build that `"build": "latest"` serves. Read at most once a minute per isolate. |
 | `_routes.json` | the maintainer, to pin a build | Optional. `{"build": "<id>", "prefixes": ["/"]}` pins a build, the rollback. `"build": "latest"` follows `site/dev`. Read at most once a minute per isolate. |
-| `checks/…` | `packages/checks/publish.sh` | Served at `/checks/…`, mapped onto `checks/` as a path is onto a build. Overwritten in place on every publish (`rclone sync`), so never put in the edge cache: `Cache-Control: public, max-age=300, s-maxage=3600`. |
 
 Nothing else in this bucket is read. A request that the content Worker does not answer and that matches no build key, is not an archived
 release and is not a registry repository file (from `bioc-registry`, below) is a 404 that can be
@@ -299,7 +297,7 @@ with `Content-Encoding: gzip` in the object's metadata; those from before
 - `packages/edge/worker/test.ts`: the key mapping for both configurations, and that the
   production configuration maps a fixed set of paths to the same keys as before the dev
   configuration existed.
-- `packages/checks/check-base.sh`, run by `publish.sh`: no link in a `/checks/` build escapes
+- `packages/checks/check-base.sh`, run by `build.sh`: no link in a `/checks/` build escapes
   `/checks/`.
 - `packages/registry-next/src/filestore.test.ts`: registry-next writes exactly the pointers of
   `src/pointer-contract.json`.

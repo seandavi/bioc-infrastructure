@@ -297,11 +297,6 @@ export function depsDiff(cur: Record<string, string>, prev: Record<string, strin
     .sort((a, b) => Number(b.changed) - Number(a.changed) || a.name.localeCompare(b.name));
 }
 
-export const ago = (iso: string, now = Date.now()) => {
-  const d = Math.round((now - Date.parse(iso)) / 86400000);
-  return d <= 0 ? "today" : d === 1 ? "1 day ago" : `${d} days ago`;
-};
-
 // ---------- explanations, for the (i) hovers ----------
 
 export const VERDICT_HELP: Record<string, string> = {

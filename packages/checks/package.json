@@ -4,10 +4,9 @@
   "type": "module",
   "license": "Apache-2.0",
   "scripts": {
-    "build": "astro build",
+    "build": "./build.sh",
     "dev": "astro dev",
-    "test": "node --test --experimental-strip-types src/*.test.ts && ./test-publish.sh",
-    "publish:checks": "./publish.sh"
+    "test": "node --test --experimental-strip-types src/*.test.ts"
   },
   "dependencies": {
     "astro": "5.18.2"
