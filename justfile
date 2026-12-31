@@ -61,8 +61,10 @@ registry-client:
     cd packages/registry-client && uv run --locked --python 3.11 ruff check
     cd packages/registry-client && uv run --locked --python 3.11 pyright
 
-# registry-next-test.yml: unit and database tests, data catalog, script tests. The script tests that
-# run real containers are skipped unless BINARY_CHECK_IMAGE names a bioconductor_docker image (CI does).
+# Script tests that run real containers are skipped unless BINARY_CHECK_IMAGE names a
+# bioconductor_docker image (CI does).
+#
+# registry-next-test.yml: unit and database tests, data catalog, script tests
 registry-next:
     cd packages/registry-next && npm run typecheck
     cd packages/registry-next && npm test
