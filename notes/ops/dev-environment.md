@@ -38,7 +38,7 @@ it against production and master shows what is still missing before master can b
 | `bioc-sync` | this repo, `packages/edge` | master's docroot into `bioc-site` | hourly, on the operations host |
 | `astro.yml` | `seandavi/bioconductor.org`, `astro` branch | a site build into `bioc-site`, then moves `site/latest` | on merge to `astro` |
 | `astro.yml`, dev step | same | a site build into `bioc-web`, then moves `site/dev` | planned |
-| `checks-publish` | this repo, `packages/checks` | `checks/` in `bioc-web` | dispatched by registry-next when a revision moves (at most hourly, at least every 6 h), and on change |
+| `checks-publish` | this repo, `packages/checks` | the `bioc-checks` Worker, by starting its Cloudflare build | dispatched by registry-next when a revision moves (at most hourly, at least every 6 h), and on change |
 | download statistics | this repo, `packages/traffic` | `packages/stats/` in `bioc-site` | nightly |
 
 Each job writes only to its own keys ([bucket key contract](bucket-keys.md)). The dev

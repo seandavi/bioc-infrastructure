@@ -786,20 +786,17 @@ export interface SiteConfig {
   mirrorFallback: boolean;
   /** `X-Robots-Tag: noindex` on every response and a disallow-all robots.txt. */
   noindex: boolean;
-  /** Serve `/checks/...` from the `checks/` keys (checksKeys). */
-  checks: boolean;
   /** Serve the registry's repository files from its bucket (registry.ts), the REGISTRY binding. */
   registry: boolean;
 }
 
 const SITE_CONFIGS: Record<string, SiteConfig> = {
-  prod: { pointerKey: LATEST_KEY, routes: null, mirrorFallback: true, noindex: false, checks: false, registry: false },
+  prod: { pointerKey: LATEST_KEY, routes: null, mirrorFallback: true, noindex: false, registry: false },
   dev: {
     pointerKey: DEV_KEY,
     routes: { build: "latest", prefixes: ["/"] },
     mirrorFallback: false,
     noindex: true,
-    checks: true,
     registry: true,
   },
 };
@@ -811,13 +808,12 @@ export function siteConfig(name = "prod"): SiteConfig {
 }
 
 /**
- * Keys the site's builders own: builds and their pointers, the route table,
- * the checks pages. They are read from the SITE binding; every other key
- * (the mirror, the archive, stats, the symlink map, the 404 page) from
- * ARCHIVE. In production both bindings are the one `bioc-site` bucket.
+ * Keys the site's builders own: builds and their pointers, the route table.
+ * They are read from the SITE binding; every other key (the mirror, the
+ * archive, stats, the symlink map, the 404 page) from ARCHIVE. In production both bindings are the one `bioc-site` bucket.
  */
 export function inSiteBucket(key: string): boolean {
-  return key === ROUTES_KEY || key.startsWith("site/") || key.startsWith("checks/");
+  return key === ROUTES_KEY || key.startsWith("site/");
 }
 
 /** The newest release in the frozen archive (ADR 0017): this one and every earlier one. */
@@ -870,14 +866,15 @@ export function probeKeys(key: string, sha: string | null, cfg: SiteConfig): str
   return [...(sha ? [`site/${sha}/${key}`] : []), ...(isArchived(key) ? [key] : [])];
 }
 
-/**
- * `/checks/...` -> keys under `checks/`, where packages/checks publishes its
- * build (built with base `/checks/`, `build.format: "directory"`). Null for
- * any other path.
- */
-export function checksKeys(path: string): string[] | null {
-  const m = /^\/checks(\/.*)?$/.exec(path);
-  return m ? buildKeys(m[1] ?? "", "checks/") : null;
+/** The checks pages' addresses. Without the CHECKS binding (production) they are paths like any other. */
+export const isChecksPath = (path: string): boolean => path === "/checks" || path.startsWith("/checks/");
+
+/** The checks Worker's answer as ours: its redirects and its own 404 page too. */
+export function checksResponse(res: Response): Response {
+  const out = new Response(res.body, res);
+  // A page can be missing for about 30 s after a deployment, so a 404 is not kept.
+  out.headers.set("cache-control", res.status === 404 ? "no-store" : "public, max-age=300");
+  return out;
 }
 
 /** Directories the package build owns, not the content Worker (issue #478), each with its slashless form. */

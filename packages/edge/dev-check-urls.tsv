@@ -28,6 +28,6 @@
 200	text/html	/about/
 # Redirects: the table, a slashless directory, a package short URL.
 301	/help/	/docs/
-302	/checks/	/checks
+307	/checks/	/checks
 302	/packages/release/bioc/html/limma.html	/packages/limma
 404	text/html	/no-such-page-dev-check
