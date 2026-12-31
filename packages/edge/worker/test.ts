@@ -1414,6 +1414,9 @@ test("the checks pages come from the CHECKS Worker; without it their paths are o
   const gone = await send("/checks/nope/");
   assert.deepEqual([gone.status, gone.headers.get("cache-control")], [404, "no-store"]);
   assert.deepEqual(asked, ["/checks/", "/checks/job?id=5", "/checks/nope/"]);
+  answers["/checks/"] = () => { throw new Error("unreachable"); };
+  const down = await send("/checks/");
+  assert.deepEqual([down.status, down.headers.get("cache-control")], [502, "no-store"]);
   assert.equal(put.mock.callCount(), 0);
 
   // Production: no binding.

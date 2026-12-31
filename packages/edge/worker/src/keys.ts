@@ -873,7 +873,7 @@ export const isChecksPath = (path: string): boolean => path === "/checks" || pat
 export function checksResponse(res: Response): Response {
   const out = new Response(res.body, res);
   // A page can be missing for about 30 s after a deployment, so a 404 is not kept.
-  out.headers.set("cache-control", res.status === 404 ? "no-store" : "public, max-age=300");
+  out.headers.set("cache-control", res.status >= 400 ? "no-store" : "public, max-age=300");
   return out;
 }
 

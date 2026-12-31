@@ -24,13 +24,13 @@ jobs:
           HOOK: ${{ secrets.CHECKS_DEPLOY_HOOK }}  # it can start this one build, nothing else
           BUILT: https://bioc-checks.seandavi.workers.dev/checks/built.txt
         run: |
-          start=$(date -u '+%F %H:%M')
-          curl -fsS --retry 3 -X POST "$HOOK" | jq -r '"build \(.result.build_uuid)"'
+          before=$(curl -fsS --retry 3 -m 30 "$BUILT")
+          answer=$(curl -fsS --retry 3 -m 30 -X POST "$HOOK")
+          jq -er '"build " + .result.build_uuid' <<<"$answer"
           for _ in $(seq 60); do
             sleep 15
-            built=$(curl -fsS "$BUILT" || true)
-            # "2026-12-31 03:32 UTC": the same form, so text order is time order.
-            if [[ ! $built < $start ]]; then echo "pages built $built"; exit 0; fi
+            built=$(curl -fsS -m 30 "$BUILT") || continue
+            if [[ $built =~ ^[0-9-]{10}\ [0-9:]{8}\ UTC$ && $built > $before ]]; then echo "pages built $built"; exit 0; fi
           done
-          echo "::error::no new pages after 15 minutes; the last were built $built"
+          echo "::error::no new pages after 15 minutes; the last were built $before"
           exit 1

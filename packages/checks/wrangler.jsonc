@@ -2,5 +2,7 @@
   // Static assets only, no Worker code: the build in ./dist is the whole site.
   "name": "bioc-checks",
   "compatibility_date": "2026-11-01",
+  // Required by `wrangler preview`, which Workers Builds runs for a branch.
+  "previews": {},
   "assets": { "directory": "./dist", "not_found_handling": "404-page" }
 }

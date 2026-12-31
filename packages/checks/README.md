@@ -67,6 +67,6 @@ and `isChecksPath` in `packages/edge/worker/src/keys.ts`, `BUILT` in the workflo
 links (`checksUrl` in the site repository).
 
 **Keep the time out of the pages.** Only files that changed are uploaded, so anything that differs on
-every build belongs in a file of its own, as the build time does (`built.txt`).
+every build belongs in a file of its own, as the build time does (`built.txt`). Write dates, not "3 days ago".
 
 [Apache License 2.0](LICENSE)

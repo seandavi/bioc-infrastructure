@@ -265,7 +265,7 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // The checks pages (packages/checks), from their own Worker at the same path.
   // Never in the edge cache: a deployment there does not purge it.
   if (env.CHECKS && isChecksPath(path)) {
-    const res = checksResponse(await env.CHECKS.fetch(url.href, assetsInit(req)));
+    const res = checksResponse(await env.CHECKS.fetch(url.href, assetsInit(req)).catch(() => new Response("Bad Gateway", { status: 502 })));
     log(env, ctx, req, res.status, "CHECKS", res, t0);
     return res;
   }

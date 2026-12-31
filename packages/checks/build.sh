@@ -13,6 +13,6 @@ npx astro build
   echo "/ $CHECKS_BASE/ 302"
   for d in dist"$CHECKS_BASE"/*/; do
     d=$(basename "$d")
-    [[ $d == _astro ]] || echo "/$d/* $CHECKS_BASE/$d/:splat 302"
+    [[ $d == _astro ]] || printf '%s\n' "/$d $CHECKS_BASE/$d/ 302" "/$d/* $CHECKS_BASE/$d/:splat 302"
   done
 } >dist/_redirects
