@@ -3,7 +3,8 @@
 # Run one package with e.g. `just edge`. Deploy and data recipes stay in the packages' own justfiles.
 #
 # Needs: Node 22.18+, uv, R, rclone, rsync, jq, bc, duckdb, just, GNU tools (the shell tests are written for Linux), and
-# DATABASE_URL pointing at a throwaway Postgres 18 for registry-next.
+# for registry-next Postgres 18's initdb and pg_ctl on PATH, or TEST_DATABASE_URL naming a throwaway Postgres 18 on
+# localhost. DATABASE_URL is ignored.
 
 default:
     @just --list
@@ -64,14 +65,39 @@ registry-client:
 # Script tests that run real containers are skipped unless BINARY_CHECK_IMAGE names a
 # bioconductor_docker image (CI does).
 #
-# registry-next-test.yml: unit and database tests, data catalog, script tests
+# registry-next-test.yml: unit and database tests, data catalog, script tests.
+# The database tests create and drop databases, so they never use the caller's DATABASE_URL: they use
+# TEST_DATABASE_URL if it is on localhost, and otherwise a temporary cluster that is removed afterwards.
 registry-next:
-    cd packages/registry-next && npm run typecheck
-    cd packages/registry-next && npm test
-    cd packages/registry-next && d=$(mktemp -d) && uv run --script scripts/package_changes.py --selftest "$d" \
-      && node --experimental-strip-types scripts/sample-catalog.ts "$d" \
-      && uvx --from 'frictionless[pandas,parquet]==5.21.0' frictionless validate "$d/datapackage.json" --skip-errors byte-count,hash-count
-    cd packages/registry-next && python3 -m unittest discover -s scripts
+    #!/usr/bin/env bash
+    set -euo pipefail
+    unset DATABASE_URL
+    url="${TEST_DATABASE_URL:-}"
+    if [ -n "$url" ]; then
+        # No commas (a list of hosts) and no query string.
+        loopback='^postgres(ql)?://([^@/?#,]*@)?(localhost|127\.0\.0\.1)(:[0-9]+)?(/[^?#,@]*)?$'
+        [[ $url =~ $loopback ]] || { echo "TEST_DATABASE_URL must be on localhost or 127.0.0.1, with no query string" >&2; exit 1; }
+    else
+        command -v initdb >/dev/null && command -v pg_ctl >/dev/null \
+          || { echo "registry-next: put Postgres 18's initdb and pg_ctl on PATH, or set TEST_DATABASE_URL" >&2; exit 1; }
+        pg=$(mktemp -d)
+        trap 'pg_ctl -D "$pg/data" -m immediate stop >/dev/null 2>&1 || true; rm -rf "$pg"' EXIT
+        # A password, because other users of this machine can reach the port.
+        node -e 'console.log(require("crypto").randomBytes(16).toString("hex"))' > "$pg/password"
+        port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+        initdb -D "$pg/data" -U postgres --auth=scram-sha-256 --pwfile="$pg/password" --encoding=UTF8 --no-sync >/dev/null
+        pg_ctl -D "$pg/data" -l "$pg/log" -w -o "-h 127.0.0.1 -p $port -k '' -c timezone=UTC -c max_connections=300 -c fsync=off" start >/dev/null \
+          || { cat "$pg/log" >&2; exit 1; }
+        url="postgres://postgres:$(cat "$pg/password")@127.0.0.1:$port/postgres"
+    fi
+    cd packages/registry-next
+    npm run typecheck
+    DATABASE_URL="$url" npm test
+    d=$(mktemp -d)
+    uv run --script scripts/package_changes.py --selftest "$d"
+    node --experimental-strip-types scripts/sample-catalog.ts "$d"
+    uvx --from 'frictionless[pandas,parquet]==5.21.0' frictionless validate "$d/datapackage.json" --skip-errors byte-count,hash-count
+    python3 -m unittest discover -s scripts
 
 # traffic-test.yml
 traffic:
