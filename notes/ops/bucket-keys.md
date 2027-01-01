@@ -52,6 +52,7 @@ buckets.
 | Registry's repositories (binding `REGISTRY`) | not bound: Linux binaries proxy to registry-next | `bioc-registry`, read only: [package-file pointers](#package-file-pointers) |
 | Build pointer | `site/latest` | `site/dev` |
 | Content pages (binding `CONTENT`) | the [content Worker](#content-worker) `bioc-content` | `bioc-content-dev` |
+| Package pages (binding `PACKAGES`) | not bound: the build in R2 | the [package Worker](#package-worker) `bioc-packages-dev` |
 | Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
 | Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)) |
 | `/checks/` (binding `CHECKS`) | a mirror path like any other | the `bioc-checks` Worker, at the same path |
@@ -96,6 +97,23 @@ of the content Worker, or remove the `CONTENT` binding: the full build in R2 the
 Its responses are never put in the edge cache: for about 30 seconds after it deploys, requests get a mix
 of the old and new version. A 404 for a path it was asked for is kept at the edge, which costs nothing
 because the content Worker is asked first every time, but clients are told not to keep it.
+
+<a id="package-worker"></a>
+
+### The package Worker (dev)
+
+`bioc-packages-dev` holds the package build: the full build with the content build's pages removed
+([seandavi/bioconductor.org#40](https://github.com/seandavi/bioconductor.org/pull/40)). Where `PACKAGES` is
+bound, it is asked for the package build's paths above in the same way, after `CONTENT`
+(`packagePath` in `src/keys.ts`), and answers with `x-bioc-build: packages`:
+
+- Under `/packages/` it is asked only for the version and repository indexes, `BiocViews.html` and the landing
+  pages, never for package files, vignettes or a release up to 3.22.
+- `/packages/release/` and `/packages/devel/` are the versions its `/config.yaml` names, read at most once a
+  minute per isolate, so they never point at pages it lacks. `/config.yaml`, `/js/versions.js`, `/bioc-version`
+  and `/bioc-devel-version` come from it too.
+- `/_astro/` is in both builds: a file `CONTENT` lacks is asked of `PACKAGES`.
+- Anything else falls through to the build in R2. Removing the binding is the way back.
 
 `bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
 block of `packages/edge/worker/wrangler.jsonc`. It was created on 2026-12-15.

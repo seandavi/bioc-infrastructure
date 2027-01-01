@@ -50,7 +50,7 @@ import {
   requestKeys,
   probeKeys,
   isChecksPath,
-  contentPath,
+  configVersions, contentPath, packagePath,
   contentResponse,
   withNoindex,
   ROBOTS_DISALLOW_ALL,
@@ -583,6 +583,58 @@ test("production: content from CONTENT when bound, the build without it or when 
   assert.equal(await (await on.send("/about/")).text(), "build");
   const off = await workerOver(objects, {});
   assert.equal(await (await off.send("/about/")).text(), "build");
+});
+
+test("packagePath: the package build's pages in the Worker's form, and no package file", () => {
+  const links = { "packages/release": "3.24", "packages/devel": "3.25" };
+  for (const [path, asked] of [
+    ["/packages/release/bioc/html/limma.html", "/packages/3.24/bioc/html/limma"],
+    ["/packages/3.25/data/annotation/html/org.Hs.eg.db.html", "/packages/3.25/data/annotation/html/org.Hs.eg.db"],
+    ["/packages/release", "/packages/3.24"], ["/packages/devel/", "/packages/3.25/"],
+    ["/packages/release/BiocViews.html", "/packages/3.24/BiocViews"],
+    ["/packages/3.24/workflows/index.html", "/packages/3.24/workflows/"], ["/packages/3.24/bioc", "/packages/3.24/bioc"],
+    ["/next", "/next"], ["/next/", "/next"], ["/next.html", "/next"], ["/next/bioc/", "/next/bioc/"],
+    ["/help/search/index.html", "/help/search/"], ["/pagefind/pagefind.js", "/pagefind/pagefind.js"],
+    ["/config.yaml", "/config.yaml"], ["/sitemap-release-1.xml", "/sitemap-release-1.xml"], ["/_astro/x.js", "/_astro/x.js"],
+  ]) assert.equal(packagePath(path, links), asked, path);
+  for (const path of [
+    "/", "/about/", "/packages", "/packages/", "/packages/limma", "/packagesx/", "/packages/stats/bioc/limma/",
+    "/packages/release/bioc/src/contrib/PACKAGES", "/packages/release/bioc/src/contrib/limma_4.0.1.tar.gz",
+    "/packages/release/bioc/VIEWS", "/packages/release/bioc/html", "/packages/release/bioc/html/",
+    "/packages/release/bioc/vignettes/limma/inst/doc/x.html", "/packages/3.22/bioc/html/limma.html",
+    "/packages/3.24/../x.html", "/packages/release/bioc/html/.html",
+  ]) assert.equal(packagePath(path, links), null, path);
+});
+
+test("the Worker asks PACKAGES for package pages, and takes release and devel from its config.yaml", async (t) => {
+  t.mock.method(console, "log", () => {});
+  assert.deepEqual(configVersions('release_version: "3.24"\ndevel_version: 3.25 # next\n'), { release: "3.24", devel: "3.25" });
+  assert.equal(configVersions('release_version: "3.24"\n'), null);
+  const files: Record<string, string> = {
+    "/config.yaml": 'release_version: "3.25"\ndevel_version: "3.26"\n',
+    "/packages/3.25/bioc/html/limma": "new", "/_astro/p.js": "chunk", "/packages/3.25/": "index",
+  };
+  const asked: string[] = [];
+  const PACKAGES = { fetch: async (u: string) => {
+    const p = new URL(u).pathname;
+    asked.push(p);
+    return p in files ? new Response(files[p]) : new Response(null, { status: 404 });
+  } };
+  const CONTENT = { fetch: async () => new Response(null, { status: 404 }) };
+  const { send } = await workerOver({
+    "site/dev": "abc123", "site/abc123/bioc-version": "3.24", "site/abc123/bioc-devel-version": "3.25",
+    "site/abc123/packages/3.25/bioc/html/edgeR.html": "full build",
+  }, { SITE_ENV: "dev", CONTENT, PACKAGES });
+  const page = await send("/packages/release/bioc/html/limma.html");
+  assert.equal(await page.text(), "new"); // the R2 build still says release is 3.24
+  assert.equal(page.headers.get("x-bioc-build"), "packages");
+  assert.equal(await (await send("/_astro/p.js")).text(), "chunk");
+  assert.equal(await (await send("/packages/release/")).text(), "index");
+  assert.equal(await (await send("/packages/release/bioc/html/edgeR.html")).text(), "full build");
+  assert.equal((await send("/packages/release/bioc/html/nope.html")).headers.get("cache-control"), "no-store");
+  asked.length = 0;
+  await send("/packages/release/bioc/src/contrib/limma_1.0.tar.gz");
+  assert.deepEqual(asked, []);
 });
 
 test("renderIndex links absolutely and sorts", () => {

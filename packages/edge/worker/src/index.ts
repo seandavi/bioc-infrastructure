@@ -27,7 +27,7 @@ import {
   probeKeys,
   isChecksPath,
   checksResponse,
-  contentPath,
+  configVersions, contentPath, packagePath,
   isGone,
   contentResponse,
   siteConfig,
@@ -86,6 +86,8 @@ interface Env {
   CHECKS?: Fetcher;
   /** The assets-only Worker holding the content build (contentPath). */
   CONTENT?: Fetcher;
+  /** The assets-only Worker holding the package build (packagePath). */
+  PACKAGES?: Fetcher;
 }
 
 /** The binding a key is read from: see inSiteBucket. Production has only BUCKET. */
@@ -121,12 +123,19 @@ function bucketCache<T>(
   ttl = 300_000,
   bucket: (env: Env) => R2Bucket = (env) => bucketFor(env, key),
 ) {
+  return memo(ttl, async (env) => {
+    const obj = await bucket(env).get(key);
+    return obj ? await parse(obj) : null;
+  });
+}
+
+/** bucketCache's memo, for any load that throws on failure. */
+function memo<T>(ttl: number, load: (env: Env) => Promise<T | null>) {
   let cache: { at: number; v: T | null } | null = null;
   return async (env: Env): Promise<T | null> => {
     if (cache && Date.now() - cache.at < ttl) return cache.v;
     try {
-      const obj = await bucket(env).get(key);
-      cache = { at: Date.now(), v: obj ? await parse(obj) : null };
+      cache = { at: Date.now(), v: await load(env) };
     } catch {
       if (cache) cache = { at: Date.now(), v: cache.v };
     }
@@ -194,10 +203,24 @@ function liveOf(env: Env, sha: string) {
   return buildLive.v;
 }
 
+const packagesLive = memo(60_000, async (env) => {
+  const res = await env.PACKAGES!.fetch("https://bioconductor.org/config.yaml");
+  const live = res.ok ? configVersions(await res.text()) : null;
+  if (!live) throw new Error(`config.yaml from the package Worker: ${res.status}`); // keeps the last good pair
+  return live;
+});
+
 /** The symlink map with release/devel taken from the build being served (withLiveVersions). */
 let merged: { base: Links; sha: string; links: Links } | null = null;
 async function liveLinks(env: Env): Promise<Links> {
   const base = await symlinks(env);
+  // The package Worker has the pages, so its build says which versions they are.
+  const live = env.PACKAGES ? await packagesLive(env) : null;
+  if (live) {
+    const id = `${live.release} ${live.devel}`;
+    if (merged?.base !== base || merged.sha !== id) merged = { base, sha: id, links: withLiveVersions(base, live) };
+    return merged.links;
+  }
   const sha = await buildSha(env, await routesFor(env));
   if (!sha) return base;
   if (merged?.base === base && merged.sha === sha) return merged.links;
@@ -383,15 +406,20 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     return book;
   }
 
-  // Content pages come from their own Worker, ahead of the edge cache: a copy
-  // there of the package build's page would shadow them.
-  const asked = env.CONTENT ? contentPath(path) : null;
-  if (asked) {
-    const res = await fromContent(req, env.CONTENT!, url.origin + asked, path);
+  // The site's pages come from their own Workers, ahead of the edge cache: a copy
+  // there of the full build's page would shadow them.
+  let asked = false;
+  for (const [name, worker, at] of [
+    ["CONTENT", env.CONTENT, contentPath(path)],
+    ["PACKAGES", env.PACKAGES, packagePath(path, links)],
+  ] as const) {
+    if (!worker || !at) continue;
+    asked = true;
+    const res = await fromContent(req, worker, url.origin + at, path, name.toLowerCase());
     // A directory URL without its slash, which the build in R2 may not have yet.
     if (res === "slash") return slashRedirect(env, ctx, req, url, t0);
     if (res) {
-      log(env, ctx, req, res.status, "CONTENT", res, t0);
+      log(env, ctx, req, res.status, name, res, t0);
       return res;
     }
   }
@@ -499,13 +527,13 @@ function assetsInit(req: Request): RequestInit {
 }
 
 /**
- * The content Worker's answer for `url`, null to serve the path from the buckets,
+ * The content or package Worker's answer for `url`, null to serve the path from the buckets,
  * or "slash" when all it lacks is its trailing slash.
  */
-async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | "slash" | null> {
+async function fromContent(req: Request, content: Fetcher, url: string, path: string, build: string): Promise<Response | "slash" | null> {
   try {
     const up = await content.fetch(url, assetsInit(req));
-    const res = contentResponse(path, up);
+    const res = contentResponse(path, up, build);
     if (!res) {
       await up.body?.cancel();
       const to = up.headers.get("location");
