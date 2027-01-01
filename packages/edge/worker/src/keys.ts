@@ -932,8 +932,8 @@ const PACKAGE_PAGE = /^\/packages\/\d+\.\d+(?:\/(?:BiocViews)?|(?:\/(?:bioc|work
  * path is not its. release/ and devel/ are resolved here: the build has only
  * numbered versions. Which versions those are stays with the build in R2, and so
  * do the files that say so (LIVE_VERSION_FILES) and the sitemaps, so that they
- * all change together at a release. /_astro/ is in both builds, whose pages can name different
- * hashes while one is behind; the content Worker is asked first.
+ * all change together at a release. /_astro/ is in both builds, whose pages can
+ * name different hashes while one is behind; the content Worker is asked first.
  */
 export function packagePath(path: string, links: Links): string | null {
   if (path.split("/").some((s) => s === "." || s === "..")) return null; // resolving would collapse them

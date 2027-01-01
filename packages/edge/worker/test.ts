@@ -607,7 +607,7 @@ test("packagePath: the package build's pages in the Worker's form, and no packag
   ]) assert.equal(packagePath(path, links), null, path);
 });
 
-test("the Worker asks PACKAGES for package pages, and the build in R2 what release is", async (t) => {
+test("the Worker asks PACKAGES for package pages; version files and missing pages come from the build in R2", async (t) => {
   t.mock.method(console, "log", () => {});
   const files: Record<string, string> = {
     "/config.yaml": "release_version: 3.25",
@@ -621,19 +621,18 @@ test("the Worker asks PACKAGES for package pages, and the build in R2 what relea
   } };
   const CONTENT = { fetch: async () => new Response(null, { status: 404 }) };
   const { send } = await workerOver({
-    "site/dev": "abc123", "site/abc123/bioc-version": "3.24", "site/abc123/bioc-devel-version": "3.25",
-    "site/abc123/packages/3.24/bioc/html/edgeR.html": "full build", "site/abc123/config.yaml": "release_version: 3.24",
+    "site/dev": "abc123", "site/abc123/packages/3.24/bioc/html/edgeR.html": "full build", "site/abc123/config.yaml": "release_version: 3.24",
   }, { SITE_ENV: "dev", CONTENT, PACKAGES });
-  const page = await send("/packages/release/bioc/html/limma.html");
+  const page = await send("/packages/3.24/bioc/html/limma.html");
   assert.equal(await page.text(), "new");
   assert.equal(page.headers.get("x-bioc-build"), "packages");
   assert.equal(await (await send("/_astro/p.js")).text(), "chunk");
-  assert.equal(await (await send("/packages/release/")).text(), "index");
+  assert.equal(await (await send("/packages/3.24/")).text(), "index");
   assert.equal(await (await send("/config.yaml")).text(), "release_version: 3.24");
-  assert.equal(await (await send("/packages/release/bioc/html/edgeR.html")).text(), "full build");
-  assert.equal((await send("/packages/release/bioc/html/nope.html")).headers.get("cache-control"), "no-store");
+  assert.equal(await (await send("/packages/3.24/bioc/html/edgeR.html")).text(), "full build");
+  assert.equal((await send("/packages/3.24/bioc/html/nope.html")).headers.get("cache-control"), "no-store");
   asked.length = 0;
-  await send("/packages/release/bioc/src/contrib/limma_1.0.tar.gz");
+  await send("/packages/3.24/bioc/src/contrib/limma_1.0.tar.gz");
   assert.deepEqual(asked, []);
 });
 
