@@ -28,6 +28,7 @@ import {
   isChecksPath,
   checksResponse,
   contentPath,
+  isGone,
   contentResponse,
   siteConfig,
   inSiteBucket,
@@ -83,7 +84,7 @@ interface Env {
   REGISTRY?: R2Bucket;
   /** The assets-only Worker holding the checks pages (dev). */
   CHECKS?: Fetcher;
-  /** The assets-only Worker holding the content build (dev: contentPath). */
+  /** The assets-only Worker holding the content build (contentPath). */
   CONTENT?: Fetcher;
 }
 
@@ -359,6 +360,12 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // to plaintext http along the way (MIGRATION.md, "Redirects"). One hop
   // instead: same destination, no downgrade. worker/gen-redirects.ts is
   // what produced redirects.json from inventory/htaccess-20260730.conf.
+  if (isGone(path)) {
+    const page = await notFound(env);
+    page.headers.set("cache-control", "public, max-age=3600");
+    log(env, ctx, req, 410, "GONE", null, t0);
+    return new Response(req.method === "HEAD" ? null : page.body, { status: 410, headers: page.headers });
+  }
   const redirect = redirectFor(path, redirects as Redirects);
   if (redirect) {
     log(env, ctx, req, redirect.status, "REDIRECT", null, t0);
@@ -428,12 +435,15 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   }
   // After the positive lookup, so a real file cached since always wins.
   const negUrl = cacheUrl(url.origin, notFoundCacheKey(path, sha));
-  // Not for a path the content Worker was asked for: the page may be new there.
-  if (!ranged && !asked) {
-    const miss = await cache.match(negUrl);
-    if (miss) {
+  // Safe for a path the content Worker was asked for: it is asked first every
+  // time, so an entry here never hides a page that is new there.
+  if (!ranged) {
+    const hit = await cache.match(negUrl);
+    if (hit) {
+      const miss = new Response(req.method === "HEAD" ? null : hit.body, hit);
+      if (asked) miss.headers.set("cache-control", "no-store");
       log(env, ctx, req, 404, "HIT", miss, t0);
-      return req.method === "HEAD" ? new Response(null, { status: 404, headers: miss.headers }) : miss;
+      return miss;
     }
   }
 
@@ -459,13 +469,14 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     ctx.waitUntil(cache.put(cacheUrl(url.origin, key), slash ? res : res.clone()));
   }
   if (slash) return slashRedirect(env, ctx, req, url, t0);
-  // A final 404: nothing matched, no listing, no package redirect. Not kept for
-  // a path the content Worker was asked for: its miss may last only as long as
-  // its deployment takes to reach every location.
+  // A final 404: nothing matched, no listing, no package redirect. Kept here, but
+  // not by the client for a path the content Worker was asked for: its miss may
+  // last only as long as its deployment takes to reach every location.
   if (!key && res.status === 404 && req.method === "GET" && !ranged) {
     res = new Response(res.body, res);
-    res.headers.set("cache-control", asked ? "no-store" : `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
-    if (!asked) ctx.waitUntil(cache.put(negUrl, res.clone()));
+    res.headers.set("cache-control", `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
+    ctx.waitUntil(cache.put(negUrl, res.clone()));
+    if (asked) res.headers.set("cache-control", "no-store");
   }
   log(env, ctx, req, res.status, ranged ? "RANGE" : "MISS", res, t0, size ?? null);
   return res;

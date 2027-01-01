@@ -104,6 +104,10 @@ const overrideExact: Record<string, Exact> = {
   // 302s here, and /packages 301s to /packages/ first (issue #140).
   "/packages/": { to: "/packages/release/BiocViews.html#___Software", status: 302 },
   "/packages": { to: "/packages/release/BiocViews.html#___Software", status: 302 },
+  // Dropped in the move to Astro; its subpages stay (issue #187).
+  "/help/publications": "https://impact.bioconductor.org/",
+  "/help/publications/": "https://impact.bioconductor.org/",
+  "/help/publications/index.html": "https://impact.bioconductor.org/",
 };
 const overridePrefix: Prefix[] = [];
 // Upstream targets that rotted after the snapshot, swapped for their

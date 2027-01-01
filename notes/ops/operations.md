@@ -67,8 +67,8 @@ Deploys are manual; there is no deploy from CI yet (an open M0 item).
 2. Deploy: `just deploy-worker` (runs `npx wrangler deploy` in `worker/`). The routes come
    from `worker/wrangler.jsonc`, and a deploy replaces the Worker's routes with that list,
    so a route added in the dashboard disappears on the next deploy.
-3. Check: `curl -sI https://bioconductor.org/ | grep -iE '^server|cf-cache-status|x-bioc-build'`
-   shows `server: cloudflare`, and a package index still answers:
+3. Check: `curl -sI https://bioconductor.org/ | grep -iE '^server|x-bioc-build'`
+   shows `server: cloudflare` and `x-bioc-build: content`, and a package index still answers:
    `curl -sI https://bioconductor.org/packages/release/bioc/src/contrib/PACKAGES`.
 4. Run the probe now rather than waiting for tomorrow's:
    `gh workflow run edge-health.yml -R seandavi/bioc-infrastructure`.
@@ -86,7 +86,14 @@ Deploys are manual; there is no deploy from CI yet (an open M0 item).
 
 ### Roll back the site build
 
-The Worker serves whichever build `_routes.json` names. `"latest"` follows the `site/latest`
+**Content pages** come from the `bioc-content` Worker, not from the build below. In `packages/edge/worker`,
+pick the last good version with `npx wrangler deployments list --name bioc-content` and run
+`npx wrangler rollback <version-id> --name bioc-content -m "<reason>"`. It takes about 30 seconds to reach
+everyone, and lasts until the next merge to `astro` or daily build. To stop using that Worker altogether,
+[roll back the edge Worker](#rollback-worker) to a version without the `CONTENT` binding: the full build
+in R2 then answers for every page.
+
+**Everything else:** the Worker serves whichever build `_routes.json` names. `"latest"` follows the `site/latest`
 pointer, which `astro.yml` on seandavi/bioconductor.org moves on every `astro` build while that
 repository's `PUBLISH_LATEST` variable is `true`.
 
@@ -99,7 +106,7 @@ repository's `PUBLISH_LATEST` variable is `true`.
    echo '{"build": "<good id>", "prefixes": ["/"]}' > routes.json
    npx wrangler r2 object put bioc-site/_routes.json --file routes.json --remote
    ```
-3. Within about a minute, `curl -sI https://bioconductor.org/ | grep x-bioc-build` shows the
+3. Within about a minute, `curl -sI https://bioconductor.org/packages/release/BiocViews.html | grep x-bioc-build` shows the
    pinned id. No purge is needed: build pages are cached under their build's id.
 4. To undo, write `{"build": "latest", "prefixes": ["/"]}` the same way. While the pin is in
    place, new builds publish but are not served.

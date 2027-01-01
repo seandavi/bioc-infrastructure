@@ -9,6 +9,9 @@
       "to": "/packages/release/BiocViews.html#___Software",
       "status": 302
     },
+    "/help/publications": "https://impact.bioconductor.org/",
+    "/help/publications/": "https://impact.bioconductor.org/",
+    "/help/publications/index.html": "https://impact.bioconductor.org/",
     "/BioC2016/": {
       "to": "https://bioconductor.org/help/course-materials/2016/BioC2016/",
       "status": 302
