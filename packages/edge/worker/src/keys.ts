@@ -925,32 +925,27 @@ const encodePath = (p: string): string => p.split("/").map(encodeURIComponent).j
  * and each repository's index, BiocViews, and the landing pages. Package files,
  * vignettes and indexes are most of the traffic there, and are not asked for.
  */
-const PACKAGE_PAGE = /^\/packages\/\d+\.\d+(?:\/(?:BiocViews)?|(?:\/(?:bioc|workflows|data\/annotation|data\/experiment))(?:\/|\/html\/[^/]+)?)?$/;
+const PACKAGE_PAGE = /^\/packages\/\d+\.\d+(?:\/(?:BiocViews)?|(?:\/(?:bioc|workflows|books|data\/annotation|data\/experiment))(?:\/|\/html\/[^/]+)?)?$/;
 
 /**
  * What to ask the package Worker (the PACKAGES binding) for, or null when the
  * path is not its. release/ and devel/ are resolved here: the build has only
- * numbered versions. /_astro/ is in both builds, whose pages can name different
+ * numbered versions. Which versions those are stays with the build in R2, and so
+ * do the files that say so (LIVE_VERSION_FILES) and the sitemaps, so that they
+ * all change together at a release. /_astro/ is in both builds, whose pages can name different
  * hashes while one is behind; the content Worker is asked first.
  */
 export function packagePath(path: string, links: Links): string | null {
+  if (path.split("/").some((s) => s === "." || s === "..")) return null; // resolving would collapse them
   let real = "/" + resolveLinks(path.slice(1), links);
   // Resolving an alias drops a trailing slash; asked without it, the answer would be a redirect to this same URL.
   if (path.endsWith("/") && !real.endsWith("/")) real += "/";
   const p = assetForm(real);
   if (p === null) return null;
   if (p === "/next/") return "/next"; // next.html, beside the folder next/
-  if (p.startsWith("/packages")) return PACKAGE_PAGE.test(p) && !isArchived(real.slice(1)) ? encodePath(p) : null;
-  const its = p === "/robots.txt" || LIVE_VERSION_FILES.has(p) || /^\/sitemap[^/]*\.xml$/.test(p)
-    || p.startsWith("/_astro/") || PACKAGE_BUILD.some((d) => p === d || p.startsWith(`${d}/`));
+  if (p.startsWith("/packages")) return PACKAGE_PAGE.test(p) && !isArchived(`${real.slice(1)}/`) ? encodePath(p) : null;
+  const its = p.startsWith("/_astro/") || PACKAGE_BUILD.some((d) => p === d || p.startsWith(`${d}/`));
   return its ? encodePath(p) : null;
-}
-
-/** The release and devel versions a build's config.yaml names: one file, so never one of each from two deployments. */
-export function configVersions(yaml: string): { release: string; devel: string } | null {
-  const v = (k: string) => new RegExp(`^${k}_version:\\s*["']?(\\d+\\.\\d+)["']?\\s*(?:#.*)?$`, "m").exec(yaml)?.[1];
-  const release = v("release"), devel = v("devel");
-  return release && devel ? { release, devel } : null;
 }
 
 /**

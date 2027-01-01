@@ -104,14 +104,14 @@ because the content Worker is asked first every time, but clients are told not t
 
 `bioc-packages-dev` holds the package build: the full build with the content build's pages removed
 ([seandavi/bioconductor.org#40](https://github.com/seandavi/bioconductor.org/pull/40)). Where `PACKAGES` is
-bound, it is asked for the package build's paths above in the same way, after `CONTENT`
+bound, it is asked for the package build's directories above in the same way, after `CONTENT`
 (`packagePath` in `src/keys.ts`), and answers with `x-bioc-build: packages`:
 
 - Under `/packages/` it is asked only for the version and repository indexes, `BiocViews.html` and the landing
   pages, never for package files, vignettes or a release up to 3.22.
-- `/packages/release/` and `/packages/devel/` are the versions its `/config.yaml` names, read at most once a
-  minute per isolate, so they never point at pages it lacks. `/config.yaml`, `/js/versions.js`, `/bioc-version`
-  and `/bioc-devel-version` come from it too.
+- Which versions are release and devel, `/config.yaml`, `/js/versions.js`, the version files and the sitemaps stay
+  with the build in R2, so they change together at a release.
+- So do the short addresses, `/packages/<name>`: a new package's works once the build in R2 has its page too.
 - `/_astro/` is in both builds: a file `CONTENT` lacks is asked of `PACKAGES`.
 - Anything else falls through to the build in R2. Removing the binding is the way back.
 
