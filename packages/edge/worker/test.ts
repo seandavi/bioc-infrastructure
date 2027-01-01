@@ -486,6 +486,8 @@ test("contentResponse: only 200, 206 and 304, with our cache rule and type", asy
   assert.equal(version.headers.get("content-type"), "text/plain; charset=utf-8");
   assert.equal(contentResponse("/bioc-version", new Response(null, { status: 304 }))!.headers.get("content-type"), null);
   assert.equal(contentResponse("/x.svg", new Response("s", { status: 206 }))!.status, 206);
+  const index = contentResponse("/pagefind/fragment/en_1.pf_fragment", new Response(new Blob(["z"])), "packages")!;
+  assert.equal(index.headers.get("content-type"), "application/gzip");
 });
 
 test("the Worker asks CONTENT before the buckets, and never caches its answer", async (t) => {

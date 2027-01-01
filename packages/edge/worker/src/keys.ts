@@ -502,6 +502,11 @@ const TYPES: Record<string, string> = {
   tgz: "application/gzip",
   zip: "application/zip",
   woff2: "font/woff2",
+  // Pagefind's search index, gzipped; static assets name no type for it.
+  pf_meta: "application/gzip",
+  pf_index: "application/gzip",
+  pf_filter: "application/gzip",
+  pf_fragment: "application/gzip",
 };
 
 /**
