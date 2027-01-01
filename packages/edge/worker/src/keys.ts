@@ -507,6 +507,7 @@ const TYPES: Record<string, string> = {
   pf_index: "application/gzip",
   pf_filter: "application/gzip",
   pf_fragment: "application/gzip",
+  pagefind: "application/gzip", // its WebAssembly, also gzipped
 };
 
 /**
