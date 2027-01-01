@@ -204,13 +204,14 @@ new `site/latest` within 60 s, and with it the new `/packages/release/` and `/pa
 
 ```sh
 curl -s https://bioconductor.org/bioc-version; echo; curl -s https://bioconductor.org/bioc-devel-version; echo
-curl -sI https://bioconductor.org/packages/release/bioc/html/limma.html | grep -i x-bioc-build
+curl -sI https://bioconductor.org/config.yaml | grep -i x-bioc-build
+curl -s https://bioc-packages.seandavi.workers.dev/built.txt
 curl -s https://bioconductor.org/packages/release/bioc/html/limma.html | sed 's/<[^>]*>//g' | grep -o 'Bioconductor [0-9.]* Software' | head -1
 curl -s https://bioconductor.org/config.yaml | grep -E '^(release|devel)_version'
 ```
 
 The last two should show the new pair as soon as the build is served, and `x-bioc-build`
-should be the id in `site/latest`. `/bioc-version` and `/bioc-devel-version` are master's
+should be the id in `site/latest`. `built.txt` is when the package pages were built: it has to be after the roll too. `/bioc-version` and `/bioc-devel-version` are master's
 copies from the mirror, so they show the new pair only after master's nanoc rebuild and the
 next hourly sync; `/packages/release/` follows the build's own copies straight away.
 

@@ -27,8 +27,11 @@
   // The content build, an assets-only Worker (issue #478). Content pages are
   // asked of it first (contentPath in src/keys.ts). Without this binding they
   // come from the full build in BUCKET, which still holds them: removing it is
-  // the way back.
-  "services": [{ "binding": "CONTENT", "service": "bioc-content" }],
+  // the way back. PACKAGES is the package build, the same way (packagePath).
+  "services": [
+    { "binding": "CONTENT", "service": "bioc-content" },
+    { "binding": "PACKAGES", "service": "bioc-packages" }
+  ],
 
   // Answers "is the bot traffic legitimate?"; queryable via the AE SQL API.
   // Analytics Engine fixes a dataset's schema at creation, so every added
