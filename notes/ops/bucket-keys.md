@@ -52,7 +52,7 @@ buckets.
 | Registry's repositories (binding `REGISTRY`) | not bound: Linux binaries proxy to registry-next | `bioc-registry`, read only: [package-file pointers](#package-file-pointers) |
 | Build pointer | `site/latest` | `site/dev` |
 | Content pages (binding `CONTENT`) | the [content Worker](#content-worker) `bioc-content` | `bioc-content-dev` |
-| Package pages (binding `PACKAGES`) | not bound: the build in R2 | the [package Worker](#package-worker) `bioc-packages-dev` |
+| Package pages (binding `PACKAGES`) | the [package Worker](#package-worker) `bioc-packages` | `bioc-packages-dev` |
 | Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
 | Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)) |
 | `/checks/` (binding `CHECKS`) | a mirror path like any other | the `bioc-checks` Worker, at the same path |
@@ -100,11 +100,13 @@ because the content Worker is asked first every time, but clients are told not t
 
 <a id="package-worker"></a>
 
-### The package Worker (dev)
+### The package Workers
 
-`bioc-packages-dev` holds the package build: the full build with the content build's pages removed
-([seandavi/bioconductor.org#40](https://github.com/seandavi/bioconductor.org/pull/40)). Where `PACKAGES` is
-bound, it is asked for the package build's directories above in the same way, after `CONTENT`
+`bioc-packages` (production) and `bioc-packages-dev` hold the package build: the full build with the content build's pages removed
+([seandavi/bioconductor.org#40](https://github.com/seandavi/bioconductor.org/pull/40)). Production's is
+made from the nightly snapshot of bioconductor.org's package data, dev's from registry-next
+([#493](https://github.com/seandavi/bioc-infrastructure/issues/493)). Both are built on a merge to `astro`, and every
+night by `astro.yml`. Through the binding `PACKAGES`, it is asked for the package build's directories above in the same way, after `CONTENT`
 (`packagePath` in `src/keys.ts`), and answers with `x-bioc-build: packages`:
 
 - Under `/packages/` it is asked only for the version and repository indexes, `BiocViews.html` and the landing

@@ -94,7 +94,11 @@ full build already has it too: pin the last good full build as well, as below. T
 [roll back the edge Worker](#rollback-worker) to a version without the `CONTENT` binding: the full build
 in R2 then answers for every page, and `x-bioc-build` names its id, not `content`.
 
-**Everything else:** the Worker serves whichever build `_routes.json` names. `"latest"` follows the `site/latest`
+**Package pages, search and `/next/`** come from the `bioc-packages` Worker, and roll back the same way with
+`--name bioc-packages`. An old version can link to package files that have been replaced since. Without the
+`PACKAGES` binding, the full build in R2 answers, and `x-bioc-build` names its id, not `packages`.
+
+**Everything else**, such as `/config.yaml`, the sitemaps and which versions are release and devel: the Worker serves whichever build `_routes.json` names. `"latest"` follows the `site/latest`
 pointer, which `astro.yml` on seandavi/bioconductor.org moves on every `astro` build while that
 repository's `PUBLISH_LATEST` variable is `true`.
 
@@ -107,7 +111,7 @@ repository's `PUBLISH_LATEST` variable is `true`.
    echo '{"build": "<good id>", "prefixes": ["/"]}' > routes.json
    npx wrangler r2 object put bioc-site/_routes.json --file routes.json --remote
    ```
-3. Within about a minute, `curl -sI https://bioconductor.org/packages/release/BiocViews.html | grep x-bioc-build` shows the
+3. Within about a minute, `curl -sI https://bioconductor.org/config.yaml | grep x-bioc-build` shows the
    pinned id. No purge is needed: build pages are cached under their build's id.
 4. To undo, write `{"build": "latest", "prefixes": ["/"]}` the same way. While the pin is in
    place, new builds publish but are not served.
