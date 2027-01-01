@@ -27,7 +27,7 @@ import {
   probeKeys,
   isChecksPath,
   checksResponse,
-  contentPath,
+  contentPath, packagePath,
   isGone,
   contentResponse,
   siteConfig,
@@ -86,6 +86,8 @@ interface Env {
   CHECKS?: Fetcher;
   /** The assets-only Worker holding the content build (contentPath). */
   CONTENT?: Fetcher;
+  /** The assets-only Worker holding the package build (packagePath). */
+  PACKAGES?: Fetcher;
 }
 
 /** The binding a key is read from: see inSiteBucket. Production has only BUCKET. */
@@ -383,15 +385,20 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     return book;
   }
 
-  // Content pages come from their own Worker, ahead of the edge cache: a copy
-  // there of the package build's page would shadow them.
-  const asked = env.CONTENT ? contentPath(path) : null;
-  if (asked) {
-    const res = await fromContent(req, env.CONTENT!, url.origin + asked, path);
+  // The site's pages come from their own Workers, ahead of the edge cache: a copy
+  // there of the full build's page would shadow them.
+  let asked = false;
+  for (const [name, worker, at] of [
+    ["CONTENT", env.CONTENT, env.CONTENT ? contentPath(path) : null],
+    ["PACKAGES", env.PACKAGES, env.PACKAGES ? packagePath(path, links) : null],
+  ] as const) {
+    if (!worker || !at) continue;
+    asked = true;
+    const res = await fromContent(req, worker, url.origin + at, path, name.toLowerCase());
     // A directory URL without its slash, which the build in R2 may not have yet.
     if (res === "slash") return slashRedirect(env, ctx, req, url, t0);
     if (res) {
-      log(env, ctx, req, res.status, "CONTENT", res, t0);
+      log(env, ctx, req, res.status, name, res, t0);
       return res;
     }
   }
@@ -499,13 +506,13 @@ function assetsInit(req: Request): RequestInit {
 }
 
 /**
- * The content Worker's answer for `url`, null to serve the path from the buckets,
+ * The content or package Worker's answer for `url`, null to serve the path from the buckets,
  * or "slash" when all it lacks is its trailing slash.
  */
-async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | "slash" | null> {
+async function fromContent(req: Request, content: Fetcher, url: string, path: string, build: string): Promise<Response | "slash" | null> {
   try {
     const up = await content.fetch(url, assetsInit(req));
-    const res = contentResponse(path, up);
+    const res = contentResponse(path, up, build);
     if (!res) {
       await up.body?.cancel();
       const to = up.headers.get("location");

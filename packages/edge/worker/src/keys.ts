@@ -902,28 +902,65 @@ export const isGone = (path: string): boolean => GONE.has(path.replace(/\/(index
  * build too.
  */
 export function contentPath(path: string): string | null {
+  const p = assetForm(path);
+  if (p === null) return null;
+  if (p === "/robots.txt" || LIVE_VERSION_FILES.has(p) || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
+  if ([...PACKAGE_BUILD, ...NOT_BUILT].some((d) => p === d || p.startsWith(`${d}/`))) return null;
+  return encodePath(p);
+}
+
+/** The form of a path an assets-only Worker answers with 200; null for one it must not be asked. */
+function assetForm(path: string): string | null {
   // As buildKeys: dot segments are only probes, and the URL we build would collapse them.
   // Checked after the rewrite too: `...html` would become one, and `.html` a directory.
   const p = path.replace(/\/index\.html$/, "/").replace(/\.html$/, "");
-  if (path.endsWith("/.html") || [path, p].some((x) => x.split("/").some((s) => s === "." || s === ".."))) return null;
-  if (p === "/robots.txt" || LIVE_VERSION_FILES.has(p) || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
-  if ([...PACKAGE_BUILD, ...NOT_BUILT].some((d) => p === d || p.startsWith(`${d}/`))) return null;
-  return p.split("/").map(encodeURIComponent).join("/");
+  const bad = path.endsWith("/.html") || [path, p].some((x) => x.split("/").some((s) => s === "." || s === ".."));
+  return bad ? null : p;
+}
+
+const encodePath = (p: string): string => p.split("/").map(encodeURIComponent).join("/");
+
+/**
+ * The only shapes the package build has under /packages/<version>/: the version's
+ * and each repository's index, BiocViews, and the landing pages. Package files,
+ * vignettes and indexes are most of the traffic there, and are not asked for.
+ */
+const PACKAGE_PAGE = /^\/packages\/\d+\.\d+(?:\/(?:BiocViews)?|(?:\/(?:bioc|workflows|books|data\/annotation|data\/experiment))(?:\/|\/html\/[^/]+)?)?$/;
+
+/**
+ * What to ask the package Worker (the PACKAGES binding) for, or null when the
+ * path is not its. release/ and devel/ are resolved here: the build has only
+ * numbered versions. Which versions those are stays with the build in R2, and so
+ * do the files that say so (LIVE_VERSION_FILES) and the sitemaps, so that they
+ * all change together at a release. /_astro/ is in both builds, whose pages can
+ * name different hashes while one is behind; the content Worker is asked first.
+ */
+export function packagePath(path: string, links: Links): string | null {
+  if (path.split("/").some((s) => s === "." || s === "..")) return null; // resolving would collapse them
+  let real = "/" + resolveLinks(path.slice(1), links);
+  // Resolving an alias drops a trailing slash; asked without it, the answer would be a redirect to this same URL.
+  if (path.endsWith("/") && !real.endsWith("/")) real += "/";
+  const p = assetForm(real);
+  if (p === null) return null;
+  if (p === "/next/") return "/next"; // next.html, beside the folder next/
+  if (p.startsWith("/packages")) return PACKAGE_PAGE.test(p) && !isArchived(`${real.slice(1)}/`) ? encodePath(p) : null;
+  const its = p.startsWith("/_astro/") || PACKAGE_BUILD.some((d) => p === d || p.startsWith(`${d}/`));
+  return its ? encodePath(p) : null;
 }
 
 /**
- * The content Worker's answer as ours, or null to serve the path from the
+ * The content or package Worker's answer as ours, or null to serve the path from the
  * buckets: a miss, a redirect or an error there. Never for the edge cache: for
  * about 30 s a deployment answers from a mix of the old and new version.
  */
-export function contentResponse(path: string, res: Response): Response | null {
+export function contentResponse(path: string, res: Response, build = "content"): Response | null {
   if (res.status !== 200 && res.status !== 206 && res.status !== 304) return null;
   const out = new Response(res.body, res);
   const key = path.slice(1);
   // A 304 names no type, and a guess would replace the one the client has stored.
   if (res.status !== 304) out.headers.set("content-type", servedType(key, res.headers.get("content-type")));
   out.headers.set("cache-control", cacheControl(key));
-  out.headers.set("x-bioc-build", "content");
+  out.headers.set("x-bioc-build", build);
   return out;
 }
 

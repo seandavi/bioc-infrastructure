@@ -106,6 +106,8 @@
       // asked of it first (contentPath in src/keys.ts).
       "services": [
         { "binding": "CONTENT", "service": "bioc-content-dev" },
+        // The package build, the same way (packagePath in src/keys.ts).
+        { "binding": "PACKAGES", "service": "bioc-packages-dev" },
         // The checks pages, at /checks/ (packages/checks).
         { "binding": "CHECKS", "service": "bioc-checks" }
       ],
