@@ -89,9 +89,10 @@ Deploys are manual; there is no deploy from CI yet (an open M0 item).
 **Content pages** come from the `bioc-content` Worker, not from the build below. In `packages/edge/worker`,
 pick the last good version with `npx wrangler deployments list --name bioc-content` and run
 `npx wrangler rollback <version-id> --name bioc-content -m "<reason>"`. It takes about 30 seconds to reach
-everyone, and lasts until the next merge to `astro` or daily build. To stop using that Worker altogether,
+everyone, and lasts until the next build of that Worker. A page that the bad version *added* stays up if the
+full build already has it too: pin the last good full build as well, as below. To stop using that Worker altogether,
 [roll back the edge Worker](#rollback-worker) to a version without the `CONTENT` binding: the full build
-in R2 then answers for every page.
+in R2 then answers for every page, and `x-bioc-build` names its id, not `content`.
 
 **Everything else:** the Worker serves whichever build `_routes.json` names. `"latest"` follows the `site/latest`
 pointer, which `astro.yml` on seandavi/bioconductor.org moves on every `astro` build while that

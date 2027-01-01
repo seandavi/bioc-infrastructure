@@ -50,7 +50,7 @@ import {
   type SiteConfig,
 } from "./keys.ts";
 import { docType, docsKeys, docsTarget, renderedHeaders, unwantedScript } from "./docs.ts";
-import { REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
+import { byteRange, REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent } from "cloudflare:workers";
@@ -388,6 +388,8 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   const asked = env.CONTENT ? contentPath(path) : null;
   if (asked) {
     const res = await fromContent(req, env.CONTENT!, url.origin + asked, path);
+    // A directory URL without its slash, which the build in R2 may not have yet.
+    if (res === "slash") return slashRedirect(env, ctx, req, url, t0);
     if (res) {
       log(env, ctx, req, res.status, "CONTENT", res, t0);
       return res;
@@ -476,16 +478,19 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     res = new Response(res.body, res);
     res.headers.set("cache-control", `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
     ctx.waitUntil(cache.put(negUrl, res.clone()));
-    if (asked) res.headers.set("cache-control", "no-store");
+  }
+  if (asked && res.status === 404) {
+    res = new Response(res.body, res);
+    res.headers.set("cache-control", "no-store");
   }
   log(env, ctx, req, res.status, ranged ? "RANGE" : "MISS", res, t0, size ?? null);
   return res;
 }
 
-/** What to pass on of a request to an assets-only Worker. */
+/** What to pass on of a request to an assets-only Worker, which ignores Range. */
 function assetsInit(req: Request): RequestInit {
   const headers = new Headers();
-  for (const h of ["if-none-match", "if-modified-since", "range"]) {
+  for (const h of ["if-none-match", "if-modified-since"]) {
     const v = req.headers.get(h);
     if (v !== null) headers.set(h, v);
   }
@@ -493,13 +498,32 @@ function assetsInit(req: Request): RequestInit {
   return { method: req.method, headers, redirect: "manual" };
 }
 
-/** The content Worker's answer for `url`, or null to serve the path from the buckets. */
-async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | null> {
+/**
+ * The content Worker's answer for `url`, null to serve the path from the buckets,
+ * or "slash" when all it lacks is its trailing slash.
+ */
+async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | "slash" | null> {
   try {
     const up = await content.fetch(url, assetsInit(req));
     const res = contentResponse(path, up);
-    if (!res) await up.body?.cancel();
-    return res;
+    if (!res) {
+      await up.body?.cancel();
+      const to = up.headers.get("location");
+      return up.status === 307 && to && !path.endsWith(".html") && new URL(to, url).href === `${url}/` ? "slash" : null;
+    }
+    const range = req.headers.get("range");
+    if (res.status !== 200 || req.method !== "GET" || !range || req.headers.has("if-range")) return res;
+    // ponytail: the whole file in memory for a part of it. An asset is 25 MiB at most, ours 3 MB.
+    const bytes = await res.arrayBuffer();
+    const r = byteRange(range, bytes.byteLength);
+    res.headers.delete("content-length");
+    res.headers.set("accept-ranges", "bytes");
+    if (!r) return new Response(bytes, res);
+    if (r === "unsatisfiable") {
+      return new Response(null, { status: 416, headers: { "content-range": `bytes */${bytes.byteLength}` } });
+    }
+    res.headers.set("content-range", `bytes ${r.offset}-${r.offset + r.length - 1}/${bytes.byteLength}`);
+    return new Response(bytes.slice(r.offset, r.offset + r.length), { status: 206, headers: res.headers });
   } catch {
     return null;
   }

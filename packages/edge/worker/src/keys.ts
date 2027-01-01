@@ -892,7 +892,7 @@ const LIVE_VERSION_FILES = new Set(["/bioc-version", "/bioc-devel-version", "/co
 
 /** Pages retired without a successor (issue #187): a 410, ahead of the mirror, which still has them. */
 const GONE = new Set(["/dashboard", "/developers/gitlog", "/rss/new_packages.rss"]);
-export const isGone = (path: string): boolean => GONE.has(path.replace(/\/(index\.html)?$/, ""));
+export const isGone = (path: string): boolean => GONE.has(path.replace(/\/(index\.html)?$|\.html$/, ""));
 
 /**
  * What to ask the content Worker (the CONTENT binding) for, or null when the

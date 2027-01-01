@@ -504,10 +504,17 @@ test("the Worker asks CONTENT before the buckets, and never caches its answer", 
   const put = t.mock.method(cache, "put");
 
   const page = await send("/about/index.html", { headers: { range: "bytes=0-1" } });
-  assert.equal(await page.text(), "content");
+  assert.equal(await page.text(), "co");
   assert.equal(page.headers.get("x-bioc-build"), "content");
   assert.equal(page.headers.get("x-robots-tag"), "noindex");
-  assert.deepEqual(asked, ["GET /about/ bytes=0-1"]);
+  assert.equal(page.status, 206);
+  assert.equal(page.headers.get("content-range"), "bytes 0-1/7");
+  assert.deepEqual(asked, ["GET /about/"]);
+  const past = await send("/about/", { headers: { range: "bytes=7-" } });
+  assert.equal(past.status, 416);
+  assert.equal(past.headers.get("content-range"), "bytes */7");
+  const changed = await send("/about/", { headers: { range: "bytes=0-1", "if-range": '"old"' } });
+  assert.equal(await changed.text(), "content");
   await send("/about/");
   assert.equal(put.mock.callCount(), 0, "a CONTENT answer is not put in the edge cache");
 
@@ -522,7 +529,16 @@ test("the Worker asks CONTENT before the buckets, and never caches its answer", 
     assert.equal(slash.status, 302);
     assert.equal(slash.headers.get("location"), "/about/");
   }
+  // A page the build in R2 lacks still gets its slash, but no other redirect is followed.
+  answer = () => new Response(null, { status: 307, headers: { location: "/new-page/" } });
+  assert.equal((await send("/new-page")).headers.get("location"), "/new-page/");
+  answer = () => new Response(null, { status: 307, headers: { location: "https://example.org/" } });
+  assert.equal((await send("/elsewhere")).status, 404);
+  put.mock.resetCalls();
   answer = () => new Response(null, { status: 404 });
+  for (const init of [{ method: "HEAD" }, { headers: { range: "bytes=0-1" } }]) {
+    assert.equal((await send("/new-page/", init)).headers.get("cache-control"), "no-store");
+  }
   const gone = await send("/new-page/");
   assert.equal(gone.status, 404);
   assert.equal(gone.headers.get("cache-control"), "no-store");
@@ -557,7 +573,7 @@ test("production: content from CONTENT when bound, the build without it or when 
   const on = await workerOver(objects, { CONTENT });
   assert.equal(await (await on.send("/about/")).text(), "content");
   assert.equal(await (await on.send("/config.yaml")).text(), "release_version");
-  for (const path of ["/dashboard", "/dashboard/", "/dashboard/index.html", "/developers/gitlog/", "/rss/new_packages.rss"]) {
+  for (const path of ["/dashboard", "/dashboard/", "/dashboard/index.html", "/dashboard.html", "/developers/gitlog/", "/rss/new_packages.rss"]) {
     assert.equal((await on.send(path)).status, 410, path);
   }
   const moved = await on.send("/help/publications/");

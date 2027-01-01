@@ -79,13 +79,16 @@ asked for. Every other path is asked of `CONTENT` first, ahead of the edge cache
 (`contentPath` in `src/keys.ts`):
 
 - `x/index.html` is asked as `x/` and `x.html` as `x`, the forms it answers with 200. The method,
-  `If-None-Match`, `If-Modified-Since` and `Range` are passed on; it ignores `Range`.
+  `If-None-Match` and `If-Modified-Since` are passed on. It ignores `Range`, so the edge Worker cuts the part
+  out itself.
 - A 200, 206 or 304 is the response, with this Worker's `Cache-Control` and content type rules and
   `x-bioc-build: content`.
+- Its redirect from a directory URL without the slash becomes this Worker's 302.
 - Anything else, or an error, falls through to the package build. That is still a full build, so a page
   deleted from the content stays visible until the next full build replaces it.
-- `/bioc-version`, `/bioc-devel-version`, `/config.yaml` and `/js/versions.js` stay with the package build,
-  so that they name a new release at the moment `/packages/release/` and `/packages/devel/` move to it.
+- `/config.yaml` and `/js/versions.js` stay with the package build, so that they name a new release with the
+  same build that moves `/packages/release/` and `/packages/devel/`. So do `/bioc-version` and
+  `/bioc-devel-version`, whose mirror copies production still serves.
 
 Pinning a build in `_routes.json` does not roll back content pages. For those, deploy an earlier version
 of the content Worker, or remove the `CONTENT` binding: the full build in R2 then answers.
