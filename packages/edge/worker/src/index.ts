@@ -28,6 +28,7 @@ import {
   isChecksPath,
   checksResponse,
   contentPath,
+  isGone,
   contentResponse,
   siteConfig,
   inSiteBucket,
@@ -49,7 +50,7 @@ import {
   type SiteConfig,
 } from "./keys.ts";
 import { docType, docsKeys, docsTarget, renderedHeaders, unwantedScript } from "./docs.ts";
-import { REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
+import { byteRange, REGISTRY_VERSIONS_KEY, registryTarget, serveRegistry, type RegistryVersions } from "./registry.ts";
 import redirects from "./redirects.json";
 import linuxBinaries from "./linux-binaries.json";
 import { WorkflowEntrypoint, type WorkflowStep, type WorkflowEvent } from "cloudflare:workers";
@@ -83,7 +84,7 @@ interface Env {
   REGISTRY?: R2Bucket;
   /** The assets-only Worker holding the checks pages (dev). */
   CHECKS?: Fetcher;
-  /** The assets-only Worker holding the content build (dev: contentPath). */
+  /** The assets-only Worker holding the content build (contentPath). */
   CONTENT?: Fetcher;
 }
 
@@ -359,6 +360,12 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   // to plaintext http along the way (MIGRATION.md, "Redirects"). One hop
   // instead: same destination, no downgrade. worker/gen-redirects.ts is
   // what produced redirects.json from inventory/htaccess-20260730.conf.
+  if (isGone(path)) {
+    const page = await notFound(env);
+    page.headers.set("cache-control", "public, max-age=3600");
+    log(env, ctx, req, 410, "GONE", null, t0);
+    return new Response(req.method === "HEAD" ? null : page.body, { status: 410, headers: page.headers });
+  }
   const redirect = redirectFor(path, redirects as Redirects);
   if (redirect) {
     log(env, ctx, req, redirect.status, "REDIRECT", null, t0);
@@ -381,6 +388,8 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   const asked = env.CONTENT ? contentPath(path) : null;
   if (asked) {
     const res = await fromContent(req, env.CONTENT!, url.origin + asked, path);
+    // A directory URL without its slash, which the build in R2 may not have yet.
+    if (res === "slash") return slashRedirect(env, ctx, req, url, t0);
     if (res) {
       log(env, ctx, req, res.status, "CONTENT", res, t0);
       return res;
@@ -428,12 +437,15 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
   }
   // After the positive lookup, so a real file cached since always wins.
   const negUrl = cacheUrl(url.origin, notFoundCacheKey(path, sha));
-  // Not for a path the content Worker was asked for: the page may be new there.
-  if (!ranged && !asked) {
-    const miss = await cache.match(negUrl);
-    if (miss) {
+  // Safe for a path the content Worker was asked for: it is asked first every
+  // time, so an entry here never hides a page that is new there.
+  if (!ranged) {
+    const hit = await cache.match(negUrl);
+    if (hit) {
+      const miss = new Response(req.method === "HEAD" ? null : hit.body, hit);
+      if (asked) miss.headers.set("cache-control", "no-store");
       log(env, ctx, req, 404, "HIT", miss, t0);
-      return req.method === "HEAD" ? new Response(null, { status: 404, headers: miss.headers }) : miss;
+      return miss;
     }
   }
 
@@ -459,22 +471,26 @@ async function serve(req: Request, env: Env, ctx: ExecutionContext, cfg: SiteCon
     ctx.waitUntil(cache.put(cacheUrl(url.origin, key), slash ? res : res.clone()));
   }
   if (slash) return slashRedirect(env, ctx, req, url, t0);
-  // A final 404: nothing matched, no listing, no package redirect. Not kept for
-  // a path the content Worker was asked for: its miss may last only as long as
-  // its deployment takes to reach every location.
+  // A final 404: nothing matched, no listing, no package redirect. Kept here, but
+  // not by the client for a path the content Worker was asked for: its miss may
+  // last only as long as its deployment takes to reach every location.
   if (!key && res.status === 404 && req.method === "GET" && !ranged) {
     res = new Response(res.body, res);
-    res.headers.set("cache-control", asked ? "no-store" : `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
-    if (!asked) ctx.waitUntil(cache.put(negUrl, res.clone()));
+    res.headers.set("cache-control", `public, max-age=60, s-maxage=${NOT_FOUND_TTL}`);
+    ctx.waitUntil(cache.put(negUrl, res.clone()));
+  }
+  if (asked && res.status === 404) {
+    res = new Response(res.body, res);
+    res.headers.set("cache-control", "no-store");
   }
   log(env, ctx, req, res.status, ranged ? "RANGE" : "MISS", res, t0, size ?? null);
   return res;
 }
 
-/** What to pass on of a request to an assets-only Worker. */
+/** What to pass on of a request to an assets-only Worker, which ignores Range. */
 function assetsInit(req: Request): RequestInit {
   const headers = new Headers();
-  for (const h of ["if-none-match", "if-modified-since", "range"]) {
+  for (const h of ["if-none-match", "if-modified-since"]) {
     const v = req.headers.get(h);
     if (v !== null) headers.set(h, v);
   }
@@ -482,13 +498,32 @@ function assetsInit(req: Request): RequestInit {
   return { method: req.method, headers, redirect: "manual" };
 }
 
-/** The content Worker's answer for `url`, or null to serve the path from the buckets. */
-async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | null> {
+/**
+ * The content Worker's answer for `url`, null to serve the path from the buckets,
+ * or "slash" when all it lacks is its trailing slash.
+ */
+async function fromContent(req: Request, content: Fetcher, url: string, path: string): Promise<Response | "slash" | null> {
   try {
     const up = await content.fetch(url, assetsInit(req));
     const res = contentResponse(path, up);
-    if (!res) await up.body?.cancel();
-    return res;
+    if (!res) {
+      await up.body?.cancel();
+      const to = up.headers.get("location");
+      return up.status === 307 && to && !path.endsWith(".html") && new URL(to, url).href === `${url}/` ? "slash" : null;
+    }
+    const range = req.headers.get("range");
+    if (res.status !== 200 || req.method !== "GET" || !range || req.headers.has("if-range")) return res;
+    // ponytail: the whole file in memory for a part of it. An asset is 25 MiB at most, ours 3 MB.
+    const bytes = await res.arrayBuffer();
+    const r = byteRange(range, bytes.byteLength);
+    res.headers.delete("content-length");
+    res.headers.set("accept-ranges", "bytes");
+    if (!r) return new Response(bytes, res);
+    if (r === "unsatisfiable") {
+      return new Response(null, { status: 416, headers: { "content-range": `bytes */${bytes.byteLength}` } });
+    }
+    res.headers.set("content-range", `bytes ${r.offset}-${r.offset + r.length - 1}/${bytes.byteLength}`);
+    return new Response(bytes.slice(r.offset, r.offset + r.length), { status: 206, headers: res.headers });
   } catch {
     return null;
   }

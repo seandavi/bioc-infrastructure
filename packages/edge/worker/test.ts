@@ -453,11 +453,10 @@ test("contentPath: the address the assets Worker answers 200, or null for the pa
     ["/about", "/about"],
     ["/x/foo.html", "/x/foo"],
     ["/x/foo", "/x/foo"],
-    ["/config.yaml", "/config.yaml"],
     ["/help/", "/help/"],
     ["/help/searching/", "/help/searching/"],
     ["/nextflow/", "/nextflow/"],
-    ["/checkResults/", "/checkResults/"],
+    ["/booksellers/", "/booksellers/"],
     // Encoded per segment, the assets Worker's canonical form.
     ["/a b/c?#%41.png", "/a%20b/c%3F%23%2541.png"],
   ]) assert.equal(contentPath(path), asked, path);
@@ -466,7 +465,8 @@ test("contentPath: the address the assets Worker answers 200, or null for the pa
     "/pagefind/pagefind.js", "/help/search", "/help/search/", "/help/search.html", "/help/search/index.html",
     "/developers/help_wanted/", "/developers/new_packages.html", "/developers/new_packages/x",
     "/sitemap.xml", "/sitemap-0.xml", "/sitemap-index.xml", "/robots.txt",
-    "/bioc-version", "/bioc-devel-version",
+    "/bioc-version", "/bioc-devel-version", "/config.yaml", "/js/versions.js",
+    "/checkResults/", "/checkResults/3.24/", "/books/release/OSCA/", "/shields/build/release/bioc/limma.svg",
     "/x/../packages/limma", "/./about/", "/about/...html", "/about/..html", "/about/.html",
   ]) assert.equal(contentPath(path), null, path);
 });
@@ -488,7 +488,7 @@ test("contentResponse: only 200, 206 and 304, with our cache rule and type", asy
   assert.equal(contentResponse("/x.svg", new Response("s", { status: 206 }))!.status, 206);
 });
 
-test("the Worker asks CONTENT before the buckets, and never caches its answer or its miss", async (t) => {
+test("the Worker asks CONTENT before the buckets, and never caches its answer", async (t) => {
   t.mock.method(console, "log", () => {}); // the access log
   const asked: string[] = [];
   let answer: () => Response = () => new Response("content", { headers: { "content-type": "text/html" } });
@@ -504,10 +504,17 @@ test("the Worker asks CONTENT before the buckets, and never caches its answer or
   const put = t.mock.method(cache, "put");
 
   const page = await send("/about/index.html", { headers: { range: "bytes=0-1" } });
-  assert.equal(await page.text(), "content");
+  assert.equal(await page.text(), "co");
   assert.equal(page.headers.get("x-bioc-build"), "content");
   assert.equal(page.headers.get("x-robots-tag"), "noindex");
-  assert.deepEqual(asked, ["GET /about/ bytes=0-1"]);
+  assert.equal(page.status, 206);
+  assert.equal(page.headers.get("content-range"), "bytes 0-1/7");
+  assert.deepEqual(asked, ["GET /about/"]);
+  const past = await send("/about/", { headers: { range: "bytes=7-" } });
+  assert.equal(past.status, 416);
+  assert.equal(past.headers.get("content-range"), "bytes */7");
+  const changed = await send("/about/", { headers: { range: "bytes=0-1", "if-range": '"old"' } });
+  assert.equal(await changed.text(), "content");
   await send("/about/");
   assert.equal(put.mock.callCount(), 0, "a CONTENT answer is not put in the edge cache");
 
@@ -522,21 +529,60 @@ test("the Worker asks CONTENT before the buckets, and never caches its answer or
     assert.equal(slash.status, 302);
     assert.equal(slash.headers.get("location"), "/about/");
   }
+  // A page the build in R2 lacks still gets its slash, but no other redirect is followed.
+  answer = () => new Response(null, { status: 307, headers: { location: "/new-page/" } });
+  assert.equal((await send("/new-page")).headers.get("location"), "/new-page/");
+  answer = () => new Response(null, { status: 307, headers: { location: "https://example.org/" } });
+  assert.equal((await send("/elsewhere")).status, 404);
+  put.mock.resetCalls();
   answer = () => new Response(null, { status: 404 });
+  for (const init of [{ method: "HEAD" }, { headers: { range: "bytes=0-1" } }]) {
+    assert.equal((await send("/new-page/", init)).headers.get("cache-control"), "no-store");
+  }
   const gone = await send("/new-page/");
   assert.equal(gone.status, 404);
   assert.equal(gone.headers.get("cache-control"), "no-store");
-  // A 404 cached before the content Worker was asked must not hide its miss either.
-  const match = t.mock.method(cache, "match", async (u: string) => (String(u).includes("_404/") ? new Response("old", { status: 404 }) : undefined));
-  assert.notEqual(await (await send("/new-page/")).text(), "old");
+  // That 404 is kept at the edge, though not by the client...
+  assert.equal(put.mock.callCount(), 1);
+  const match = t.mock.method(cache, "match", async (u: string) =>
+    String(u).includes("_404/") ? new Response("old", { status: 404, headers: { "cache-control": "public, max-age=60" } }) : undefined);
+  const kept = await send("/new-page/");
+  assert.equal(await kept.text(), "old");
+  assert.equal(kept.headers.get("cache-control"), "no-store");
+  // ...and does not hide the page once the content Worker has it.
+  answer = () => new Response("new", { headers: { "content-type": "text/html" } });
+  assert.equal(await (await send("/new-page/")).text(), "new");
   match.mock.restore();
-  assert.equal(put.mock.callCount(), 0, "nor is a 404 for a path it was asked for");
 
   // The package build's paths are not asked, and their 404s are cached as before.
   asked.length = 0;
   assert.equal((await send("/next/nothing/")).status, 404);
   assert.deepEqual(asked, []);
-  assert.equal(put.mock.callCount(), 1);
+  assert.equal(put.mock.callCount(), 2);
+});
+
+test("production: content from CONTENT when bound, the build without it or when it fails; retired pages answer 410", async (t) => {
+  t.mock.method(console, "log", () => {});
+  const objects = {
+    "_routes.json": '{"build":"latest","prefixes":["/"]}', "site/latest": "abc123",
+    "site/abc123/about/index.html": "build", "site/abc123/config.yaml": "release_version",
+    "dashboard/index.html": "mirror", "help/publications/index.html": "mirror",
+  };
+  let up = true;
+  const CONTENT = { fetch: async () => { if (!up) throw new Error("down"); return new Response("content"); } };
+  const on = await workerOver(objects, { CONTENT });
+  assert.equal(await (await on.send("/about/")).text(), "content");
+  assert.equal(await (await on.send("/config.yaml")).text(), "release_version");
+  for (const path of ["/dashboard", "/dashboard/", "/dashboard/index.html", "/dashboard.html", "/developers/gitlog/", "/rss/new_packages.rss"]) {
+    assert.equal((await on.send(path)).status, 410, path);
+  }
+  const moved = await on.send("/help/publications/");
+  assert.equal(moved.status, 301);
+  assert.equal(moved.headers.get("location"), "https://impact.bioconductor.org/");
+  up = false;
+  assert.equal(await (await on.send("/about/")).text(), "build");
+  const off = await workerOver(objects, {});
+  assert.equal(await (await off.send("/about/")).text(), "build");
 });
 
 test("renderIndex links absolutely and sorts", () => {

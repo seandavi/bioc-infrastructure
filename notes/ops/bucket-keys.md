@@ -30,8 +30,9 @@ A web page's path to a user:
 
 - **Production:** the `astro` branch → GitHub Actions → `site/<id>/` in `bioc-site`, then the
   `site/latest` pointer → Worker.
-- **Dev:** the same, into `bioc-web`, with the `site/dev` pointer, for the package pages. The content
-  pages come from [the content Worker](#content-worker) first.
+- **Dev:** the same, into `bioc-web`, with the `site/dev` pointer.
+- **Content pages, in both:** the `astro` branch → Cloudflare Workers Builds →
+  [the content Worker](#content-worker) → Worker. The build above answers only if that one does not.
 
 So in production, packages and web pages share a bucket, and the key the site build CI holds for it can
 also write and delete packages. Dev keeps them apart.
@@ -50,7 +51,7 @@ buckets.
 | Mirror and archive (binding `ARCHIVE`) | `bioc-site` | `bioc-site`, read only |
 | Registry's repositories (binding `REGISTRY`) | not bound: Linux binaries proxy to registry-next | `bioc-registry`, read only: [package-file pointers](#package-file-pointers) |
 | Build pointer | `site/latest` | `site/dev` |
-| Content pages (binding `CONTENT`) | not bound: from the build | the [content Worker](#content-worker) `bioc-content-dev` |
+| Content pages (binding `CONTENT`) | the [content Worker](#content-worker) `bioc-content` | `bioc-content-dev` |
 | Route table when `_routes.json` is absent | nothing routed: the mirror serves | `{"build": "latest", "prefixes": ["/"]}` |
 | Mirror fallback | on: any path the build lacks | off: only releases up to 3.22 ([ADR 0017](../adr/0017-releases-up-to-3-22-are-a-closed-frozen-archive.md)) |
 | `/checks/` (binding `CHECKS`) | a mirror path like any other | the `bioc-checks` Worker, at the same path |
@@ -64,31 +65,37 @@ a key is read from is decided by the key itself (`inSiteBucket`): `site/` and
 
 <a id="content-worker"></a>
 
-## The content Worker (dev)
+## The content Workers
 
-`bioc-content-dev` is an assets-only Worker that holds the content build (Astro,
-`build.format: 'file'`). The dev Worker reaches it through the service binding `CONTENT`.
+`bioc-content` (production) and `bioc-content-dev` are assets-only Workers that hold the content build
+(Astro, `build.format: 'file'`). Cloudflare Workers Builds deploys each from the `astro` branch. The edge
+Worker reaches its own through the service binding `CONTENT`.
 
 The **package build**, the full build at `site/<id>/`, owns `/packages/`, `/next/`, `/pagefind/`,
 `/help/search`, `/developers/help_wanted`, `/developers/new_packages` and `/sitemap*.xml`.
 `/checks/`, the registry's files, download statistics, previews, redirects and `/robots.txt` are
-handled as before. Every other path is asked of `CONTENT` first, ahead of the edge cache
+handled as before. `/checkResults/`, `/books/`, `/shields/` and `/_ci/` are in no build, so they are not
+asked for. Every other path is asked of `CONTENT` first, ahead of the edge cache
 (`contentPath` in `src/keys.ts`):
 
 - `x/index.html` is asked as `x/` and `x.html` as `x`, the forms it answers with 200. The method,
-  `If-None-Match`, `If-Modified-Since` and `Range` are passed on; it ignores `Range`.
+  `If-None-Match` and `If-Modified-Since` are passed on. It ignores `Range`, so the edge Worker cuts the part
+  out itself.
 - A 200, 206 or 304 is the response, with this Worker's `Cache-Control` and content type rules and
   `x-bioc-build: content`.
+- Its redirect from a directory URL without the slash becomes this Worker's 302.
 - Anything else, or an error, falls through to the package build. That is still a full build, so a page
-  deleted from the content stays visible on dev until the package build stops making content pages.
-- `/bioc-version` and `/bioc-devel-version` stay with the package build, whose copies
-  `/packages/release/` and `/packages/devel/` follow.
+  deleted from the content stays visible until the next full build replaces it.
+- `/config.yaml` and `/js/versions.js` stay with the package build, so that they name a new release with the
+  same build that moves `/packages/release/` and `/packages/devel/`. So do `/bioc-version` and
+  `/bioc-devel-version`, whose mirror copies production still serves.
 
 Pinning a build in `_routes.json` does not roll back content pages. For those, deploy an earlier version
-of `bioc-content-dev`.
+of the content Worker, or remove the `CONTENT` binding: the full build in R2 then answers.
 
-Its responses are never put in the edge cache, and a 404 for a path it was asked for is not cached
-either: for about 30 seconds after it deploys, requests get a mix of the old and new version.
+Its responses are never put in the edge cache: for about 30 seconds after it deploys, requests get a mix
+of the old and new version. A 404 for a path it was asked for is kept at the edge, which costs nothing
+because the content Worker is asked first every time, but clients are told not to keep it.
 
 `bioc-web` is a working name. The bucket name appears in one place in code, the `env.dev`
 block of `packages/edge/worker/wrangler.jsonc`. It was created on 2026-12-15.

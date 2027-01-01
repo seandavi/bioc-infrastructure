@@ -25,7 +25,7 @@ it against production and master shows what is still missing before master can b
 | Hostname | `bioconductor.org` (also `www`, `next`) | `dev.bioconductor.org` |
 | Worker | `bioc-site` | `bioc-site-dev`, the same code with `SITE_ENV=dev` |
 | Bucket it serves from | `bioc-site` | `bioc-web` (new), plus `bioc-site` for releases up to 3.22 only, read-only |
-| Site pages | the build `site/latest` points to | content pages from the `bioc-content-dev` Worker; package pages, search and a few pages that need package data from the build `site/dev` points to ([which is which](bucket-keys.md#content-worker)) |
+| Site pages | content pages from the `bioc-content` Worker; package pages, search and a few pages that need package data from the build `site/latest` points to | the same, from `bioc-content-dev` and `site/dev` ([which is which](bucket-keys.md#content-worker)) |
 | Package files for 3.23 and later | master's copy, synced hourly | registry-next (planned); a 404 until then |
 | Check results | BBS reports under `/checkResults/`, from master | the checks pages under `/checks/` |
 | Missing file | falls back to master's copy | 404, so every gap shows |

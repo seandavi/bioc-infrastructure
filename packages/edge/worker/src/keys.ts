@@ -880,6 +880,20 @@ export function checksResponse(res: Response): Response {
 /** Directories the package build owns, not the content Worker (issue #478), each with its slashless form. */
 const PACKAGE_BUILD = ["/packages", "/next", "/pagefind", "/help/search", "/developers/help_wanted", "/developers/new_packages"];
 
+/** Directories no site build holds: asking the content Worker first would only slow them (4M requests a week in production). */
+const NOT_BUILT = ["/checkResults", "/books", "/shields", "/_ci"];
+
+/**
+ * Files that name the release and devel versions. They must change together with
+ * /packages/release/ and devel/, which follow the package build's (liveLinks):
+ * BiocManager reads config.yaml.
+ */
+const LIVE_VERSION_FILES = new Set(["/bioc-version", "/bioc-devel-version", "/config.yaml", "/js/versions.js"]);
+
+/** Pages retired without a successor (issue #187): a 410, ahead of the mirror, which still has them. */
+const GONE = new Set(["/dashboard", "/developers/gitlog", "/rss/new_packages.rss"]);
+export const isGone = (path: string): boolean => GONE.has(path.replace(/\/(index\.html)?$|\.html$/, ""));
+
 /**
  * What to ask the content Worker (the CONTENT binding) for, or null when the
  * path is not its. Encoded, and in the form an assets-only Worker answers with
@@ -892,9 +906,8 @@ export function contentPath(path: string): string | null {
   // Checked after the rewrite too: `...html` would become one, and `.html` a directory.
   const p = path.replace(/\/index\.html$/, "/").replace(/\.html$/, "");
   if (path.endsWith("/.html") || [path, p].some((x) => x.split("/").some((s) => s === "." || s === ".."))) return null;
-  // The version files must agree with /packages/release/ and devel/, which follow the package build's (liveLinks).
-  if (p === "/robots.txt" || VERSION_FILES.has(p.slice(1)) || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
-  if (PACKAGE_BUILD.some((d) => p === d || p.startsWith(`${d}/`))) return null;
+  if (p === "/robots.txt" || LIVE_VERSION_FILES.has(p) || /^\/sitemap[^/]*\.xml$/.test(p)) return null;
+  if ([...PACKAGE_BUILD, ...NOT_BUILT].some((d) => p === d || p.startsWith(`${d}/`))) return null;
   return p.split("/").map(encodeURIComponent).join("/");
 }
 
