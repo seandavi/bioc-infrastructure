@@ -73,6 +73,27 @@ once started, r-universe's builds were a little faster.
   that passed stay unseen until something else starts a build.
 - Ours built `ELMER` 8 times from 2026-12-24 to 2026-12-26, on two branches, with the same failure.
 
+## Which package a failure waits for
+
+Measured on 2027-01-02, for [bioc-package-builder#55](https://github.com/seandavi/bioc-package-builder/issues/55). When a log says that `x` is not exported by `P`, the failure
+waits for those of the failed package's dependencies, at any depth, that have `importFrom(P, x)`. All 675 failed runs of our builder from 2026-12-18 to 2027-01-02
+(02:41 UTC); 197 name a missing export (`results/waits.csv`).
+
+- 194 of the 197 are explained, by 3 packages at most. 103 wait only for packages that are not direct dependencies, and `DelayedMatrixStats` is behind 162.
+- 14 of the 15 packages waited for failed in their own build on the same provider. `scMerge` has no failed build here.
+- The scheduler's rule on that day, a new version of a direct dependency, would not have built those 103 again when the culprit is fixed.
+
+**What does not favor it:**
+
+- The rule was made knowing these failures. It is a reason to try it, not proof.
+- 186 of the 197 are one event, `DelayedArray` 0.41.1. The other five providers' failures are nearly all the package's own or a direct dependency's, so transitive breaks are tested
+  on one event.
+- 3 are not explained: `Cepo` and `consensusDE`, which broke themselves and have no candidate to read, and `AlpsNMR`.
+- The other 478 failures have other causes, and it says nothing about them.
+- Sources and dependencies are as they were on 2027-01-02, not at the time of each failure.
+
+Comparing all imports with what packages export now, without logs, gave 81 hits in 3.25, most of them false: exports cannot be read reliably from source (`ProtGenerics`).
+
 ## Files
 
 `BUILDER` is a checkout of bioc-package-builder. Run in this order from an empty directory with
@@ -86,5 +107,6 @@ scip-r and duckdb. `internals.py` and `cran.py` need this directory on `PYTHONPA
 | `causes.py` | why those builds failed, from the registry's logs |
 | `internals.py` | internal functions that are gone and were used elsewhere |
 | `cran.py` | the same for CRAN: `results/cran.txt` |
+| `waits_imports.py`, `waits_score.py` | what each candidate imports by name; which of them each failure waits for: `results/waits.txt`, `results/waits.csv` |
 
 `results/dependents.csv` has the 34 updates that changed something in the 10 packages with a removal, and in it the dependents that were flagged or newly failed.
