@@ -1,0 +1,28 @@
+logs {'3.25': 636, '3.24': 39} rows 197 runs 197 packages 163
+('3.25', 'DelayedArray') runs 186 {'transitive': 103, 'direct': 69, 'none': 1, 'self': 13} waits [('DelayedMatrixStats', 162), ('DropletUtils', 29), ('GSVA', 18), ('mumosa', 2), ('dreamlet', 2), ('scMerge', 1), ('mariner', 1), ('methylTFR', 1), ('orthos', 1)] max 3
+('3.25', 'Biobase') runs 4 {'direct': 3, 'self': 1} waits [('flowFP', 4)] max 1
+('3.25', 'GenomicAlignments') runs 2 {'self': 2} waits [('AllelicImbalance', 1), ('ramwas', 1)] max 1
+('3.25', 'highcharter') runs 2 {'self': 2} waits [('cTRAP', 1), ('psichomics', 1)] max 1
+('3.25', 'rvest') runs 1 {'none': 1} waits [] max 0
+('3.25', 'DESeq2') runs 1 {'self': 1} waits [('OUTRIDER', 1)] max 1
+('3.25', 'GenomicFeatures') runs 1 {'none': 1} waits [] max 0
+UNEXPLAINED
+  3.25 AlpsNMR 52668532681 2026-12-30 rvest ['html_session', 'set_values', 'submit_form'] known
+  3.25 Cepo 52705787255 2026-12-30 DelayedArray ['cbind'] not in candidates
+  3.25 consensusDE 53022256677 2026-12-31 GenomicFeatures ['makeTxDbFromGFF'] not in candidates
+CULPRITS
+  ('3.25', 'AllelicImbalance', 'GenomicAlignments') own build failed on it 
+  ('3.25', 'DelayedMatrixStats', 'DelayedArray') own build failed on it 
+  ('3.25', 'DropletUtils', 'DelayedArray') own build failed on it 
+  ('3.25', 'GSVA', 'DelayedArray') own build failed on it 
+  ('3.25', 'OUTRIDER', 'DESeq2') own build failed on it 
+  ('3.25', 'cTRAP', 'highcharter') own build failed on it 
+  ('3.25', 'dreamlet', 'DelayedArray') own build failed on it 
+  ('3.25', 'flowFP', 'Biobase') own build failed on it 
+  ('3.25', 'mariner', 'DelayedArray') own build failed on it 
+  ('3.25', 'methylTFR', 'DelayedArray') own build failed on it 
+  ('3.25', 'mumosa', 'DelayedArray') own build failed on it 
+  ('3.25', 'orthos', 'DelayedArray') own build failed on it 
+  ('3.25', 'psichomics', 'highcharter') own build failed on it 
+  ('3.25', 'ramwas', 'GenomicAlignments') own build failed on it 
+  ('3.25', 'scMerge', 'DelayedArray') no own failure with it in these logs (no failed log)
